@@ -378,6 +378,68 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.Equal((20.0, 12.0), (plano.GetProperty("ancho").GetDouble(), plano.GetProperty("largo").GetDouble()));
     }
 
+    private static async Task<JsonElement[]> Etiquetas(HttpClient c) =>
+        (await c.GetFromJsonAsync<JsonElement>("/api/deposito/etiquetas")).GetProperty("etiquetas").EnumerateArray().ToArray();
+
+    [Fact]
+    public async Task Las_etiquetas_las_imprimen_encargado_y_recepcion_y_se_marcan_solo_si_el_codigo_sigue_igual()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        var recepcion = await Persona(api, admin, "recepcion-etq", "recepcion");
+        var armador = await Persona(api, admin, "armador-etq", "armador");
+
+        // Permiso deposito.etiquetas: Recepción sí, Armador no (aunque ve el plano).
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.GetAsync("/api/deposito/etiquetas")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PostAsJsonAsync("/api/deposito/etiquetas/impresas", new { etiquetas = new[] { new { id = Guid.NewGuid(), codigo = "X" } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await armador.GetAsync("/api/deposito")).StatusCode);
+
+        var estanteria = Guid.NewGuid();
+        var version = await GuardarBien(admin, Pedido(await Version(admin), [Estanteria(estanteria, 7, 1, niveles: 2)], confirmar: true));
+        var impresas = (await Etiquetas(recepcion)).Where(e => e.GetProperty("codigo").GetString()!.StartsWith("P07-E01")).ToList();
+        Assert.Equal(2, impresas.Count);
+        Assert.All(impresas, e => Assert.False(e.GetProperty("impresa").GetBoolean()));
+        Assert.Equal("Tenis", impresas[0].GetProperty("sector").GetString());
+        Assert.Equal(7, impresas[0].GetProperty("pasillo").GetInt32());
+
+        // Entre imprimir y confirmar, alguien cambia el pasillo: los códigos impresos ya no sirven y no se marcan.
+        await GuardarBien(admin, Pedido(version, [Estanteria(estanteria, 8, 1, niveles: 2)], confirmar: true));
+        var r = await recepcion.PostAsJsonAsync("/api/deposito/etiquetas/impresas",
+            new { etiquetas = impresas.Select(e => new { id = e.GetProperty("id").GetGuid(), codigo = e.GetProperty("codigo").GetString() }) });
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        var resultado = await r.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, resultado.GetProperty("marcadas").GetInt32());
+        var noMarcadas = resultado.GetProperty("noMarcadas").EnumerateArray().ToList();
+        Assert.Equal(["P07-E01-N01", "P07-E01-N02"], noMarcadas.Select(n => n.GetProperty("codigo").GetString()));
+        Assert.Equal(["P08-E01-N01", "P08-E01-N02"], noMarcadas.Select(n => n.GetProperty("actual").GetString()));
+
+        // Se reimprimen con el código nuevo y se confirma sólo la que salió bien, más una que no existe.
+        var nuevas = (await Etiquetas(recepcion)).Where(e => e.GetProperty("codigo").GetString()!.StartsWith("P08-E01")).ToList();
+        var buena = nuevas.Single(e => e.GetProperty("nivel").GetInt32() == 1);
+        r = await recepcion.PostAsJsonAsync("/api/deposito/etiquetas/impresas", new
+        {
+            etiquetas = new[] { new { id = buena.GetProperty("id").GetGuid(), codigo = buena.GetProperty("codigo").GetString() }, new { id = Guid.NewGuid(), codigo = (string?)"P08-E01-N09" } },
+        });
+        resultado = await r.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, resultado.GetProperty("marcadas").GetInt32());
+        Assert.Equal(JsonValueKind.Null, resultado.GetProperty("noMarcadas")[0].GetProperty("actual").ValueKind);
+
+        var ahora = (await Etiquetas(recepcion)).Where(e => e.GetProperty("codigo").GetString()!.StartsWith("P08-E01")).ToDictionary(e => e.GetProperty("codigo").GetString()!, e => e.GetProperty("impresa").GetBoolean());
+        Assert.Equal(new Dictionary<string, bool> { ["P08-E01-N01"] = true, ["P08-E01-N02"] = false }, ahora);
+
+        // Queda en la auditoría, con quién y qué códigos.
+        await using var scope = api.Services.CreateAsyncScope();
+        var registro = await scope.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria.AsNoTracking()
+            .Where(x => x.Entidad == "Etiquetas").OrderByDescending(x => x.Id).FirstAsync();
+        Assert.Equal("recepcion-etq", registro.Usuario);
+        Assert.Contains("P08-E01-N01", registro.DetalleJson);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await recepcion.PostAsJsonAsync("/api/deposito/etiquetas/impresas", new { etiquetas = Array.Empty<object>() })).StatusCode);
+        // Se saca la estantería, para que las demás pruebas no se encuentren con una etiqueta pegada.
+        await GuardarBien(admin, Pedido(await Version(admin), confirmar: true));
+    }
+
     [Fact]
     public async Task Antes_de_cambiar_codigos_ya_impresos_avisa_cuales_hay_que_reimprimir()
     {

@@ -22,5 +22,6 @@ public sealed class ModuloDeposito : IModulo
         var grupo = rutas.MapGroup("/api/deposito").WithTags("Depósito");
         PlanoEndpoints.Mapear(grupo);
         CroquisEndpoints.Mapear(grupo);
+        EtiquetasEndpoints.Mapear(grupo);
     }
 }
