@@ -1,0 +1,11 @@
+.git
+.github
+.vs
+.tmp
+docs
+**/bin
+**/obj
+web/node_modules
+web/dist
+*.user
+*.log

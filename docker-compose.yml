@@ -1,0 +1,18 @@
+# PostgreSQL local. Usa los puertos 5434 y 5435 para convivir con las bases de los otros proyectos.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: mororack
+      POSTGRES_PASSWORD: "MoroRack_Dev_2026"
+    ports: ["5434:5432"]
+    volumes: ["pg-data:/var/lib/postgresql/data"]
+  # Base descartable para las pruebas: sin garantías de durabilidad. Nunca usar estos parámetros en otra base.
+  postgres-pruebas:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: "MoroRack_Test_2026"
+    ports: ["5435:5432"]
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
+volumes:
+  pg-data:

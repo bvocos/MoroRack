@@ -1,0 +1,28 @@
+# Visual Studio / .NET
+.vs/
+**/bin/
+**/obj/
+*.user
+*.suo
+TestResults/
+
+# Node / Vite
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# Secretos y configuración local
+.env
+.env.*
+!.env.example
+**/appsettings.Local.json
+**/appsettings.Production.json
+
+# Planos subidos en desarrollo
+backend/src/Api/storage/
+
+.tmp/
+.DS_Store
+Thumbs.db
+*.log

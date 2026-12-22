@@ -1,0 +1,52 @@
+name: Validar
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: "MoroRack_Test_2026"
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_SQL_CONNECTION: "Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=MoroRack_Test_2026"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Probar backend
+        run: dotnet test MoroRack.sln --configuration Release
+
+      - name: Probar web
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npm audit --omit=dev
+
+      - name: Construir imagen Docker
+        run: docker build -t mororack:ci .
