@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
+using Api.Features.Usuarios;
 using Api.Shared.Database;
 using Api.Shared.Modulos;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,7 +12,9 @@ builder.Services.AddDbContext<AppDbContext>((sp, o) =>
     o.UseNpgsql(ConexionBase.Resolver(sp.GetRequiredService<IConfiguration>())));
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
-builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHttpContextAccessor();
+// Todo pide sesión, salvo lo marcado con AllowAnonymous.
+builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 // Railway termina TLS antes del contenedor: confiar en X-Forwarded-* para ver el esquema real.
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
@@ -23,13 +27,20 @@ foreach (var modulo in CatalogoModulos.Instalados) modulo.Registrar(builder.Serv
 var app = builder.Build();
 app.UseForwardedHeaders();
 app.UseExceptionHandler();
+if (!app.Environment.IsDevelopment()) app.UseHsts();
 app.UseDefaultFiles();
 app.UseStaticFiles();
-if (app.Environment.IsDevelopment()) app.MapOpenApi();
+app.UseRouting();
+app.UseRateLimiter();
+app.UseAuthentication();
+app.Use(Sesion.ExigirPasswordPropia);
+app.UseAuthorization();
+if (app.Environment.IsDevelopment()) app.MapOpenApi().AllowAnonymous();
 foreach (var modulo in CatalogoModulos.Instalados) modulo.Mapear(app);
 // Una ruta de API inexistente es un 404, no la página del panel.
 app.Map("/api/{**resto}", () => Results.NotFound());
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html").AllowAnonymous();
+await Arranque.PrepararBase(app);
 app.Run();
 
 public partial class Program { }

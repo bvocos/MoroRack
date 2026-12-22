@@ -1,9 +1,91 @@
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Api.Shared.Permisos;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace Api.Shared.Database;
 
-/// <summary>
-/// Base de MoroRack. Todavía no tiene tablas: la primera migración llega con Usuarios (fase 1).
-/// El esquema se administra sólo con migraciones de EF Core.
-/// </summary>
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options);
+/// <summary>Base de MoroRack. El esquema se administra sólo con migraciones de EF Core.</summary>
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpContextAccessor? contexto = null)
+    : DbContext(options), IDataProtectionKeyContext
+{
+    public DbSet<Usuario> Usuarios => Set<Usuario>();
+    public DbSet<RegistroAuditoria> RegistrosAuditoria => Set<RegistroAuditoria>();
+    /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
+
+    // Sin escapar acentos: así se puede buscar «Recepción» en el detalle.
+    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly HashSet<string> SinDetalle =
+        [nameof(Usuario.PasswordHash), nameof(Usuario.SelloSeguridad), nameof(Entidad.CreadoEn), nameof(Entidad.ModificadoEn), nameof(Entidad.Id)];
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder c)
+    {
+        // citext: comparaciones, búsquedas e índices únicos sin distinguir mayúsculas («Fabio» = «fabio»).
+        c.Properties<string>().HaveColumnType("citext");
+        c.Properties<Enum>().HaveConversion<string>().HaveMaxLength(30);
+    }
+
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.HasPostgresExtension("citext");
+        b.Entity<Usuario>(u =>
+        {
+            u.HasIndex(x => x.NombreUsuario).IsUnique();
+            u.Property(x => x.PasswordHash).HasColumnType("text");
+            u.Property(x => x.SelloSeguridad).HasColumnType("text");
+            u.Property(x => x.Perfil).HasColumnType("text");
+            u.Property(x => x.AjustesJson).HasColumnType("jsonb");
+        });
+        b.Entity<RegistroAuditoria>(r =>
+        {
+            r.HasIndex(x => x.FechaHora);
+            r.Property(x => x.DetalleJson).HasColumnType("text");
+        });
+        b.Entity<DataProtectionKey>().Property(x => x.FriendlyName).HasColumnType("text");
+        b.Entity<DataProtectionKey>().Property(x => x.Xml).HasColumnType("text");
+    }
+
+    public override async Task<int> SaveChangesAsync(CancellationToken ct = default)
+    {
+        foreach (var e in ChangeTracker.Entries<Entidad>())
+        {
+            if (e.State == EntityState.Added) e.Entity.CreadoEn = DateTimeOffset.UtcNow;
+            if (e.State == EntityState.Modified) e.Entity.ModificadoEn = DateTimeOffset.UtcNow;
+        }
+        Auditar();
+        return await base.SaveChangesAsync(ct);
+    }
+
+    private void Auditar()
+    {
+        var persona = contexto?.HttpContext?.User;
+        if (persona?.Identity?.IsAuthenticated != true) return;
+        var entradas = ChangeTracker.Entries<Entidad>()
+            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList();
+        foreach (var entrada in entradas)
+        {
+            var cambios = new Dictionary<string, object?>();
+            foreach (var p in entrada.Properties.Where(p => !SinDetalle.Contains(p.Metadata.Name)))
+            {
+                var antes = entrada.State == EntityState.Added ? null : p.OriginalValue;
+                var ahora = entrada.State == EntityState.Deleted ? null : p.CurrentValue;
+                if (!Equals(antes, ahora)) cambios[p.Metadata.Name] = new { antes, ahora };
+            }
+            // De la contraseña se registra que cambió, nunca su valor.
+            if (entrada is { State: EntityState.Modified, Entity: Usuario u } &&
+                !Equals(entrada.OriginalValues[nameof(Usuario.PasswordHash)], u.PasswordHash))
+                cambios["Contraseña"] = new { antes = (string?)null, ahora = "cambiada" };
+            if (cambios.Count == 0) continue;
+            RegistrosAuditoria.Add(new RegistroAuditoria
+            {
+                FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
+                Accion = entrada.State switch { EntityState.Added => "Alta", EntityState.Modified => "Cambio", _ => "Baja" },
+                Entidad = entrada.Metadata.ClrType.Name, EntidadId = entrada.Entity.Id.ToString(),
+                Descripcion = entrada.Entity is Usuario x ? x.Nombre : "", DetalleJson = JsonSerializer.Serialize(cambios, Json),
+            });
+        }
+    }
+}
