@@ -1,0 +1,21 @@
+name: Generar migración (temporal)
+on:
+  push:
+    branches: [fase-2-productos-dux]
+permissions:
+  contents: read
+jobs:
+  generar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - env:
+          ConnectionStrings__Default: "Host=localhost;Database=x;Username=x;Password=x"
+        run: |
+          dotnet build backend/tests/Api.Tests
+          dotnet tool restore
+          dotnet ef migrations add ProductosDux --project backend/src/Api --output-dir Migrations
+          tar cz backend/src/Api/Migrations | base64 -w 200 | sed 's/^/MIGB64:/'

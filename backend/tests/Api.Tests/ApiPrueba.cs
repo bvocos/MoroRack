@@ -1,12 +1,15 @@
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace Api.Tests;
 
 /// <summary>La API completa contra la base indicada.</summary>
-internal sealed class ApiPrueba(string conexion, bool migrar = true, string? passwordInicial = ApiPrueba.PasswordInicial) : WebApplicationFactory<Program>
+internal sealed class ApiPrueba(string conexion, bool migrar = true, string? passwordInicial = ApiPrueba.PasswordInicial,
+    Action<IServiceCollection>? servicios = null) : WebApplicationFactory<Program>
 {
     public const string PasswordInicial = "Inicial-de-prueba-1";
     public const string PasswordPropia = "Propia-de-prueba-2";
@@ -16,6 +19,9 @@ internal sealed class ApiPrueba(string conexion, bool migrar = true, string? pas
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Default", conexion);
         builder.UseSetting("Base:MigrarAlIniciar", migrar ? "true" : "false");
+        // Las pruebas llaman a la sincronización directamente.
+        builder.UseSetting("Dux:RevisarCadaSegundos", "0");
+        if (servicios is not null) builder.ConfigureTestServices(servicios);
         builder.UseSetting("Admin:PasswordInicial", passwordInicial ?? "");
     }
 
