@@ -110,6 +110,68 @@ public sealed class FormatoImagenTests
     }
 }
 
+public sealed class ContornoTests
+{
+    /// <summary>El depósito de Empire: entrantes por el patio (lado derecho, arriba) y por la escalera (lado izquierdo).</summary>
+    internal static readonly Punto[] Empire =
+    [
+        new(0, 0), new(6.90, 0), new(6.90, 2.00), new(5.95, 2.25), new(5.95, 5.95), new(6.90, 5.95), new(6.90, 17.05),
+        new(8.70, 17.05), new(8.70, 20.10), new(0, 20.10), new(0, 6.10), new(5.00, 6.10), new(5.00, 3.55), new(0, 3.55),
+    ];
+
+    [Fact]
+    public void Un_contorno_concavo_como_el_de_Empire_es_valido()
+    {
+        Assert.Null(Contorno.Error(Empire, 500));
+        Assert.True(Math.Abs(Contorno.Area(Empire)) > 100);
+    }
+
+    [Fact]
+    public void Rechaza_lados_que_se_cruzan()
+    {
+        // Un moño: el lado 1 (0,0 → 4,4) y el 3 (4,0 → 0,4) se cruzan en el medio.
+        Punto[] monio = [new(0, 0), new(4, 4), new(4, 0), new(0, 4)];
+        Assert.Equal((0, 2), Contorno.LadosQueSeCruzan(monio));
+        Assert.Contains("se cruzan", Contorno.Error(monio, 500));
+        // Un lado que vuelve sobre el anterior.
+        Assert.NotNull(Contorno.LadosQueSeCruzan([new(0, 0), new(4, 0), new(2, 0), new(2, 3)]));
+        // Un punto que toca un lado que no es vecino.
+        Assert.NotNull(Contorno.LadosQueSeCruzan([new(0, 0), new(4, 0), new(4, 4), new(2, 0), new(0, 4)]));
+    }
+
+    [Theory]
+    [InlineData("0;0|4;0", "de 3 a 100")]
+    [InlineData("0;0|4;0|4;4|4;4", "son el mismo")]
+    [InlineData("0;0|4;0|4;4|0;0", "son el mismo")]
+    [InlineData("0;0|4;0|8;0", "se cruzan")]
+    [InlineData("0;0|0,05;0|0;0,05", "superficie")]
+    [InlineData("-1;0|4;0|4;4", "entre 0 y")]
+    [InlineData("0;0|600;0|4;4", "entre 0 y")]
+    public void Rechaza_contornos_imposibles(string puntos, string mensaje)
+    {
+        var lista = puntos.Split('|').Select(p => p.Split(';')).Select(p => new Punto(double.Parse(p[0].Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture), double.Parse(p[1].Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture))).ToList();
+        Assert.Contains(mensaje, Contorno.Error(lista, 500));
+    }
+
+    [Fact]
+    public void Acepta_hasta_100_puntos()
+    {
+        var circulo = Enumerable.Range(0, 100).Select(i => new Punto(50 + 40 * Math.Cos(i * Math.PI / 50), 50 + 40 * Math.Sin(i * Math.PI / 50))).ToList();
+        Assert.Null(Contorno.Error(Contorno.Redondear(circulo), 500));
+        circulo.Add(new Punto(90, 49));
+        Assert.Contains("de 3 a 100", Contorno.Error(circulo, 500));
+    }
+
+    [Fact]
+    public void Se_guarda_compacto_y_se_lee_igual()
+    {
+        var texto = Contorno.AGuardar(Contorno.Redondear([new(0, 0), new(6.9000001, 0), new(6.9, 2.25)]));
+        Assert.Equal("[[0,0],[6.9,0],[6.9,2.25]]", texto);
+        Assert.Equal([new(0, 0), new(6.9, 0), new(6.9, 2.25)], Contorno.Leer(texto));
+        Assert.Null(Contorno.Leer(null));
+    }
+}
+
 public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
 {
     private const string Provisoria = "Provisoria-123";
@@ -270,6 +332,50 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.Contains("P05-E01-N01", codigos);
         Assert.DoesNotContain("P06-E01-N01", codigos);
         Assert.Equal(leida + 1, await Version(admin));
+    }
+
+    [Fact]
+    public async Task El_contorno_se_valida_define_ancho_y_largo_va_a_la_auditoria_y_un_plano_viejo_sigue_siendo_un_rectangulo()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        object ConContorno(int version, object? contorno) => new
+        {
+            version, confirmarReimpresion = true,
+            // El ancho y el largo que manda no cuentan: salen del contorno.
+            plano = new { nombre = "Depósito", ancho = 1, largo = 1, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5, contorno },
+            sectores = Array.Empty<object>(), estanterias = Array.Empty<object>(), zonas = Array.Empty<object>(),
+        };
+
+        var cruzado = await Guardar(admin, ConContorno(await Version(admin), new[] { new { x = 0, y = 0 }, new { x = 4, y = 4 }, new { x = 4, y = 0 }, new { x = 0, y = 4 } }));
+        Assert.Equal(HttpStatusCode.BadRequest, cruzado.StatusCode);
+        Assert.Contains("se cruzan", await cruzado.Content.ReadAsStringAsync());
+
+        var version = await GuardarBien(admin, ConContorno(await Version(admin), ContornoTests.Empire.Select(p => new { x = p.X, y = p.Y })));
+        var leido = await admin.GetFromJsonAsync<JsonElement>("/api/deposito");
+        var plano = leido.GetProperty("plano");
+        Assert.Equal((8.7, 20.1), (plano.GetProperty("ancho").GetDouble(), plano.GetProperty("largo").GetDouble()));
+        Assert.Equal(14, plano.GetProperty("contorno").GetArrayLength());
+        Assert.Equal(5.95, plano.GetProperty("contorno")[3].GetProperty("x").GetDouble());
+
+        // Con una versión vieja no se pisa el contorno.
+        var tarde = await Guardar(admin, ConContorno(version - 1, new[] { new { x = 0, y = 0 }, new { x = 3, y = 0 }, new { x = 3, y = 3 } }));
+        Assert.Equal(HttpStatusCode.Conflict, tarde.StatusCode);
+
+        await using (var scope = api.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var registro = await db.RegistrosAuditoria.AsNoTracking().Where(r => r.Entidad == "Plano").OrderByDescending(r => r.Id).FirstAsync();
+            Assert.Contains("\"Contorno\"", registro.DetalleJson);
+            Assert.Contains("[8.7,17.05]", registro.DetalleJson);
+        }
+
+        // Un cliente viejo, que no conoce el contorno: vuelve a ser el rectángulo que manda.
+        await GuardarBien(admin, Pedido(version));
+        plano = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("plano");
+        Assert.Equal(JsonValueKind.Null, plano.GetProperty("contorno").ValueKind);
+        Assert.Equal((20.0, 12.0), (plano.GetProperty("ancho").GetDouble(), plano.GetProperty("largo").GetDouble()));
     }
 
     [Fact]

@@ -68,6 +68,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         {
             p.Property(x => x.CroquisTipo).HasColumnType("text");
             p.Property(x => x.CroquisHuella).HasColumnType("text");
+            p.Property(x => x.Contorno).HasColumnType("text");
         });
         b.Entity<CroquisImagen>(i =>
         {

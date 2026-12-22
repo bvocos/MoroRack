@@ -195,6 +195,9 @@ namespace Api.Migrations
                     b.Property<double>("Ancho")
                         .HasColumnType("double precision");
 
+                    b.Property<string>("Contorno")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset>("CreadoEn")
                         .HasColumnType("timestamp with time zone");
 

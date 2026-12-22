@@ -1,3 +1,5 @@
+import { errorContorno, quedaFuera } from './contorno'
+
 /**
  * El plano del depósito tal como lo guarda la API. Medidas en metros; X hacia la derecha, Y hacia abajo y la altura
  * aparte. Todo se ubica por su centro y su giro (grados, en el sentido de las agujas del reloj visto desde arriba).
@@ -12,6 +14,8 @@ export interface DatosPlano {
   croquisX: number
   croquisY: number
   croquisOpacidad: number
+  /** La forma real, si no es un rectángulo: los puntos en orden. Con contorno, ancho y largo salen de sus puntos. */
+  contorno?: Punto[] | null
 }
 
 export interface Croquis { tipo: string; anchoPx: number; altoPx: number; huella: string }
@@ -120,15 +124,19 @@ export function seSuperponen(a: Rectangulo, b: Rectangulo, tolerancia = 0.005): 
   return true
 }
 
-export function fueraDelPlano(r: Rectangulo, plano: Pick<DatosPlano, 'ancho' | 'largo'>, tolerancia = 0.005): boolean {
+/** Si algo de la pieza queda fuera del depósito. Con contorno se mira la superficie, no sólo las esquinas; tocar la pared no cuenta. */
+export function fueraDelPlano(r: Rectangulo, plano: Pick<DatosPlano, 'ancho' | 'largo' | 'contorno'>, tolerancia = 0.005): boolean {
+  if (plano.contorno?.length) return quedaFuera(esquinas(r), plano.contorno)
   return esquinas(r).some((p) => p.x < -tolerancia || p.y < -tolerancia || p.x > plano.ancho + tolerancia || p.y > plano.largo + tolerancia)
 }
 
-export interface Aviso { tipo: 'superpuestas' | 'fuera' | 'repetido'; texto: string; ids: string[] }
+export interface Aviso { tipo: 'superpuestas' | 'fuera' | 'repetido' | 'contorno'; texto: string; ids: string[] }
 
-/** Lo que conviene revisar. Sólo los códigos repetidos impiden guardar. */
+/** Lo que conviene revisar. Los códigos repetidos y un contorno imposible impiden guardar. */
 export function avisos(d: Documento): Aviso[] {
   const lista: Aviso[] = []
+  const problema = d.plano.contorno ? errorContorno(d.plano.contorno) : null
+  if (problema) lista.push({ tipo: 'contorno', texto: problema, ids: [] })
   const porCodigo = new Map<string, Estanteria[]>()
   for (const e of d.estanterias) porCodigo.set(codigoEstanteria(e), [...(porCodigo.get(codigoEstanteria(e)) ?? []), e])
   for (const [codigo, repetidas] of porCodigo)

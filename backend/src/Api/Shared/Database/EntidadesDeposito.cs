@@ -14,6 +14,11 @@ public sealed class Plano : Entidad
     public double Ancho { get; set; }
     public double Largo { get; set; }
     public double Alto { get; set; }
+    /// <summary>
+    /// La forma real, si no es un rectángulo: los puntos en orden, como texto [[x,y],…] (ver <see cref="Features.Deposito.Contorno"/>).
+    /// Con contorno, el ancho y el largo salen de sus puntos.
+    /// </summary>
+    public string? Contorno { get; set; }
     /// <summary>Sube con cada guardado del plano. Quien guarda con una versión vieja recibe 409 y no pisa nada.</summary>
     public int Version { get; set; }
 

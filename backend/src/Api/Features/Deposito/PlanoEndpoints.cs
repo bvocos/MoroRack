@@ -4,7 +4,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Api.Features.Deposito;
 
-public sealed record DatosPlano(string? Nombre, double Ancho, double Largo, double Alto, double CroquisEscala, double CroquisX, double CroquisY, double CroquisOpacidad);
+/// <param name="Contorno">La forma real, en orden. Null: el rectángulo de ancho por largo. Con contorno, ancho y largo salen de sus puntos.</param>
+public sealed record DatosPlano(string? Nombre, double Ancho, double Largo, double Alto, double CroquisEscala, double CroquisX, double CroquisY, double CroquisOpacidad,
+    List<Punto>? Contorno = null);
 public sealed record DatosSector(Guid Id, string? Nombre, string? Color, double X, double Y, double Ancho, double Largo, double Rotacion);
 public sealed record DatosEstanteria(Guid Id, int Pasillo, int Numero, double X, double Y, double Rotacion, double Ancho, double Profundidad, double Alto,
     int Niveles, int PosicionesPorNivel, Guid? SectorId);
@@ -49,6 +51,7 @@ public static class PlanoEndpoints
             plano = plano is null ? null : new
             {
                 plano.Nombre, plano.Ancho, plano.Largo, plano.Alto, plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad,
+                contorno = Contorno.Leer(plano.Contorno),
             },
             croquis = plano?.CroquisTipo is null ? null : new { tipo = plano.CroquisTipo, anchoPx = plano.CroquisAnchoPx, altoPx = plano.CroquisAltoPx, huella = plano.CroquisHuella },
             sectores = await db.Sectores.AsNoTracking().OrderBy(s => s.Nombre)
@@ -84,7 +87,11 @@ public static class PlanoEndpoints
 
         if (p.Plano is not { } plano) { Error("plano", "Faltan los datos del plano."); return Cerrar(); }
         if (plano.Nombre?.Trim() is not { Length: > 0 and <= 100 }) Error("plano.nombre", "Escribí el nombre del plano (hasta 100 caracteres).");
-        if (!Medida(plano.Ancho, MedidaMaxima) || !Medida(plano.Largo, MedidaMaxima)) Error("plano", $"El ancho y el largo del depósito van de 0,1 a {MedidaMaxima} metros.");
+        if (plano.Contorno is { } contorno)
+        {
+            if (Contorno.Error(Contorno.Redondear(contorno), MedidaMaxima) is { } error) Error("plano.contorno", error);
+        }
+        else if (!Medida(plano.Ancho, MedidaMaxima) || !Medida(plano.Largo, MedidaMaxima)) Error("plano", $"El ancho y el largo del depósito van de 0,1 a {MedidaMaxima} metros.");
         if (!Medida(plano.Alto, AltoMaximo)) Error("plano.alto", $"El alto del depósito va de 0,1 a {AltoMaximo} metros.");
         if (!Medida(plano.CroquisEscala, 10) || !Coordenada(plano.CroquisX) || !Coordenada(plano.CroquisY))
             Error("plano.croquis", "La escala o la posición del croquis no son válidas.");
@@ -153,7 +160,9 @@ public static class PlanoEndpoints
         if (plano is null) db.Add(plano = new Plano { Id = Plano.IdUnico });
         var d = p.Plano!;
         plano.Nombre = d.Nombre!.Trim();
-        (plano.Ancho, plano.Largo, plano.Alto) = (d.Ancho, d.Largo, d.Alto);
+        var contorno = d.Contorno is null ? null : Contorno.Redondear(d.Contorno);
+        plano.Contorno = Contorno.AGuardar(contorno);
+        (plano.Ancho, plano.Largo, plano.Alto) = contorno is null ? (d.Ancho, d.Largo, d.Alto) : (contorno.Max(c => c.X), contorno.Max(c => c.Y), d.Alto);
         (plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad) = (d.CroquisEscala, d.CroquisX, d.CroquisY, d.CroquisOpacidad);
 
         var sectores = await db.Sectores.ToListAsync(ct);

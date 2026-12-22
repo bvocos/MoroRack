@@ -30,3 +30,6 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 /* El amarillo del tema no se lee bien sobre su fondo. */
 .p-message-warn { --p-message-warn-color: #7a4a00; }
 .p-message + .acciones { margin-top: 1rem; }
+
+/* Sólo para lectores de pantalla. */
+.oculto-visual { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

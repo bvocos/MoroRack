@@ -137,3 +137,108 @@ export function vistaDePasillo(estanterias: Estanteria[]): { ojo: { x: number; y
   const ojo = aLoLargoDeX ? { x: centro.x - atras, y: centro.y } : { x: centro.x, y: centro.y + atras }
   return { ojo: { ...ojo, z: Math.min(1.7, alto + 0.5) }, mira: { ...centro, z: Math.min(1.1, alto / 2) } }
 }
+
+// ——— El depósito: piso, paredes y cámaras ———
+
+/** Paredes bajas sobre el contorno: marcan la forma sin tapar las estanterías. */
+export const ALTO_PARED = 1
+export const GROSOR_PARED = 0.1
+
+/** Una caja por pared, centrada sobre la línea del contorno. */
+export function paredesDe(forma: Punto[], alto = ALTO_PARED): Caja[] {
+  return forma.map((p, i) => {
+    const q = forma[(i + 1) % forma.length]!
+    const largo = Math.hypot(q.x - p.x, q.y - p.y)
+    return {
+      x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: alto / 2, alto, profundidad: GROSOR_PARED,
+      // Un poco más largas: así cierran las esquinas.
+      ancho: largo + GROSOR_PARED, rotacion: (Math.atan2(q.y - p.y, q.x - p.x) * 180) / Math.PI,
+    }
+  })
+}
+
+/**
+ * Las líneas de la grilla de un metro que caen dentro de la forma (no sobre el patio). Cada tramo es [x1, y1, x2, y2].
+ * Las líneas se corren una nada para no pasar justo por un punto del contorno.
+ */
+export function grillaDentro(forma: Punto[], paso = 1): number[][] {
+  const tramos: number[][] = []
+  const xs = forma.map((p) => p.x)
+  const ys = forma.map((p) => p.y)
+  const cortes = (valor: number, eje: 'x' | 'y') => {
+    const otro = eje === 'x' ? 'y' : 'x'
+    const lista: number[] = []
+    for (let i = 0; i < forma.length; i++) {
+      const [a, b] = [forma[i]!, forma[(i + 1) % forma.length]!]
+      if ((a[eje] - valor) * (b[eje] - valor) < 0) lista.push(a[otro] + ((valor - a[eje]) / (b[eje] - a[eje])) * (b[otro] - a[otro]))
+    }
+    return lista.sort((m, n) => m - n)
+  }
+  for (const [eje, minimo, maximo] of [['x', Math.min(...xs), Math.max(...xs)], ['y', Math.min(...ys), Math.max(...ys)]] as const)
+    for (let v = Math.ceil(minimo / paso) * paso; v <= maximo + 1e-9; v += paso) {
+      const c = cortes(v + 1e-7, eje)
+      for (let k = 0; k + 1 < c.length; k += 2)
+        tramos.push(eje === 'x' ? [v, c[k]!, v, c[k + 1]!] : [c[k]!, v, c[k + 1]!, v])
+    }
+  return tramos
+}
+
+export interface Punto3 { x: number; y: number; z: number }
+
+/**
+ * Desde dónde mirar para la vista general: un poco de costado y desde arriba, con el lado largo del depósito a lo
+ * ancho de la pantalla (en un celular vertical, a lo alto). Es la dirección desde el centro hacia la cámara.
+ */
+export function direccionGeneral(ancho: number, largo: number, aspecto: number): Punto3 {
+  const largoEnX = ancho >= largo
+  // Con la pantalla apaisada, el lado largo va a lo ancho: se mira de frente a él. Con la pantalla vertical, a lo largo.
+  const deFrenteAlLargo = aspecto >= 1
+  const desdeElSur = largoEnX === deFrenteAlLargo
+  // Un poco de costado para que se vea en 3D; en vertical menos, así el depósito usa el alto de la pantalla.
+  const giro = ((deFrenteAlLargo ? 25 : 10) * Math.PI) / 180
+  const elevacion = ((deFrenteAlLargo ? 48 : 58) * Math.PI) / 180
+  const [hx, hy] = desdeElSur ? [-Math.sin(giro), Math.cos(giro)] : [-Math.cos(giro), -Math.sin(giro)]
+  return { x: hx * Math.cos(elevacion), y: hy * Math.cos(elevacion), z: Math.sin(elevacion) }
+}
+
+/** Mirando justo desde arriba, con el norte arriba como en el 2D. */
+export const DESDE_ARRIBA: Punto3 = { x: 0, y: 1e-4, z: 1 }
+
+const resta = (a: Punto3, b: Punto3): Punto3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z })
+const punto = (a: Punto3, b: Punto3) => a.x * b.x + a.y * b.y + a.z * b.z
+const vectorial = (a: Punto3, b: Punto3): Punto3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x })
+const unitario = (a: Punto3): Punto3 => { const l = Math.hypot(a.x, a.y, a.z) || 1; return { x: a.x / l, y: a.y / l, z: a.z / l } }
+
+/** Los ejes de la pantalla para una cámara que mira en contra de `direccion`. */
+export function ejesDeCamara(direccion: Punto3): { derecha: Punto3; arriba: Punto3; atras: Punto3 } {
+  const atras = unitario(direccion)
+  const adelante = { x: -atras.x, y: -atras.y, z: -atras.z }
+  // Mirando casi vertical, «arriba» en la pantalla es el norte (Y negativo del plano).
+  const guia = Math.abs(atras.z) > 0.99 ? { x: 0, y: -1, z: 0 } : { x: 0, y: 0, z: 1 }
+  const derecha = unitario(vectorial(adelante, guia))
+  return { derecha, arriba: vectorial(derecha, adelante), atras }
+}
+
+/**
+ * Dónde poner la cámara para que todos los puntos entren en pantalla, mirando en contra de `direccion`. Sirve igual para
+ * un depósito angosto y largo en un celular vertical: se mira cada punto, no un círculo que lo envuelve.
+ */
+export function encuadre(puntos: Punto3[], direccion: Punto3, fovVertical: number, aspecto: number, margen = 1.08): { ojo: Punto3; mira: Punto3 } {
+  const [xs, ys, zs] = [puntos.map((p) => p.x), puntos.map((p) => p.y), puntos.map((p) => p.z)]
+  const mira = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, z: (Math.min(...zs) + Math.max(...zs)) / 2 }
+  const { derecha, arriba, atras } = ejesDeCamara(direccion)
+  const tanV = Math.tan(((fovVertical / 2) * Math.PI) / 180) / margen
+  const tanH = tanV * aspecto
+  let distancia = 0.5
+  for (const p of puntos) {
+    const v = resta(p, mira)
+    distancia = Math.max(distancia, punto(v, atras) + Math.max(Math.abs(punto(v, derecha)) / tanH, Math.abs(punto(v, arriba)) / tanV))
+  }
+  return { ojo: { x: mira.x + atras.x * distancia, y: mira.y + atras.y * distancia, z: mira.z + atras.z * distancia }, mira }
+}
+
+/** Lo que tiene que entrar en cuadro: la forma, del piso hasta lo más alto que haya. */
+export function puntosDelDeposito(d: Documento, forma: Punto[]): Punto3[] {
+  const alto = Math.max(ALTO_PARED, ...d.estanterias.map((e) => e.alto))
+  return forma.flatMap((p) => [{ ...p, z: 0 }, { ...p, z: alto }])
+}

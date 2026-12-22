@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { adentro, formaDelPlano, largosDeParedes } from './contorno'
 import { codigoEstanteria, ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from './modelo'
 
 /**
@@ -13,10 +14,13 @@ const props = withDefaults(defineProps<{
   editable?: boolean
   /** Piezas con algún aviso: se marcan en rojo. */
   marcados?: string[]
-  /** «escala»: cada toque marca un punto en lugar de elegir. */
-  modo?: 'normal' | 'escala'
+  /** «escala»: cada toque marca un punto en lugar de elegir. «contorno»: se mueven, agregan y eligen los puntos del contorno. */
+  modo?: 'normal' | 'escala' | 'contorno'
   puntos?: Punto[]
-}>(), { croquis: null, seleccion: null, editable: false, marcados: () => [], modo: 'normal', puntos: () => [] })
+  verticeElegido?: number | null
+  /** Un contorno para ver antes de aplicarlo (lo pegado). */
+  previa?: Punto[] | null
+}>(), { croquis: null, seleccion: null, editable: false, marcados: () => [], modo: 'normal', puntos: () => [], verticeElegido: null, previa: null })
 
 const emit = defineEmits<{
   seleccionar: [id: string | null]
@@ -24,6 +28,11 @@ const emit = defineEmits<{
   arrastre: [id: string, dx: number, dy: number]
   arrastreFin: [id: string, movido: boolean]
   punto: [p: Punto]
+  elegirVertice: [indice: number | null]
+  verticeInicio: [indice: number]
+  vertice: [indice: number, p: Punto]
+  verticeFin: [indice: number, movido: boolean]
+  agregarVertice: [lado: number]
 }>()
 
 const svg = ref<SVGSVGElement | null>(null)
@@ -32,6 +41,27 @@ const marcados = computed(() => new Set(props.marcados))
 const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
 const plano = computed(() => props.documento.plano)
 const urlCroquis = computed(() => props.croquis ? `/api/deposito/croquis?h=${props.croquis.huella}` : null)
+/** La forma del depósito: el contorno, o el rectángulo si no tiene. */
+const forma = computed(() => formaDelPlano(plano.value))
+const conContorno = computed(() => !!plano.value.contorno?.length)
+// Único por instancia: puede haber dos planos en la página (el 2D y el de respaldo del 3D).
+const idForma = `forma-${Math.random().toString(36).slice(2)}`
+const caminoForma = computed(() => `M ${forma.value.map((p) => `${p.x} ${p.y}`).join(' L ')} Z`)
+/** Todo lo de afuera del depósito, para atenuarlo: un rectángulo enorme con la forma como agujero. */
+const caminoAfuera = computed(() => `M -5000 -5000 H 5000 V 5000 H -5000 Z ${caminoForma.value}`)
+/** El largo de cada pared, escrito del lado de afuera, en el medio. */
+const paredes = computed(() => {
+  const f = forma.value
+  return largosDeParedes(f).map((largo, i) => {
+    const [p, q] = [f[i]!, f[(i + 1) % f.length]!]
+    const medio = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }
+    let [nx, ny] = [(q.y - p.y) / (largo || 1), -(q.x - p.x) / (largo || 1)]
+    if (adentro({ x: medio.x + nx * 0.05, y: medio.y + ny * 0.05 }, f)) [nx, ny] = [-nx, -ny]
+    let grados = (Math.atan2(q.y - p.y, q.x - p.x) * 180) / Math.PI
+    if (grados > 90 || grados < -90) grados += 180
+    return { i, medio, nx, ny, grados, texto: `${largo.toLocaleString('es-AR', { maximumFractionDigits: 2 })} m`, corta: largo < 0.6 }
+  })
+})
 
 /** Grosor de línea que se ve igual con cualquier acercamiento. */
 const trazo = computed(() => {
@@ -84,7 +114,7 @@ function rueda(e: WheelEvent) {
 
 // Punteros apoyados: uno arrastra o desplaza, dos acercan.
 const punteros = new Map<number, { x: number; y: number }>()
-let gesto: { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean } | { tipo: 'pellizco'; distancia: number } | null = null
+let gesto: { tipo: 'vertice'; indice: number; movido: boolean; inicio: { x: number; y: number } } | { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean } | { tipo: 'pellizco'; distancia: number } | null = null
 
 function apoyar(e: PointerEvent) {
   if (e.button !== 0 && e.pointerType === 'mouse') return
@@ -93,8 +123,21 @@ function apoyar(e: PointerEvent) {
   if (punteros.size === 2) {
     const [a, b] = [...punteros.values()]
     if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido)
+    if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
     gesto = { tipo: 'pellizco', distancia: Math.hypot(a!.x - b!.x, a!.y - b!.y) }
     return
+  }
+  if (props.modo === 'contorno') {
+    const destino = e.target as Element
+    const vertice = destino.closest('[data-vertice]')?.getAttribute('data-vertice')
+    const lado = destino.closest('[data-lado]')?.getAttribute('data-lado')
+    if (vertice !== null && vertice !== undefined) {
+      gesto = { tipo: 'vertice', indice: Number(vertice), movido: false, inicio: { x: e.clientX, y: e.clientY } }
+      emit('elegirVertice', Number(vertice))
+      emit('verticeInicio', Number(vertice))
+      return
+    }
+    if (lado !== null && lado !== undefined) { emit('agregarVertice', Number(lado)); gesto = null; return }
   }
   const id = (e.target as Element).closest('[data-id]')?.getAttribute('data-id')
   if (props.modo === 'normal' && id) {
@@ -117,6 +160,10 @@ function mover(e: PointerEvent) {
     const distancia = Math.hypot(a!.x - b!.x, a!.y - b!.y)
     if (distancia > 0) acercar(gesto.distancia / distancia, aMetros({ clientX: (a!.x + b!.x) / 2, clientY: (a!.y + b!.y) / 2 }))
     gesto.distancia = distancia
+  } else if (gesto?.tipo === 'vertice') {
+    if (!gesto.movido && Math.hypot(e.clientX - gesto.inicio.x, e.clientY - gesto.inicio.y) < 4) return
+    gesto.movido = true
+    emit('vertice', gesto.indice, aMetros(e))
   } else if (gesto?.tipo === 'pieza') {
     const p = aMetros(e)
     const [dx, dy] = [p.x - gesto.inicio.x, p.y - gesto.inicio.y]
@@ -134,9 +181,11 @@ function mover(e: PointerEvent) {
 function soltar(e: PointerEvent) {
   if (!punteros.delete(e.pointerId)) return
   if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido)
+  if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
   // Un toque sin desplazar: en modo escala marca el punto; si no, suelta la selección.
   if (gesto?.tipo === 'vista' && gesto.recorrido < 6) {
     if (props.modo === 'escala') emit('punto', aMetros(e))
+    else if (props.modo === 'contorno') emit('elegirVertice', null)
     else if (!gesto.sobrePieza) emit('seleccionar', null)
   }
   gesto = null
@@ -148,7 +197,7 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
 
 <template>
   <svg
-    ref="svg" class="plano" :class="{ escala: modo === 'escala', editable }" :viewBox="`${vista.x} ${vista.y} ${vista.w} ${vista.h}`"
+    ref="svg" class="plano" :class="{ escala: modo === 'escala', contorno: modo === 'contorno', editable }" :viewBox="`${vista.x} ${vista.y} ${vista.w} ${vista.h}`"
     role="img" :aria-label="`Plano de ${plano.nombre}`"
     @wheel="rueda" @pointerdown="apoyar" @pointermove="mover" @pointerup="soltar" @pointercancel="soltar"
   >
@@ -156,14 +205,17 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <pattern id="grilla-metro" width="1" height="1" patternUnits="userSpaceOnUse">
         <path d="M 1 0 L 0 0 0 1" fill="none" stroke="#d8d4c8" :stroke-width="trazo" />
       </pattern>
+      <clipPath :id="idForma"><path :d="caminoForma" /></clipPath>
     </defs>
-    <rect x="0" y="0" :width="plano.ancho" :height="plano.largo" fill="#fff" />
+    <path :d="caminoForma" fill="#fff" />
     <image
       v-if="urlCroquis && croquis" :href="urlCroquis" :x="plano.croquisX" :y="plano.croquisY"
       :width="croquis.anchoPx * plano.croquisEscala" :height="croquis.altoPx * plano.croquisEscala"
       :opacity="plano.croquisOpacidad" preserveAspectRatio="none" style="pointer-events: none"
     />
-    <rect x="0" y="0" :width="plano.ancho" :height="plano.largo" fill="url(#grilla-metro)" style="pointer-events: none" />
+    <rect x="0" y="0" :width="plano.ancho" :height="plano.largo" fill="url(#grilla-metro)" :clip-path="`url(#${idForma})`" style="pointer-events: none" />
+    <!-- Lo de afuera del depósito (el patio, la escalera) queda atenuado, también el croquis. -->
+    <path v-if="conContorno" :d="caminoAfuera" fill="#ebe8df" fill-opacity="0.75" fill-rule="evenodd" style="pointer-events: none" />
 
     <g v-for="s in documento.sectores" :key="s.id" :data-id="s.id" :transform="transformar(s)" class="pieza sector" :class="{ elegida: s.id === seleccion, marcada: marcados.has(s.id) }">
       <rect :x="-s.ancho / 2" :y="-s.largo / 2" :width="s.ancho" :height="s.largo" :fill="s.color" fill-opacity="0.12" :stroke="s.color" :stroke-width="trazo * 2" />
@@ -190,10 +242,35 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <line v-if="puntos.length === 2" :x1="puntos[0]!.x" :y1="puntos[0]!.y" :x2="puntos[1]!.x" :y2="puntos[1]!.y" stroke="#b05a17" :stroke-width="trazo * 3" />
       <circle v-for="(p, i) in puntos" :key="i" :cx="p.x" :cy="p.y" :r="trazo * 7" fill="#b05a17" stroke="#fff" :stroke-width="trazo * 2" />
     </g>
-    <rect x="0" y="0" :width="plano.ancho" :height="plano.largo" fill="none" stroke="#1d2a26" :stroke-width="trazo * 2.5" style="pointer-events: none" />
-    <text :x="plano.ancho / 2" :y="-0.25" text-anchor="middle" font-size="0.35" fill="#5d6964" style="pointer-events: none">{{ plano.ancho.toLocaleString('es-AR') }} m</text>
-    <text :x="-0.25" :y="plano.largo / 2" text-anchor="middle" font-size="0.35" fill="#5d6964" style="pointer-events: none"
-      :transform="`rotate(-90 ${-0.25} ${plano.largo / 2})`">{{ plano.largo.toLocaleString('es-AR') }} m</text>
+    <path :d="caminoForma" fill="none" stroke="#1d2a26" :stroke-width="trazo * 2.5" stroke-linejoin="round" style="pointer-events: none" />
+    <template v-if="!conContorno">
+      <text :x="plano.ancho / 2" :y="-0.25" text-anchor="middle" font-size="0.35" fill="#5d6964" style="pointer-events: none">{{ plano.ancho.toLocaleString('es-AR') }} m</text>
+      <text :x="-0.25" :y="plano.largo / 2" text-anchor="middle" font-size="0.35" fill="#5d6964" style="pointer-events: none"
+        :transform="`rotate(-90 ${-0.25} ${plano.largo / 2})`">{{ plano.largo.toLocaleString('es-AR') }} m</text>
+    </template>
+    <!-- Con contorno, el largo de cada pared: para compararlo con la cinta. -->
+    <g v-else class="paredes" style="pointer-events: none">
+      <!-- En píxeles de pantalla, como los trazos: se leen igual con cualquier acercamiento. -->
+      <text v-for="p in paredes" :key="p.i" :x="p.medio.x + p.nx * trazo * 13" :y="p.medio.y + p.ny * trazo * 13" text-anchor="middle" dominant-baseline="central"
+        :font-size="trazo * (p.corta ? 10 : 12)" :stroke-width="trazo * 3"
+        :transform="`rotate(${p.grados} ${p.medio.x + p.nx * trazo * 13} ${p.medio.y + p.ny * trazo * 13})`">{{ p.texto }}</text>
+    </g>
+
+    <!-- Lo pegado, antes de aplicarlo. -->
+    <path v-if="previa && previa.length > 1" :d="`M ${previa.map((p) => `${p.x} ${p.y}`).join(' L ')} Z`" fill="#e8873a" fill-opacity="0.12"
+      stroke="#b05a17" :stroke-width="trazo * 2.5" :stroke-dasharray="`${trazo * 8} ${trazo * 5}`" style="pointer-events: none" />
+
+    <!-- Modo contorno: un círculo por punto (se arrastra) y un + en medio de cada pared (agrega uno). -->
+    <g v-if="modo === 'contorno'" class="vertices">
+      <g v-for="p in paredes" :key="`l${p.i}`" :data-lado="p.i" class="agregar" :transform="`translate(${p.medio.x} ${p.medio.y})`">
+        <circle :r="trazo * 9" fill="#fff" stroke="#b05a17" :stroke-width="trazo * 1.5" />
+        <path :d="`M ${-trazo * 4.5} 0 H ${trazo * 4.5} M 0 ${-trazo * 4.5} V ${trazo * 4.5}`" stroke="#b05a17" :stroke-width="trazo * 2" style="pointer-events: none" />
+      </g>
+      <g v-for="(p, i) in forma" :key="`v${i}`" :data-vertice="i" class="vertice" :class="{ elegido: i === verticeElegido }" :transform="`translate(${p.x} ${p.y})`">
+        <circle :r="trazo * (i === verticeElegido ? 11 : 8)" :fill="i === verticeElegido ? '#b05a17' : '#1d2a26'" stroke="#fff" :stroke-width="trazo * 2" />
+        <text :y="-trazo * 14" text-anchor="middle" :font-size="trazo * 13" font-weight="700" fill="#1d2a26" style="pointer-events: none">{{ i + 1 }}</text>
+      </g>
+    </g>
   </svg>
 </template>
 
@@ -208,4 +285,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
 .marcada rect { stroke: #c62828; vector-effect: non-scaling-stroke; stroke-width: 2.5px; stroke-dasharray: 6px 4px; }
 .elegida rect { stroke: #b05a17; vector-effect: non-scaling-stroke; stroke-width: 4px; stroke-dasharray: none; }
 .estanteria.elegida rect { fill: #f4c9a4; fill-opacity: .95; }
+.paredes text { fill: #44514c; font-weight: 600; paint-order: stroke; stroke: #ebe8df; }
+.contorno .pieza { opacity: .45; pointer-events: none; }
+.vertice, .agregar { cursor: pointer; }
+.vertice { cursor: move; }
 </style>

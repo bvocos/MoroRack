@@ -16,6 +16,7 @@ const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 import { Historial } from '@/deposito/historial'
 import { planoEjemplo } from '@/deposito/ejemplo'
 import { enderezar, MAXIMO_BYTES, MAXIMO_ORIGINAL } from '@/deposito/imagen'
+import { area, errorContorno, escribirPuntos, formaDelPlano, largosDeParedes, leerPuntos, limites, MINIMO_PUNTOS, partirLado, redondear } from '@/deposito/contorno'
 import {
   ajustar, avisos as calcularAvisos, calibrar, codigoEstanteria, codigoUbicacion, copia, fila, normalizarGiro, nuevoId, numeroLibre,
   SECTORES_SUGERIDOS, ubicacionesDe, ZONAS, type Croquis, type Documento, type Estanteria, type Punto, type Sector, type TipoZona, type Zona,
@@ -38,6 +39,7 @@ const plano = ref<InstanceType<typeof PlanoSvg> | null>(null)
 const vista = ref<'2d' | '3d'>('2d')
 function verEn(v: '2d' | '3d') {
   if (v === '3d' && modo.value === 'escala') cancelarEscala()
+  if (v === '3d' && modo.value === 'contorno') terminarContorno()
   vista.value = v
 }
 
@@ -50,9 +52,21 @@ const editable = computed(() => puedeEditar.value && !esCelular.value)
 
 const sinGuardar = computed(() => doc.value !== null && JSON.stringify(doc.value) !== guardado.value)
 const listaAvisos = computed(() => (doc.value ? calcularAvisos(doc.value) : []))
-const repetidos = computed(() => listaAvisos.value.filter((a) => a.tipo === 'repetido'))
+/** Lo que impide guardar: códigos repetidos o un contorno imposible. */
+const repetidos = computed(() => listaAvisos.value.filter((a) => a.tipo === 'repetido' || a.tipo === 'contorno'))
 const marcados = computed(() => listaAvisos.value.flatMap((a) => a.ids))
 const totalUbicaciones = computed(() => (doc.value?.estanterias ?? []).reduce((n, e) => n + ubicacionesDe(e), 0) + (doc.value?.zonas.length ?? 0))
+
+/**
+ * En el celular el lienzo toma la forma del depósito: uno angosto y largo se ve parado, no achicado en una franja. En
+ * 3D suma lugar para el buscador y las cámaras, que van fuera del dibujo.
+ */
+const altoEnCelular = computed(() => {
+  if (!esCelular.value || !doc.value) return undefined
+  const proporcion = Math.min(Math.max(doc.value.plano.largo / doc.value.plano.ancho, 0.6), 1.6)
+  const extra = vista.value === '3d' ? ' + 7rem' : ''
+  return { height: `min(calc(${Math.round(proporcion * 92)}vw${extra}), calc(100svh - 8rem))` }
+})
 
 const elegido = computed(() => {
   const d = doc.value
@@ -109,7 +123,7 @@ function crearPlano() {
   const [ancho, largo, alto] = [numero(nuevo.ancho), numero(nuevo.largo), numero(nuevo.alto)]
   if (!(ancho > 0 && largo > 0 && alto > 0)) { toast.add({ severity: 'warn', summary: 'Escribí el ancho, el largo y el alto en metros.', life: 4000 }); return }
   doc.value = {
-    plano: { nombre: nuevo.nombre.trim() || 'Depósito', ancho, largo, alto, croquisEscala: 0.02, croquisX: 0, croquisY: 0, croquisOpacidad: 0.5 },
+    plano: { nombre: nuevo.nombre.trim() || 'Depósito', ancho, largo, alto, croquisEscala: 0.02, croquisX: 0, croquisY: 0, croquisOpacidad: 0.5, contorno: null },
     sectores: [], estanterias: [], zonas: [],
   }
 }
@@ -322,7 +336,7 @@ async function quitarCroquis() {
     else toast.add({ severity: 'error', summary: mensajeError(error), life: 6000 })
   }
 }
-const modo = ref<'normal' | 'escala'>('normal')
+const modo = ref<'normal' | 'escala' | 'contorno'>('normal')
 const puntos = ref<Punto[]>([])
 const distancia = ref('')
 const pidiendoDistancia = ref(false)
@@ -359,6 +373,101 @@ function usarMedidasCroquis() {
   }))
 }
 
+// ——— Contorno ———
+const verticeElegido = ref<number | null>(null)
+const paredes = computed(() => (doc.value?.plano.contorno ? largosDeParedes(doc.value.plano.contorno) : []))
+const errorDelContorno = computed(() => (doc.value?.plano.contorno ? errorContorno(doc.value.plano.contorno) : null))
+
+/** Pone el contorno: el ancho y el largo salen de sus puntos. Sin contorno vuelve a ser el rectángulo. */
+function ponerContorno(d: Documento, puntos: Punto[] | null) {
+  d.plano.contorno = puntos
+  if (puntos?.length) Object.assign(d.plano, limites(puntos))
+}
+
+function empezarContorno() {
+  if (modo.value === 'escala') cancelarEscala()
+  // Sin contorno, se arranca del rectángulo de ahora: cuatro puntos para mover.
+  if (doc.value && !doc.value.plano.contorno?.length) cambiar((d) => ponerContorno(d, formaDelPlano(d.plano).map((p) => ({ ...p }))))
+  modo.value = 'contorno'
+  seleccion.value = null
+  verticeElegido.value = null
+}
+function terminarContorno() {
+  modo.value = 'normal'
+  verticeElegido.value = null
+}
+function volverAlRectangulo() {
+  if (!window.confirm('¿Volver al rectángulo? El contorno se borra (se puede deshacer).')) return
+  cambiar((d) => ponerContorno(d, null))
+  terminarContorno()
+}
+
+let antesDelVertice: Documento | null = null
+function verticeInicio() {
+  if (doc.value) antesDelVertice = copia(doc.value)
+}
+/** Arrastrando, de a 5 cm y nunca debajo de 0. Las medidas exactas se escriben en la tabla. */
+function moverVertice(i: number, p: Punto) {
+  const d = doc.value
+  if (!d?.plano.contorno || !antesDelVertice) return
+  d.plano.contorno[i] = { x: Math.max(0, ajustar(p.x, 0.05)), y: Math.max(0, ajustar(p.y, 0.05)) }
+  Object.assign(d.plano, limites(d.plano.contorno))
+}
+function verticeFin(_i: number, movido: boolean) {
+  if (movido && antesDelVertice) historial.registrar(antesDelVertice)
+  antesDelVertice = null
+}
+function agregarVertice(lado: number) {
+  cambiar((d) => ponerContorno(d, partirLado(d.plano.contorno!, lado)))
+  verticeElegido.value = lado + 1
+}
+function quitarVertice(i: number | null) {
+  const c = doc.value?.plano.contorno
+  if (i === null || !c) return
+  if (c.length <= MINIMO_PUNTOS) { toast.add({ severity: 'warn', summary: `El contorno necesita al menos ${MINIMO_PUNTOS} puntos.`, life: 3000 }); return }
+  cambiar((d) => ponerContorno(d, d.plano.contorno!.filter((_, k) => k !== i)))
+  verticeElegido.value = null
+}
+/** Una celda de la tabla, al milímetro. */
+function coordenada(i: number, eje: 'x' | 'y', texto: string) {
+  const valor = numero(texto)
+  const c = doc.value?.plano.contorno
+  if (!c || !Number.isFinite(valor) || valor < 0 || redondear(valor) === c[i]![eje]) return
+  cambiar((d) => ponerContorno(d, d.plano.contorno!.map((p, k) => (k === i ? { ...p, [eje]: redondear(valor) } : p))))
+}
+
+// Pegar puntos: se ve antes de aplicar.
+const pegando = ref(false)
+const textoPegado = ref('')
+const pegado = computed(() => leerPuntos(textoPegado.value))
+const errorPegado = computed(() => {
+  if (pegado.value.errores.length) return null
+  return pegado.value.puntos.length ? errorContorno(pegado.value.puntos) : null
+})
+const puedeAplicarPegado = computed(() => pegado.value.puntos.length > 0 && !pegado.value.errores.length && !errorPegado.value)
+function abrirPegar() {
+  textoPegado.value = doc.value?.plano.contorno ? escribirPuntos(doc.value.plano.contorno) : ''
+  pegando.value = true
+}
+function aplicarPegado() {
+  if (!puedeAplicarPegado.value) return
+  const puntos = pegado.value.puntos
+  cambiar((d) => ponerContorno(d, puntos))
+  pegando.value = false
+  modo.value = 'contorno'
+  seleccion.value = null
+  window.setTimeout(() => plano.value?.encuadrar())
+  toast.add({ severity: 'success', summary: `Contorno de ${puntos.length} puntos aplicado`, detail: 'Revisá el largo de cada pared contra la cinta.', life: 5000 })
+}
+/** La vista previa en miniatura, en metros. */
+const cajaPegado = computed(() => {
+  const p = pegado.value.puntos
+  if (!p.length) return null
+  const [xs, ys] = [p.map((q) => q.x), p.map((q) => q.y)]
+  const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+  const m = Math.max(x1 - x0, y1 - y0, 1) * 0.08
+  return { viewBox: `${x0 - m} ${y0 - m} ${x1 - x0 + 2 * m} ${y1 - y0 + 2 * m}`, trazo: Math.max(x1 - x0, y1 - y0, 1) / 150, camino: `M ${p.map((q) => `${q.x} ${q.y}`).join(' L ')} Z` }
+})
 // ——— Guardar ———
 const guardando = ref(false)
 const conflicto = ref(false)
@@ -399,6 +508,9 @@ function teclado(e: KeyboardEvent) {
   else if (control && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); rehacer() }
   else if (control && e.key.toLowerCase() === 's') { e.preventDefault(); void guardar() }
   else if (control && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicar() }
+  else if (modo.value === 'contorno' && (e.key === 'Delete' || e.key === 'Backspace')) { if (verticeElegido.value !== null) { e.preventDefault(); quitarVertice(verticeElegido.value) } }
+  else if (modo.value === 'contorno' && e.key === 'Escape') terminarContorno()
+  else if (modo.value === 'contorno') return
   else if (e.key === 'Delete' || e.key === 'Backspace') { if (elegido.value) { e.preventDefault(); quitar() } }
   else if (e.key.toLowerCase() === 'r' && !control) girar(e.shiftKey ? -90 : 90)
   else if (e.key === 'Escape') { if (modo.value === 'escala') cancelarEscala(); else seleccion.value = null }
@@ -513,12 +625,18 @@ const rangoCodigos = (e: Estanteria) => {
         <Button label="Cancelar" size="small" text @click="cancelarEscala" />
       </Message>
 
+      <Message v-if="modo === 'contorno'" severity="info" :closable="false">
+        Arrastrá los puntos para moverlos (de a 5 cm) o escribí las medidas en la tabla. Con el <strong>+</strong> en medio de una pared agregás un punto.
+        <Button label="Listo" size="small" text @click="terminarContorno" />
+      </Message>
+
       <div class="area" :class="{ conPanel: editable || elegido }">
-        <div class="lienzo">
+        <div class="lienzo" :style="altoEnCelular">
           <PlanoSvg
             v-show="vista === '2d'" ref="plano" :documento="doc" :croquis="croquis" :seleccion="seleccion" :editable="editable && modo === 'normal'" :marcados="marcados"
-            :modo="modo" :puntos="puntos"
+            :modo="modo" :puntos="puntos" :vertice-elegido="verticeElegido" :previa="pegando && pegado.puntos.length > 1 ? pegado.puntos : null"
             @seleccionar="seleccion = $event" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" @punto="marcarPunto"
+            @elegir-vertice="verticeElegido = $event" @vertice-inicio="verticeInicio" @vertice="moverVertice" @vertice-fin="verticeFin" @agregar-vertice="agregarVertice"
           />
           <Vista3D v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="seleccion = $event">
             <template #sin-webgl>
@@ -531,8 +649,31 @@ const rangoCodigos = (e: Estanteria) => {
         </div>
 
         <aside v-if="editable || elegido" class="panel" aria-label="Datos de lo elegido">
+          <!-- Contorno -->
+          <template v-if="modo === 'contorno' && doc.plano.contorno">
+            <h2>Contorno</h2>
+            <p class="nota">{{ doc.plano.contorno.length }} puntos, {{ fmt(doc.plano.ancho) }} × {{ fmt(doc.plano.largo) }} m, {{ fmt(Math.round(Math.abs(area(doc.plano.contorno)) * 10) / 10) }} m². La pared de cada fila va hasta el punto siguiente.</p>
+            <Message v-if="errorDelContorno" severity="error" :closable="false">{{ errorDelContorno }}</Message>
+            <table class="tabla-contorno">
+              <thead><tr><th>#</th><th>X (m)</th><th>Y (m)</th><th>Pared</th><th><span class="oculto-visual">Quitar</span></th></tr></thead>
+              <tbody>
+                <tr v-for="(p, i) in doc.plano.contorno" :key="i" :class="{ elegido: i === verticeElegido }" @click="verticeElegido = i">
+                  <td>{{ i + 1 }}</td>
+                  <td><InputText :id="`v-x-${i}`" :aria-label="`X del punto ${i + 1}`" inputmode="decimal" :model-value="fmt(p.x)" @change="coordenada(i, 'x', ($event.target as HTMLInputElement).value)" /></td>
+                  <td><InputText :id="`v-y-${i}`" :aria-label="`Y del punto ${i + 1}`" inputmode="decimal" :model-value="fmt(p.y)" @change="coordenada(i, 'y', ($event.target as HTMLInputElement).value)" /></td>
+                  <td class="pared">{{ fmt(Math.round(paredes[i]! * 100) / 100) }} m</td>
+                  <td><Button icon="pi pi-times" size="small" severity="danger" text :aria-label="`Quitar el punto ${i + 1}`" :disabled="doc.plano.contorno.length <= MINIMO_PUNTOS" @click.stop="quitarVertice(i)" /></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="botones">
+              <Button label="Pegar puntos" icon="pi pi-clipboard" size="small" severity="secondary" @click="abrirPegar" />
+              <Button label="Volver al rectángulo" size="small" severity="danger" text @click="volverAlRectangulo" />
+            </div>
+          </template>
+
           <!-- Estantería -->
-          <template v-if="elegido?.tipo === 'estanteria'">
+          <template v-else-if="elegido?.tipo === 'estanteria'">
             <h2>Estantería {{ codigoEstanteria(elegido.pieza) }}</h2>
             <p class="nota">{{ ubicacionesDe(elegido.pieza) }} ubicaciones: {{ rangoCodigos(elegido.pieza) }}. El nivel 1 es el de abajo; la línea gruesa marca el frente.</p>
             <fieldset :disabled="!editable" class="grilla-campos">
@@ -589,10 +730,19 @@ const rangoCodigos = (e: Estanteria) => {
             <h2>Plano</h2>
             <fieldset class="grilla-campos">
               <div class="campo ancho"><label for="p-nombre">Nombre</label><InputText id="p-nombre" maxlength="100" :model-value="doc.plano.nombre" @change="texto(doc.plano, 'nombre', ($event.target as HTMLInputElement).value.trim() || doc.plano.nombre)" /></div>
-              <div class="campo"><label for="p-ancho">Ancho (m)</label><InputText id="p-ancho" inputmode="decimal" :model-value="fmt(doc.plano.ancho)" @change="campo(doc.plano, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
-              <div class="campo"><label for="p-largo">Largo (m)</label><InputText id="p-largo" inputmode="decimal" :model-value="fmt(doc.plano.largo)" @change="campo(doc.plano, 'largo', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="p-ancho">Ancho (m)</label><InputText id="p-ancho" inputmode="decimal" :disabled="!!doc.plano.contorno" :model-value="fmt(doc.plano.ancho)" @change="campo(doc.plano, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="p-largo">Largo (m)</label><InputText id="p-largo" inputmode="decimal" :disabled="!!doc.plano.contorno" :model-value="fmt(doc.plano.largo)" @change="campo(doc.plano, 'largo', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
               <div class="campo"><label for="p-alto">Alto (m)</label><InputText id="p-alto" inputmode="decimal" :model-value="fmt(doc.plano.alto)" @change="campo(doc.plano, 'alto', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
             </fieldset>
+            <h2>Contorno</h2>
+            <p class="nota chico">
+              <template v-if="doc.plano.contorno">{{ doc.plano.contorno.length }} puntos. El ancho y el largo salen del contorno.</template>
+              <template v-else>Es un rectángulo. Si el depósito tiene entrantes (un patio, una escalera), dibujá su forma real.</template>
+            </p>
+            <div class="botones">
+              <Button :label="doc.plano.contorno ? 'Editar contorno' : 'Dibujar contorno'" icon="pi pi-pencil" size="small" severity="secondary" @click="empezarContorno" />
+              <Button label="Pegar puntos" icon="pi pi-clipboard" size="small" severity="secondary" text @click="abrirPegar" />
+            </div>
             <h2>Croquis</h2>
             <p v-if="version === 0" class="nota">Guardá el plano una vez para poder subir el croquis.</p>
             <template v-else>
@@ -605,7 +755,7 @@ const rangoCodigos = (e: Estanteria) => {
               <template v-if="croquis">
                 <div class="botones">
                   <Button label="Fijar escala" icon="pi pi-arrows-h" size="small" :disabled="modo === 'escala'" @click="empezarEscala" />
-                  <Button label="Medidas del croquis" size="small" severity="secondary" text title="El plano toma el tamaño de la imagen con la escala fijada" @click="usarMedidasCroquis" />
+                  <Button v-if="!doc.plano.contorno" label="Medidas del croquis" size="small" severity="secondary" text title="El plano toma el tamaño de la imagen con la escala fijada" @click="usarMedidasCroquis" />
                 </div>
                 <fieldset class="grilla-campos">
                   <div class="campo ancho"><label for="c-opacidad">Transparencia</label><input id="c-opacidad" type="range" min="0.1" max="1" step="0.05" :value="doc.plano.croquisOpacidad" @change="campo(doc.plano, 'croquisOpacidad', ($event.target as HTMLInputElement).value)" /></div>
@@ -658,6 +808,33 @@ const rangoCodigos = (e: Estanteria) => {
       </template>
     </Dialog>
 
+    <Dialog v-model:visible="pegando" modal header="Pegar los puntos del contorno" :style="{ width: '40rem', maxWidth: '96vw' }">
+      <div class="pegar">
+        <div class="campo">
+          <label for="pegar-texto">Un punto por línea, «x; y», en metros y en orden (siguiendo la pared). Sirve coma o punto decimal.</label>
+          <textarea id="pegar-texto" v-model="textoPegado" class="p-inputtext" rows="14" spellcheck="false" placeholder="0; 0&#10;6,90; 0&#10;6,90; 2,00&#10;…" />
+        </div>
+        <div class="previa" aria-live="polite">
+          <svg v-if="cajaPegado" :viewBox="cajaPegado.viewBox" role="img" aria-label="Vista previa del contorno">
+            <path :d="cajaPegado.camino" :fill="errorPegado || pegado.errores.length ? '#ffebee' : '#fff'" :stroke="errorPegado ? '#c62828' : '#1d2a26'" :stroke-width="cajaPegado.trazo * 2" stroke-linejoin="round" />
+            <g v-for="(p, i) in pegado.puntos" :key="i">
+              <circle :cx="p.x" :cy="p.y" :r="cajaPegado.trazo * 3" fill="#b05a17" />
+              <text :x="p.x + cajaPegado.trazo * 4" :y="p.y - cajaPegado.trazo * 4" :font-size="cajaPegado.trazo * 9" fill="#1d2a26">{{ i + 1 }}</text>
+            </g>
+          </svg>
+          <p v-if="pegado.errores.length" class="error-pegado">No entiendo {{ pegado.errores.length === 1 ? 'la línea' : 'las líneas' }} {{ pegado.errores.map((e) => e.linea).join(', ') }}: «{{ pegado.errores[0]!.texto }}».</p>
+          <p v-else-if="errorPegado" class="error-pegado">{{ errorPegado }}</p>
+          <p v-else-if="pegado.puntos.length" class="nota chico">
+            {{ pegado.puntos.length }} puntos · {{ fmt(limites(pegado.puntos).ancho) }} × {{ fmt(limites(pegado.puntos).largo) }} m · {{ fmt(Math.round(Math.abs(area(pegado.puntos)) * 10) / 10) }} m². También lo ves en el plano, punteado.
+          </p>
+        </div>
+      </div>
+      <template #footer>
+        <Button label="Cancelar" severity="secondary" text @click="pegando = false" />
+        <Button label="Aplicar" :disabled="!puedeAplicarPegado" @click="aplicarPegado" />
+      </template>
+    </Dialog>
+
     <Dialog :visible="reimprimir !== null" modal header="Hay etiquetas que cambian" :closable="false" :style="{ width: '32rem', maxWidth: '94vw' }">
       <p>Con este cambio, {{ reimprimir?.length }} {{ reimprimir?.length === 1 ? 'etiqueta ya pegada deja' : 'etiquetas ya pegadas dejan' }} de servir. Si guardás, vas a tener que reimprimirlas o retirarlas:</p>
       <ul class="reimprimir">
@@ -703,6 +880,17 @@ const rangoCodigos = (e: Estanteria) => {
 .aviso { all: unset; cursor: pointer; display: block; padding: .35rem .5rem; border-radius: 6px; font-size: .88rem; background: #fff3e0; color: #7a4a00; }
 .repetido .aviso { background: #ffebee; color: #b71c1c; font-weight: 600; }
 .aviso:hover, .aviso:focus-visible { outline: 2px solid var(--acento); }
+.tabla-contorno { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.tabla-contorno th { text-align: left; font-weight: 600; font-size: .8rem; color: var(--suave, #5d6964); padding: .15rem .2rem; }
+.tabla-contorno td { padding: .1rem .2rem; }
+.tabla-contorno .p-inputtext { width: 100%; padding: .3rem .4rem; font-size: .88rem; }
+.tabla-contorno tr.elegido td { background: #fdf0e4; }
+.tabla-contorno .pared { white-space: nowrap; color: #5d6964; }
+.pegar { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.pegar textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: .9rem; resize: vertical; }
+.previa svg { width: 100%; height: 18rem; background: #ebe8df; border-radius: 6px; }
+.error-pegado { color: #b71c1c; font-weight: 600; font-size: .9rem; }
+@media (max-width: 40rem) { .pegar { grid-template-columns: 1fr; } .previa svg { height: 12rem; } }
 .reimprimir { max-height: 14rem; overflow: auto; padding-left: 1.1rem; }
 .reimprimir code { font-weight: 700; }
 /* Tablet vertical: el panel va abajo. */

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { Object3D, Vector3 } from 'three'
-import { aPlano, armarEscena, buscar, estructuraDe, frente, giroTres, ubicaciones3D, vistaDePasillo } from './escena'
-import { planoEjemplo } from './ejemplo'
+import {
+  aPlano, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, ejesDeCamara, encuadre, estructuraDe, frente, giroTres, GROSOR_PARED, grillaDentro,
+  paredesDe, puntosDelDeposito, ubicaciones3D, vistaDePasillo, type Punto3,
+} from './escena'
+import { contornoEmpire, planoEjemplo } from './ejemplo'
+import { adentro } from './contorno'
 import type { Estanteria } from './modelo'
 
 const estanteria = (rotacion: number, cambios: Partial<Estanteria> = {}): Estanteria => ({
@@ -58,9 +62,9 @@ describe('ubicaciones en 3D', () => {
     let n = 0
     const d = planoEjemplo(() => `id-${n++}`)
     const escena = armarEscena(d)
-    expect(escena.ubicaciones).toHaveLength(228)
+    expect(escena.ubicaciones).toHaveLength(150)
     expect(buscar(d, escena, ' p02-e01-n03-c02 ')?.tipo).toBe('ubicacion')
-    expect(buscar(d, escena, 'P01-E05')?.tipo).toBe('estanteria')
+    expect(buscar(d, escena, 'P03-E05')?.tipo).toBe('estanteria')
     expect(buscar(d, escena, 'cuarentena')?.tipo).toBe('zona')
     expect(buscar(d, escena, 'P09-E99-N01')).toBeNull()
   })
@@ -70,5 +74,66 @@ describe('ubicaciones en 3D', () => {
     expect(v.ojo.x).toBeLessThan(2)
     expect(v.ojo.y).toBeCloseTo(6)
     expect(v.mira.x).toBeCloseTo(4)
+  })
+})
+
+describe('el depósito en 3D', () => {
+  const forma = contornoEmpire()
+
+  it('una pared por lado del contorno, sobre la línea y de punta a punta', () => {
+    const paredes = paredesDe(forma)
+    expect(paredes).toHaveLength(14)
+    paredes.forEach((c, i) => {
+      const [p, q] = [forma[i]!, forma[(i + 1) % forma.length]!]
+      const extremo = aPlano(c, (c.ancho - GROSOR_PARED) / 2, 0)
+      expect(extremo.x).toBeCloseTo(q.x, 6)
+      expect(extremo.y).toBeCloseTo(q.y, 6)
+      expect(aPlano(c, -(c.ancho - GROSOR_PARED) / 2, 0).x).toBeCloseTo(p.x, 6)
+    })
+  })
+
+  it('la grilla del piso no pasa por la escalera ni por el patio', () => {
+    const tramos = grillaDentro(forma)
+    expect(tramos.length).toBeGreaterThan(20)
+    for (const [x1, y1, x2, y2] of tramos) {
+      for (const t of [0.1, 0.5, 0.9]) expect(adentro({ x: x1! + (x2! - x1!) * t, y: y1! + (y2! - y1!) * t }, forma)).toBe(true)
+    }
+    // La línea y = 5 cruza la escalera: sólo queda el tramo del paso angosto.
+    expect(tramos.filter((s) => s[1] === 5 && s[3] === 5)).toEqual([[5, 5, 5.95, 5]])
+  })
+
+  // Proyecta cada punto como lo haría la cámara y devuelve qué tan cerca del borde queda el más alejado (1 = en el borde).
+  function ocupacion(puntos: Punto3[], ojo: Punto3, direccion: Punto3, fov: number, aspecto: number) {
+    const { derecha, arriba, atras } = ejesDeCamara(direccion)
+    const tanV = Math.tan((fov / 2) * Math.PI / 180)
+    let maximo = 0
+    for (const p of puntos) {
+      const v = { x: p.x - ojo.x, y: p.y - ojo.y, z: p.z - ojo.z }
+      const profundidad = -(v.x * atras.x + v.y * atras.y + v.z * atras.z)
+      expect(profundidad).toBeGreaterThan(0)
+      const x = (v.x * derecha.x + v.y * derecha.y + v.z * derecha.z) / (profundidad * tanV * aspecto)
+      const y = (v.x * arriba.x + v.y * arriba.y + v.z * arriba.z) / (profundidad * tanV)
+      maximo = Math.max(maximo, Math.abs(x), Math.abs(y))
+    }
+    return maximo
+  }
+
+  for (const [nombre, aspecto] of [['computadora', 1600 / 900], ['celular vertical', 390 / 844], ['tablet vertical', 820 / 1180]] as const) {
+    it(`General y Desde arriba encuadran el depósito angosto y largo en ${nombre}`, () => {
+      let n = 0
+      const puntos = puntosDelDeposito(planoEjemplo(() => `id-${n++}`), forma)
+      for (const direccion of [direccionGeneral(8.7, 20.1, aspecto), DESDE_ARRIBA]) {
+        const { ojo } = encuadre(puntos, direccion, 50, aspecto)
+        const ocupa = ocupacion(puntos, ojo, direccion, 50, aspecto)
+        // Todo adentro, y sin achicarlo de más: el depósito llena la pantalla en un sentido.
+        expect(ocupa).toBeLessThanOrEqual(1)
+        expect(ocupa).toBeGreaterThan(0.85)
+      }
+    })
+  }
+
+  it('con la pantalla vertical, el lado largo se mira a lo largo; apaisada, de frente', () => {
+    expect(Math.abs(direccionGeneral(8.7, 20.1, 0.46).y)).toBeGreaterThan(Math.abs(direccionGeneral(8.7, 20.1, 0.46).x))
+    expect(Math.abs(direccionGeneral(8.7, 20.1, 1.8).x)).toBeGreaterThan(Math.abs(direccionGeneral(8.7, 20.1, 1.8).y))
   })
 })

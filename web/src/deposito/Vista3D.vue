@@ -3,10 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import {
   AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, HemisphereLight,
   InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry,
-  Quaternion, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
+  Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { armarEscena, buscar, estructuraDe, giroTres, vistaDePasillo, type Caja, type Ubicacion3D } from './escena'
+import {
+  ALTO_PARED, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, estructuraDe, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
+  vistaDePasillo, type Caja, type Punto3, type Ubicacion3D,
+} from './escena'
+import { formaDelPlano } from './contorno'
 import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
 
 /**
@@ -22,6 +26,9 @@ const buscado = ref('')
 const noEncontrado = ref('')
 const pasillo = ref<number | null>(null)
 const elegida = shallowRef<{ titulo: string; detalle: string[] } | null>(null)
+/** Las paredes se pueden ocultar para mirar las estanterías de la orilla. */
+const verParedes = ref(true)
+const forma = computed(() => formaDelPlano(props.documento.plano))
 
 const escena = computed(() => armarEscena(props.documento))
 const pasillos = computed(() => [...escena.value.estanteriasPorPasillo.keys()].sort((a, b) => a - b))
@@ -39,6 +46,7 @@ let piezas: Object3D[] = []
 let cajas: InstancedMesh | null = null
 let tablas: InstancedMesh | null = null
 let zonasMallas: Mesh[] = []
+let paredes: InstancedMesh | null = null
 let resaltada = -1
 const geometriaCaja = new BoxGeometry(1, 1, 1)
 const blanco = new Color('#ffffff')
@@ -104,10 +112,10 @@ function piso(r: { x: number; y: number; ancho: number; largo: number; rotacion:
   return malla
 }
 
-function grilla(ancho: number, largo: number): LineSegments {
+/** La grilla de un metro, sólo dentro del depósito. */
+function grilla(): LineSegments {
   const v: number[] = []
-  for (let x = 0; x <= ancho + 1e-6; x++) v.push(x, 0.002, 0, x, 0.002, largo)
-  for (let y = 0; y <= largo + 1e-6; y++) v.push(0, 0.002, y, ancho, 0.002, y)
+  for (const [x1, y1, x2, y2] of grillaDentro(forma.value)) v.push(x1!, 0.002, y1!, x2!, 0.002, y2!)
   const g = new BufferGeometry()
   g.setAttribute('position', new Float32BufferAttribute(v, 3))
   return new LineSegments(g, new LineBasicMaterial({ color: '#d8d4c8' }))
@@ -133,11 +141,17 @@ function armar() {
   const d = props.documento
   const agregar = (o: Object3D) => { mundo!.add(o); piezas.push(o) }
 
-  const suelo = new Mesh(new PlaneGeometry(d.plano.ancho, d.plano.largo), new MeshLambertMaterial({ color: '#f4f1e8' }))
+  // El piso con la forma real. La figura se arma con Y invertido: al acostarla, el Y del plano queda como Z.
+  const figura = new Shape(forma.value.map((p) => new Vector2(p.x, -p.y)))
+  const suelo = new Mesh(new ShapeGeometry(figura), new MeshLambertMaterial({ color: '#f4f1e8', side: DoubleSide }))
   suelo.rotation.x = -Math.PI / 2
-  suelo.position.set(d.plano.ancho / 2, 0, d.plano.largo / 2)
   agregar(suelo)
-  agregar(grilla(d.plano.ancho, d.plano.largo))
+  agregar(grilla())
+  // Bajas y transparentes: marcan la forma sin tapar lo que está contra la pared.
+  paredes = instancias(paredesDe(forma.value, Math.min(ALTO_PARED, d.plano.alto)), new MeshLambertMaterial({ color: '#a39d8c', transparent: true, opacity: 0.45, depthWrite: false }))
+  paredes.visible = verParedes.value
+  paredes.renderOrder = 1
+  agregar(paredes)
   for (const s of d.sectores) agregar(piso(s, s.color, 0.16, 0.004))
   zonasMallas = d.zonas.map((z) => {
     const malla = piso(z, ZONAS[z.tipo].color, 0.35, 0.005)
@@ -223,18 +237,33 @@ function volar(ojo: Vector3, mira: Vector3, duracion = 650) {
   animacion = requestAnimationFrame(paso)
 }
 
-function vistaGeneral() {
+const aTres = (p: Punto3) => new Vector3(p.x, p.z, p.y)
+const aspecto = () => (contenedor.value ? contenedor.value.clientWidth / Math.max(contenedor.value.clientHeight, 1) : 1.5)
+
+/** Que entre todo el depósito, se vea en una pantalla ancha o en un celular vertical. */
+function encuadrar(arriba: boolean) {
   const { ancho, largo } = props.documento.plano
-  const lado = Math.max(ancho, largo)
-  volar(new Vector3(ancho * 0.5 - lado * 0.35, lado * 0.75, largo + lado * 0.55), new Vector3(ancho / 2, 0, largo / 2))
+  const direccion = arriba ? DESDE_ARRIBA : direccionGeneral(ancho, largo, aspecto())
+  const { ojo, mira } = encuadre(puntosDelDeposito(props.documento, forma.value), direccion, camara?.fov ?? 50, aspecto())
+  return { ojo: aTres(ojo), mira: aTres({ ...mira, z: arriba ? 0 : mira.z }) }
+}
+
+function vistaGeneral() {
+  const { ojo, mira } = encuadrar(false)
+  volar(ojo, mira)
   pasillo.value = null
 }
 
 function vistaDeArriba() {
-  const { ancho, largo } = props.documento.plano
-  const altura = Math.max(ancho, largo * (contenedor.value ? contenedor.value.clientWidth / Math.max(contenedor.value.clientHeight, 1) : 1.5)) * 1.05
-  volar(new Vector3(ancho / 2, altura, largo / 2 + 0.001), new Vector3(ancho / 2, 0, largo / 2))
+  const { ojo, mira } = encuadrar(true)
+  volar(ojo, mira)
   pasillo.value = null
+}
+
+function alternarParedes() {
+  verParedes.value = !verParedes.value
+  if (paredes) paredes.visible = verParedes.value
+  pedirCuadro()
 }
 
 function verPasillo(n: number | null) {
@@ -348,10 +377,9 @@ onMounted(() => {
   // Pararse antes de una animación de cámara la corta: el que toca manda.
   controles.addEventListener('start', () => cancelAnimationFrame(animacion))
 
-  const { ancho, largo } = props.documento.plano
-  const lado = Math.max(ancho, largo)
-  camara.position.set(ancho * 0.5 - lado * 0.35, lado * 0.75, largo + lado * 0.55)
-  controles.target.set(ancho / 2, 0, largo / 2)
+  const inicio = encuadrar(false)
+  camara.position.copy(inicio.ojo)
+  controles.target.copy(inicio.mira)
   controles.update()
   armar()
   marcarEstanteria(props.seleccion)
@@ -409,6 +437,7 @@ onBeforeUnmount(() => {
       <div class="camaras" role="group" aria-label="Cámara">
         <button type="button" @click="vistaGeneral">General</button>
         <button type="button" @click="vistaDeArriba">Desde arriba</button>
+        <button type="button" :aria-pressed="verParedes" :class="{ apagado: !verParedes }" @click="alternarParedes">{{ verParedes ? 'Ocultar paredes' : 'Ver paredes' }}</button>
         <select :value="pasillo ?? ''" aria-label="Ver un pasillo" @change="verPasillo(($event.target as HTMLSelectElement).value ? Number(($event.target as HTMLSelectElement).value) : null)">
           <option value="">Por pasillo…</option>
           <option v-for="n in pasillos" :key="n" :value="n">Pasillo {{ String(n).padStart(2, '0') }}</option>
@@ -435,13 +464,18 @@ onBeforeUnmount(() => {
 .camaras { position: absolute; top: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: end; gap: .3rem; max-width: calc(100% - 1.2rem); }
 .camaras button, .camaras select { font: inherit; font-size: .9rem; padding: .4rem .65rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: var(--tinta); cursor: pointer; box-shadow: 0 1px 3px #0002; }
 .camaras button:hover { background: #fdf4ec; }
+.camaras button.apagado { color: #5d6964; background: #f1efe8; }
 .ficha { position: absolute; left: .6rem; bottom: 2.2rem; display: grid; gap: .1rem; padding: .6rem .8rem; background: #fff; border-left: 4px solid #e8873a; border-radius: 6px; box-shadow: 0 2px 8px #0003; font-size: .9rem; max-width: calc(100% - 1.2rem); }
 .ficha strong { font-size: 1.25rem; letter-spacing: .02em; }
 .ayuda { position: absolute; left: .6rem; right: .6rem; bottom: .3rem; margin: 0; font-size: .78rem; color: #5d6964; text-shadow: 0 0 3px #fff; pointer-events: none; }
 .oculto-visual { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+/* En el celular, el buscador arriba y las cámaras abajo, fuera del dibujo: así no tapan el depósito. */
 @media (max-width: 40rem) {
-  .camaras { top: auto; bottom: 2.2rem; right: .6rem; }
-  .ficha { bottom: 5.2rem; }
+  .vista3d { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .lienzo3d { position: relative; inset: auto; grid-row: 2; min-height: 0; }
+  .buscador { position: static; grid-row: 1; width: auto; padding: .45rem .45rem 0; }
+  .camaras { position: static; grid-row: 3; justify-content: start; max-width: none; padding: .45rem; }
+  .ficha { bottom: 3.6rem; }
   .ayuda { display: none; }
 }
 </style>
