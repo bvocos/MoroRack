@@ -2,7 +2,7 @@
 
 Sistema de depósito de Empire: dónde está cada producto, qué pedidos faltan preparar y cómo se mueve la mercadería. Lee los productos y el stock de Dux y los pedidos de Tienda Nube.
 
-**Estado:** fase 1 (usuarios, permisos y auditoría). Todavía no está conectado a Dux ni a Tienda Nube. El plan y los prompts están en [docs/plan.md](docs/plan.md).
+**Estado:** fase 2 (usuarios, permisos, auditoría y productos desde Dux). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
 
 ## Arquitectura
 
@@ -48,6 +48,18 @@ Web: `http://localhost:5174`. API: `http://localhost:5314`. Los puertos son dist
 - **Auditoría:** todo cambio en una `Entidad` hecho con sesión queda registrado, sin contraseñas.
 
 En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, salvo lo marcado con `AllowAnonymous`.
+
+## Productos desde Dux
+
+- **Sólo lectura.** Se leen los ítems habilitados y su stock disponible en el depósito elegido. No se leen precios.
+- **Un artículo es lo que se guarda en un estante:** un ítem de Dux o, si tiene talles o colores, cada uno de ellos. Se identifica por `cod_item` más `id_det_item`.
+- **Se conecta desde el panel** (Dux, sólo Administrador): se pega el token, se prueba contra Dux y se guarda cifrado; después se elige el depósito. No se lee de variables de entorno ni de `appsettings`.
+- **Todo o nada:** si falla una página de Dux, no cambia nada. Si vinieran menos de la mitad de los artículos que había, tampoco: hay que aceptarlo a mano.
+- **Lo que deja de venir queda inactivo, nunca se borra:** ubicaciones y movimientos lo van a referenciar.
+- **Se actualiza solo** cada 10 minutos (configurable), de a una lectura por vez aunque haya varias instancias.
+- **La pistola:** en Productos, el campo de búsqueda queda enfocado. Un código exacto muestra sólo ese producto, aunque no tenga stock, y la lectura siguiente reemplaza a la anterior.
+
+`DuxCliente` y `TraductorDux` vienen de TiendaEmpire. Si Dux cambia su formato, se corrige en `TraductorDux` y conviene llevar el arreglo a los dos proyectos.
 
 ## Migraciones
 

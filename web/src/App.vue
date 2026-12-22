@@ -10,6 +10,8 @@ const persona = computed(() => sesion.estado.persona)
 const conMenu = computed(() => persona.value !== null && !persona.value.debeCambiarPassword)
 const menu = computed(() => [
   { a: '/', texto: 'Inicio', visible: true },
+  { a: '/productos', texto: 'Productos', visible: sesion.puede('productos.ver') },
+  { a: '/dux', texto: 'Dux', visible: sesion.esAdministrador() },
   { a: '/usuarios', texto: 'Usuarios', visible: sesion.esAdministrador() },
   { a: '/auditoria', texto: 'Auditoría', visible: sesion.puede('auditoria.ver') },
 ].filter((m) => m.visible))

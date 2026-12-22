@@ -5,7 +5,7 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Paginator from 'primevue/paginator'
 import { http, mensajeError } from '@/shared/api/httpClient'
-import { lineas, type Registro } from '@/auditoria'
+import { lineas, nombreEntidad, type Registro } from '@/auditoria'
 
 const filtro = reactive({ buscar: '', desde: '', hasta: '' })
 const registros = ref<Registro[]>([])
@@ -52,7 +52,7 @@ onMounted(() => cargar())
       <li v-for="r in registros" :key="r.id">
         <time :datetime="r.fechaHora">{{ fecha.format(new Date(r.fechaHora)) }}</time>
         <div>
-          <strong>{{ r.usuario }}</strong>: {{ r.accion.toLowerCase() }} de {{ r.entidad.toLowerCase() }}<template v-if="r.descripcion">, {{ r.descripcion }}</template>
+          <strong>{{ r.usuario }}</strong>: {{ r.accion.toLowerCase() }} de {{ nombreEntidad(r.entidad) }}<template v-if="r.descripcion">, {{ r.descripcion }}</template>
           <p v-for="l in lineas(r)" :key="l">{{ l }}</p>
         </div>
       </li>

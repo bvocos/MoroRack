@@ -6,7 +6,8 @@ export const http = axios.create({ baseURL: '/api', withCredentials: true, timeo
 export function mensajeError(error: unknown): string {
   const respuesta = error instanceof AxiosError ? error.response : undefined
   if (!respuesta) return 'No se pudo conectar con el sistema. Revisá la conexión y probá de nuevo.'
-  if (respuesta.status >= 500) return 'El sistema tuvo un problema. Probá de nuevo en unos segundos.'
+  // 502: falló Dux, y la API explica qué pasó.
+  if (respuesta.status >= 500 && !(respuesta.status === 502 && respuesta.data?.title)) return 'El sistema tuvo un problema. Probá de nuevo en unos segundos.'
   if (respuesta.status === 403 && !respuesta.data?.title) return 'No tenés permiso para hacer esto.'
   const datos = respuesta.data ?? {}
   if (datos.errors) return Object.values(datos.errors as Record<string, string[]>).flat().join(' ')
