@@ -1,0 +1,907 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { AxiosError } from 'axios'
+import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
+import InputText from 'primevue/inputtext'
+import Menu from 'primevue/menu'
+import Message from 'primevue/message'
+import { useToast } from 'primevue/usetoast'
+import { http, mensajeError } from '@/shared/api/httpClient'
+import { sesion } from '@/sesion'
+import PlanoSvg from '@/deposito/PlanoSvg.vue'
+// Three.js pesa: se carga recién al abrir la vista 3D.
+const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
+import { Historial } from '@/deposito/historial'
+import { planoEjemplo } from '@/deposito/ejemplo'
+import { enderezar, MAXIMO_BYTES, MAXIMO_ORIGINAL } from '@/deposito/imagen'
+import { area, errorContorno, escribirPuntos, formaDelPlano, largosDeParedes, leerPuntos, limites, MINIMO_PUNTOS, partirLado, redondear } from '@/deposito/contorno'
+import {
+  ajustar, avisos as calcularAvisos, calibrar, codigoEstanteria, codigoUbicacion, copia, fila, normalizarGiro, nuevoId, numeroLibre,
+  SECTORES_SUGERIDOS, ubicacionesDe, ZONAS, type Croquis, type Documento, type Estanteria, type Punto, type Sector, type TipoZona, type Zona,
+} from '@/deposito/modelo'
+
+const toast = useToast()
+const enDesarrollo = import.meta.env.DEV
+
+const cargando = ref(true)
+const errorCarga = ref('')
+const version = ref(0)
+const croquis = ref<Croquis | null>(null)
+const doc = ref<Documento | null>(null)
+/** Cómo quedó en la base: para saber si hay cambios sin guardar. */
+const guardado = ref('')
+const historial = reactive(new Historial<Documento>())
+const seleccion = ref<string | null>(null)
+const plano = ref<InstanceType<typeof PlanoSvg> | null>(null)
+/** 2D o 3D sobre el mismo documento: cambiar no pierde cambios, historial ni selección. */
+const vista = ref<'2d' | '3d'>('2d')
+function verEn(v: '2d' | '3d') {
+  if (v === '3d' && modo.value === 'escala') cancelarEscala()
+  if (v === '3d' && modo.value === 'contorno') terminarContorno()
+  vista.value = v
+}
+
+// En el celular sólo se mira: editar con el dedo en una pantalla chica lleva a errores.
+const anchoPantalla = ref(window.innerWidth)
+const alCambiarTamano = () => { anchoPantalla.value = window.innerWidth }
+const esCelular = computed(() => anchoPantalla.value < 768)
+const puedeEditar = computed(() => sesion.puede('deposito.editar'))
+const editable = computed(() => puedeEditar.value && !esCelular.value)
+
+const sinGuardar = computed(() => doc.value !== null && JSON.stringify(doc.value) !== guardado.value)
+const listaAvisos = computed(() => (doc.value ? calcularAvisos(doc.value) : []))
+/** Lo que impide guardar: códigos repetidos o un contorno imposible. */
+const repetidos = computed(() => listaAvisos.value.filter((a) => a.tipo === 'repetido' || a.tipo === 'contorno'))
+const marcados = computed(() => listaAvisos.value.flatMap((a) => a.ids))
+const totalUbicaciones = computed(() => (doc.value?.estanterias ?? []).reduce((n, e) => n + ubicacionesDe(e), 0) + (doc.value?.zonas.length ?? 0))
+
+/**
+ * En el celular el lienzo toma la forma del depósito: uno angosto y largo se ve parado, no achicado en una franja. En
+ * 3D suma lugar para el buscador y las cámaras, que van fuera del dibujo.
+ */
+const altoEnCelular = computed(() => {
+  if (!esCelular.value || !doc.value) return undefined
+  const proporcion = Math.min(Math.max(doc.value.plano.largo / doc.value.plano.ancho, 0.6), 1.6)
+  const extra = vista.value === '3d' ? ' + 7rem' : ''
+  return { height: `min(calc(${Math.round(proporcion * 92)}vw${extra}), calc(100svh - 8rem))` }
+})
+
+const elegido = computed(() => {
+  const d = doc.value
+  const id = seleccion.value
+  if (!d || !id) return null
+  const estanteria = d.estanterias.find((e) => e.id === id)
+  if (estanteria) return { tipo: 'estanteria' as const, pieza: estanteria }
+  const sector = d.sectores.find((s) => s.id === id)
+  if (sector) return { tipo: 'sector' as const, pieza: sector }
+  const zona = d.zonas.find((z) => z.id === id)
+  if (zona) return { tipo: 'zona' as const, pieza: zona }
+  return null
+})
+
+async function cargar() {
+  cargando.value = true
+  try {
+    const { data } = await http.get('/deposito')
+    version.value = data.version
+    croquis.value = data.croquis
+    doc.value = data.plano ? { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas } : null
+    guardado.value = doc.value ? JSON.stringify(doc.value) : ''
+    historial.limpiar()
+    seleccion.value = null
+    errorCarga.value = ''
+  } catch (e) {
+    errorCarga.value = mensajeError(e)
+  } finally {
+    cargando.value = false
+  }
+}
+
+/** Todo cambio pasa por acá: así se puede deshacer. */
+function cambiar(accion: (d: Documento) => void) {
+  if (!doc.value) return
+  historial.registrar(doc.value)
+  accion(doc.value)
+}
+
+function deshacer() {
+  const anterior = doc.value && historial.deshacer(doc.value)
+  if (anterior) doc.value = anterior
+}
+function rehacer() {
+  const siguiente = doc.value && historial.rehacer(doc.value)
+  if (siguiente) doc.value = siguiente
+}
+
+// ——— Plano nuevo ———
+const nuevo = reactive({ nombre: 'Depósito Empire', ancho: '20', largo: '12', alto: '4' })
+const numero = (texto: string | number) => Number(String(texto).replace(',', '.'))
+
+function crearPlano() {
+  const [ancho, largo, alto] = [numero(nuevo.ancho), numero(nuevo.largo), numero(nuevo.alto)]
+  if (!(ancho > 0 && largo > 0 && alto > 0)) { toast.add({ severity: 'warn', summary: 'Escribí el ancho, el largo y el alto en metros.', life: 4000 }); return }
+  doc.value = {
+    plano: { nombre: nuevo.nombre.trim() || 'Depósito', ancho, largo, alto, croquisEscala: 0.02, croquisX: 0, croquisY: 0, croquisOpacidad: 0.5, contorno: null },
+    sectores: [], estanterias: [], zonas: [],
+  }
+}
+
+function cargarEjemplo() {
+  if (doc.value && (doc.value.estanterias.length || doc.value.sectores.length) && !window.confirm('El plano de ejemplo reemplaza lo dibujado (se puede deshacer). ¿Seguir?')) return
+  if (doc.value) historial.registrar(doc.value)
+  doc.value = planoEjemplo(nuevoId)
+  seleccion.value = null
+  window.setTimeout(() => plano.value?.encuadrar())
+}
+
+// ——— Agregar piezas ———
+function lugarLibre(): Punto {
+  const c = plano.value?.centro() ?? { x: 1, y: 1 }
+  return { x: ajustar(c.x), y: ajustar(c.y) }
+}
+
+function agregarEstanteria() {
+  const base = elegido.value?.tipo === 'estanteria' ? elegido.value.pieza : null
+  const pasillo = base?.pasillo ?? 1
+  const e: Estanteria = {
+    id: nuevoId(), pasillo, numero: numeroLibre(doc.value!.estanterias, pasillo), ...lugarLibre(), rotacion: 0,
+    ancho: 1.5, profundidad: 0.5, alto: 2, niveles: 4, posicionesPorNivel: 1, sectorId: base?.sectorId ?? null,
+  }
+  cambiar((d) => d.estanterias.push(e))
+  seleccion.value = e.id
+}
+
+const menuSector = ref<InstanceType<typeof Menu> | null>(null)
+const opcionesSector = computed(() => [
+  ...SECTORES_SUGERIDOS.filter((s) => !doc.value?.sectores.some((x) => x.nombre === s.nombre)).map((s) => ({ label: s.nombre, command: () => agregarSector(s.nombre, s.color) })),
+  { label: 'Otro sector', command: () => agregarSector('Sector nuevo', '#455a64') },
+])
+function agregarSector(nombre: string, color: string) {
+  const s: Sector = { id: nuevoId(), nombre, color, ...lugarLibre(), ancho: 4, largo: 3, rotacion: 0 }
+  cambiar((d) => d.sectores.push(s))
+  seleccion.value = s.id
+}
+
+const menuZona = ref<InstanceType<typeof Menu> | null>(null)
+const opcionesZona = computed(() => (Object.keys(ZONAS) as TipoZona[]).map((tipo) => ({ label: ZONAS[tipo].nombre, command: () => agregarZona(tipo) })))
+function agregarZona(tipo: TipoZona) {
+  const usados = new Set(doc.value!.zonas.map((z) => z.codigo))
+  let codigo = ZONAS[tipo].codigo
+  for (let n = 2; usados.has(codigo); n++) codigo = `${ZONAS[tipo].codigo}-${n}`
+  const z: Zona = { id: nuevoId(), tipo, nombre: ZONAS[tipo].nombre, codigo, ...lugarLibre(), ancho: 2, largo: 2, rotacion: 0 }
+  cambiar((d) => d.zonas.push(z))
+  seleccion.value = z.id
+}
+
+// ——— Fila de estanterías ———
+const filaAbierta = ref(false)
+const datosFila = reactive({ cantidad: '5', separacion: '0' })
+function abrirFila() {
+  if (elegido.value?.tipo !== 'estanteria') agregarEstanteria()
+  filaAbierta.value = true
+}
+function crearFila() {
+  const base = elegido.value?.tipo === 'estanteria' ? elegido.value.pieza : null
+  const cantidad = Math.round(numero(datosFila.cantidad))
+  const separacion = numero(datosFila.separacion)
+  if (!base || !(cantidad >= 2 && cantidad <= 50) || !(separacion >= 0)) {
+    toast.add({ severity: 'warn', summary: 'La fila va de 2 a 50 estanterías, con una separación de 0 o más metros.', life: 4000 })
+    return
+  }
+  const nuevas = fila(base, cantidad, separacion, nuevoId)
+  cambiar((d) => d.estanterias.push(...nuevas))
+  filaAbierta.value = false
+  toast.add({ severity: 'success', summary: `Fila de ${cantidad}: ${codigoEstanteria(base)} a ${codigoEstanteria(nuevas.at(-1)!)}`, life: 3000 })
+}
+
+// ——— Pieza elegida ———
+function duplicar() {
+  const actual = elegido.value
+  if (!actual) return
+  const id = nuevoId()
+  if (actual.tipo === 'estanteria') {
+    const e = actual.pieza
+    const copiaE: Estanteria = { ...e, id, numero: numeroLibre(doc.value!.estanterias, e.pasillo, e.numero + 1), x: ajustar(e.x + 0.5), y: ajustar(e.y + 0.5) }
+    cambiar((d) => d.estanterias.push(copiaE))
+  } else if (actual.tipo === 'sector') {
+    cambiar((d) => d.sectores.push({ ...actual.pieza, id, nombre: `${actual.pieza.nombre} (copia)`, x: ajustar(actual.pieza.x + 0.5), y: ajustar(actual.pieza.y + 0.5) }))
+  } else {
+    const usados = new Set(doc.value!.zonas.map((z) => z.codigo))
+    let codigo = `${actual.pieza.codigo}-2`
+    for (let n = 3; usados.has(codigo); n++) codigo = `${actual.pieza.codigo}-${n}`
+    cambiar((d) => d.zonas.push({ ...actual.pieza, id, codigo, x: ajustar(actual.pieza.x + 0.5), y: ajustar(actual.pieza.y + 0.5) }))
+  }
+  seleccion.value = id
+}
+
+function girar(grados: number) {
+  const actual = elegido.value
+  if (actual) cambiar(() => { actual.pieza.rotacion = normalizarGiro(actual.pieza.rotacion + grados) })
+}
+
+function quitar() {
+  const actual = elegido.value
+  if (!actual) return
+  cambiar((d) => {
+    d.estanterias = d.estanterias.filter((e) => e.id !== actual.pieza.id)
+    d.zonas = d.zonas.filter((z) => z.id !== actual.pieza.id)
+    if (actual.tipo === 'sector') {
+      d.sectores = d.sectores.filter((s) => s.id !== actual.pieza.id)
+      for (const e of d.estanterias) if (e.sectorId === actual.pieza.id) e.sectorId = null
+    }
+  })
+  seleccion.value = null
+}
+
+/** Un campo del panel: se aplica al salir del campo o con Enter, como un solo cambio. */
+function campo<T extends object>(pieza: T, clave: keyof T, texto: string, opciones: { entero?: boolean; minimo?: number; grilla?: boolean } = {}) {
+  let valor = numero(texto)
+  if (!Number.isFinite(valor)) return
+  if (opciones.entero) valor = Math.round(valor)
+  if (opciones.minimo !== undefined && valor < opciones.minimo) valor = opciones.minimo
+  if (clave === 'rotacion') valor = normalizarGiro(valor)
+  else if (opciones.grilla) valor = ajustar(valor, 0.01)
+  if ((pieza[clave] as unknown) === valor) return
+  cambiar(() => { (pieza as Record<keyof T, unknown>)[clave] = valor })
+}
+
+function texto<T extends object>(pieza: T, clave: keyof T, valor: string) {
+  if ((pieza[clave] as unknown) === valor) return
+  cambiar(() => { (pieza as Record<keyof T, unknown>)[clave] = valor })
+}
+
+function codigoZona(z: Zona, valor: string) {
+  texto(z, 'codigo', valor.trim().toUpperCase().replace(/\s+/g, '-'))
+}
+
+function sectorDe(e: Estanteria, id: string) {
+  const valor = id || null
+  if (e.sectorId !== valor) cambiar(() => { e.sectorId = valor })
+}
+
+// ——— Arrastrar ———
+let antesDeArrastrar: Documento | null = null
+let origen: Punto = { x: 0, y: 0 }
+function arrastreInicio(id: string) {
+  const p = [...(doc.value?.estanterias ?? []), ...(doc.value?.sectores ?? []), ...(doc.value?.zonas ?? [])].find((x) => x.id === id)
+  if (!p || !doc.value) return
+  antesDeArrastrar = copia(doc.value)
+  origen = { x: p.x, y: p.y }
+}
+function arrastre(_id: string, dx: number, dy: number) {
+  const actual = elegido.value
+  if (!actual || !antesDeArrastrar) return
+  actual.pieza.x = ajustar(origen.x + dx)
+  actual.pieza.y = ajustar(origen.y + dy)
+}
+function arrastreFin(_id: string, movido: boolean) {
+  if (movido && antesDeArrastrar) historial.registrar(antesDeArrastrar)
+  antesDeArrastrar = null
+}
+
+// ——— Croquis y escala ———
+const archivo = ref<HTMLInputElement | null>(null)
+const subiendo = ref(false)
+async function subirCroquis(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  ;(e.target as HTMLInputElement).value = ''
+  if (!f || !doc.value) return
+  if (f.size > MAXIMO_ORIGINAL) { toast.add({ severity: 'warn', summary: 'El archivo pesa más de 50 MB. Exportalo con menos resolución.', life: 5000 }); return }
+  subiendo.value = true
+  try {
+    // Derecha (aunque la foto venga girada), con el lado mayor limitado y sin los datos de la cámara.
+    const imagen = await enderezar(f)
+    if (imagen.size > MAXIMO_BYTES) { toast.add({ severity: 'warn', summary: 'Aun achicada, la imagen pesa más de 10 MB.', life: 5000 }); return }
+    const { data } = await http.put('/deposito/croquis', imagen, {
+      params: { version: version.value }, headers: { 'Content-Type': imagen.type || 'application/octet-stream' }, timeout: 120000,
+    })
+    croquis.value = { tipo: data.tipo, anchoPx: data.anchoPx, altoPx: data.altoPx, huella: data.huella }
+    aplicarCambioDeCroquis(data.version, { croquisEscala: data.escala, croquisX: data.x, croquisY: data.y })
+    toast.add({ severity: 'success', summary: 'Croquis cargado. Ahora fijá la escala con una medida real.', life: 5000 })
+  } catch (error) {
+    if (esVersionVieja(error)) conflicto.value = true
+    else toast.add({ severity: 'error', summary: error instanceof AxiosError ? mensajeError(error) : (error as Error).message, life: 6000 })
+  } finally {
+    subiendo.value = false
+  }
+}
+
+/**
+ * La API ya guardó el croquis nuevo y subió la versión. La escala y la posición nuevas pasan a todo: lo que se ve, lo
+ * guardado y cada estado del historial, para que deshacer no le ponga a la imagen nueva la escala de la anterior.
+ */
+function aplicarCambioDeCroquis(nuevaVersion: number, apoyo: Partial<Documento['plano']> = {}) {
+  version.value = nuevaVersion
+  if (!doc.value) return
+  Object.assign(doc.value.plano, apoyo)
+  const base = JSON.parse(guardado.value) as Documento
+  Object.assign(base.plano, apoyo)
+  guardado.value = JSON.stringify(base)
+  historial.ajustarTodos((d) => Object.assign(d.plano, apoyo))
+}
+
+const esVersionVieja = (error: unknown) =>
+  error instanceof AxiosError && error.response?.status === 409 && error.response.data?.motivo === 'version'
+
+async function quitarCroquis() {
+  if (!window.confirm('¿Quitar el croquis? Lo dibujado no se toca.')) return
+  try {
+    const { data } = await http.delete('/deposito/croquis', { params: { version: version.value } })
+    croquis.value = null
+    aplicarCambioDeCroquis(data.version)
+  } catch (error) {
+    if (esVersionVieja(error)) conflicto.value = true
+    else toast.add({ severity: 'error', summary: mensajeError(error), life: 6000 })
+  }
+}
+const modo = ref<'normal' | 'escala' | 'contorno'>('normal')
+const puntos = ref<Punto[]>([])
+const distancia = ref('')
+const pidiendoDistancia = ref(false)
+function empezarEscala() {
+  modo.value = 'escala'
+  puntos.value = []
+  seleccion.value = null
+}
+function cancelarEscala() {
+  modo.value = 'normal'
+  puntos.value = []
+  pidiendoDistancia.value = false
+}
+function marcarPunto(p: Punto) {
+  puntos.value = [...puntos.value.slice(-1), p].slice(-2)
+  if (puntos.value.length === 2) { distancia.value = ''; pidiendoDistancia.value = true }
+}
+function aplicarEscala() {
+  const [p1, p2] = puntos.value
+  try {
+    const nuevo = calibrar({ x: doc.value!.plano.croquisX, y: doc.value!.plano.croquisY, escala: doc.value!.plano.croquisEscala }, p1!, p2!, numero(distancia.value))
+    cambiar((d) => Object.assign(d.plano, { croquisEscala: nuevo.escala, croquisX: ajustar(nuevo.x, 0.001), croquisY: ajustar(nuevo.y, 0.001) }))
+    cancelarEscala()
+    toast.add({ severity: 'success', summary: 'Escala fijada. Si el croquis no coincide con el plano, usá «Medidas del croquis».', life: 5000 })
+  } catch (error) {
+    toast.add({ severity: 'warn', summary: (error as Error).message, life: 4000 })
+  }
+}
+function usarMedidasCroquis() {
+  const c = croquis.value
+  if (!c) return
+  cambiar((d) => Object.assign(d.plano, {
+    ancho: ajustar(c.anchoPx * d.plano.croquisEscala), largo: ajustar(c.altoPx * d.plano.croquisEscala), croquisX: 0, croquisY: 0,
+  }))
+}
+
+// ——— Contorno ———
+const verticeElegido = ref<number | null>(null)
+const paredes = computed(() => (doc.value?.plano.contorno ? largosDeParedes(doc.value.plano.contorno) : []))
+const errorDelContorno = computed(() => (doc.value?.plano.contorno ? errorContorno(doc.value.plano.contorno) : null))
+
+/** Pone el contorno: el ancho y el largo salen de sus puntos. Sin contorno vuelve a ser el rectángulo. */
+function ponerContorno(d: Documento, puntos: Punto[] | null) {
+  d.plano.contorno = puntos
+  if (puntos?.length) Object.assign(d.plano, limites(puntos))
+}
+
+function empezarContorno() {
+  if (modo.value === 'escala') cancelarEscala()
+  // Sin contorno, se arranca del rectángulo de ahora: cuatro puntos para mover.
+  if (doc.value && !doc.value.plano.contorno?.length) cambiar((d) => ponerContorno(d, formaDelPlano(d.plano).map((p) => ({ ...p }))))
+  modo.value = 'contorno'
+  seleccion.value = null
+  verticeElegido.value = null
+}
+function terminarContorno() {
+  modo.value = 'normal'
+  verticeElegido.value = null
+}
+function volverAlRectangulo() {
+  if (!window.confirm('¿Volver al rectángulo? El contorno se borra (se puede deshacer).')) return
+  cambiar((d) => ponerContorno(d, null))
+  terminarContorno()
+}
+
+let antesDelVertice: Documento | null = null
+function verticeInicio() {
+  if (doc.value) antesDelVertice = copia(doc.value)
+}
+/** Arrastrando, de a 5 cm y nunca debajo de 0. Las medidas exactas se escriben en la tabla. */
+function moverVertice(i: number, p: Punto) {
+  const d = doc.value
+  if (!d?.plano.contorno || !antesDelVertice) return
+  d.plano.contorno[i] = { x: Math.max(0, ajustar(p.x, 0.05)), y: Math.max(0, ajustar(p.y, 0.05)) }
+  Object.assign(d.plano, limites(d.plano.contorno))
+}
+function verticeFin(_i: number, movido: boolean) {
+  if (movido && antesDelVertice) historial.registrar(antesDelVertice)
+  antesDelVertice = null
+}
+function agregarVertice(lado: number) {
+  cambiar((d) => ponerContorno(d, partirLado(d.plano.contorno!, lado)))
+  verticeElegido.value = lado + 1
+}
+function quitarVertice(i: number | null) {
+  const c = doc.value?.plano.contorno
+  if (i === null || !c) return
+  if (c.length <= MINIMO_PUNTOS) { toast.add({ severity: 'warn', summary: `El contorno necesita al menos ${MINIMO_PUNTOS} puntos.`, life: 3000 }); return }
+  cambiar((d) => ponerContorno(d, d.plano.contorno!.filter((_, k) => k !== i)))
+  verticeElegido.value = null
+}
+/** Una celda de la tabla, al milímetro. */
+function coordenada(i: number, eje: 'x' | 'y', texto: string) {
+  const valor = numero(texto)
+  const c = doc.value?.plano.contorno
+  if (!c || !Number.isFinite(valor) || valor < 0 || redondear(valor) === c[i]![eje]) return
+  cambiar((d) => ponerContorno(d, d.plano.contorno!.map((p, k) => (k === i ? { ...p, [eje]: redondear(valor) } : p))))
+}
+
+// Pegar puntos: se ve antes de aplicar.
+const pegando = ref(false)
+const textoPegado = ref('')
+const pegado = computed(() => leerPuntos(textoPegado.value))
+const errorPegado = computed(() => {
+  if (pegado.value.errores.length) return null
+  return pegado.value.puntos.length ? errorContorno(pegado.value.puntos) : null
+})
+const puedeAplicarPegado = computed(() => pegado.value.puntos.length > 0 && !pegado.value.errores.length && !errorPegado.value)
+function abrirPegar() {
+  textoPegado.value = doc.value?.plano.contorno ? escribirPuntos(doc.value.plano.contorno) : ''
+  pegando.value = true
+}
+function aplicarPegado() {
+  if (!puedeAplicarPegado.value) return
+  const puntos = pegado.value.puntos
+  cambiar((d) => ponerContorno(d, puntos))
+  pegando.value = false
+  modo.value = 'contorno'
+  seleccion.value = null
+  window.setTimeout(() => plano.value?.encuadrar())
+  toast.add({ severity: 'success', summary: `Contorno de ${puntos.length} puntos aplicado`, detail: 'Revisá el largo de cada pared contra la cinta.', life: 5000 })
+}
+/** La vista previa en miniatura, en metros. */
+const cajaPegado = computed(() => {
+  const p = pegado.value.puntos
+  if (!p.length) return null
+  const [xs, ys] = [p.map((q) => q.x), p.map((q) => q.y)]
+  const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+  const m = Math.max(x1 - x0, y1 - y0, 1) * 0.08
+  return { viewBox: `${x0 - m} ${y0 - m} ${x1 - x0 + 2 * m} ${y1 - y0 + 2 * m}`, trazo: Math.max(x1 - x0, y1 - y0, 1) / 150, camino: `M ${p.map((q) => `${q.x} ${q.y}`).join(' L ')} Z` }
+})
+// ——— Guardar ———
+const guardando = ref(false)
+const conflicto = ref(false)
+const reimprimir = ref<{ anterior: string; nuevo: string | null }[] | null>(null)
+async function guardar(confirmarReimpresion = false) {
+  if (!doc.value || repetidos.value.length) return
+  guardando.value = true
+  try {
+    const { data } = await http.put('/deposito', { version: version.value, confirmarReimpresion, ...doc.value })
+    version.value = data.version
+    guardado.value = JSON.stringify(doc.value)
+    reimprimir.value = null
+    const partes = [[data.nuevas, 'ubicaciones nuevas'], [data.actualizadas, 'actualizadas'], [data.inactivas, 'dadas de baja']].filter(([n]) => n > 0).map(([n, t]) => `${n} ${t}`)
+    toast.add({ severity: 'success', summary: 'Plano guardado', detail: partes.join(', ') || undefined, life: 4000 })
+  } catch (error) {
+    const r = error instanceof AxiosError ? error.response : undefined
+    if (r?.status === 409 && r.data?.motivo === 'reimprimir') reimprimir.value = r.data.etiquetas
+    else if (esVersionVieja(error)) conflicto.value = true
+    else toast.add({ severity: 'error', summary: 'No se guardó', detail: mensajeError(error), life: 8000 })
+  } finally {
+    guardando.value = false
+  }
+}
+
+async function descartarYRecargar() {
+  conflicto.value = false
+  guardado.value = doc.value ? JSON.stringify(doc.value) : ''
+  await cargar()
+}
+
+// ——— Teclado ———
+function teclado(e: KeyboardEvent) {
+  if (!editable.value || !doc.value) return
+  const destino = e.target as HTMLElement
+  if (destino.closest('input, textarea, select, [contenteditable], .p-dialog')) return
+  const control = e.ctrlKey || e.metaKey
+  if (control && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); deshacer() }
+  else if (control && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); rehacer() }
+  else if (control && e.key.toLowerCase() === 's') { e.preventDefault(); void guardar() }
+  else if (control && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicar() }
+  else if (modo.value === 'contorno' && (e.key === 'Delete' || e.key === 'Backspace')) { if (verticeElegido.value !== null) { e.preventDefault(); quitarVertice(verticeElegido.value) } }
+  else if (modo.value === 'contorno' && e.key === 'Escape') terminarContorno()
+  else if (modo.value === 'contorno') return
+  else if (e.key === 'Delete' || e.key === 'Backspace') { if (elegido.value) { e.preventDefault(); quitar() } }
+  else if (e.key.toLowerCase() === 'r' && !control) girar(e.shiftKey ? -90 : 90)
+  else if (e.key === 'Escape') { if (modo.value === 'escala') cancelarEscala(); else seleccion.value = null }
+  else if (e.key.startsWith('Arrow') && elegido.value) {
+    e.preventDefault()
+    const paso = e.shiftKey ? 1 : 0.1
+    const [dx, dy] = ({ ArrowLeft: [-paso, 0], ArrowRight: [paso, 0], ArrowUp: [0, -paso], ArrowDown: [0, paso] } as Record<string, [number, number]>)[e.key] ?? [0, 0]
+    const p = elegido.value.pieza
+    cambiar(() => { p.x = ajustar(p.x + dx); p.y = ajustar(p.y + dy) })
+  }
+}
+
+// ——— Salir con cambios ———
+const avisarAlCerrar = (e: BeforeUnloadEvent) => { if (sinGuardar.value) { e.preventDefault(); e.returnValue = '' } }
+onBeforeRouteLeave(() => !sinGuardar.value || window.confirm('Hay cambios en el plano sin guardar. ¿Salir igual y perderlos?'))
+
+onMounted(() => {
+  void cargar()
+  window.addEventListener('keydown', teclado)
+  window.addEventListener('beforeunload', avisarAlCerrar)
+  window.addEventListener('resize', alCambiarTamano)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', teclado)
+  window.removeEventListener('beforeunload', avisarAlCerrar)
+  window.removeEventListener('resize', alCambiarTamano)
+})
+
+const fmt = (n: number) => n.toLocaleString('es-AR', { maximumFractionDigits: 3 })
+const rangoCodigos = (e: Estanteria) => {
+  const primero = codigoUbicacion(e, 1, 1)
+  const ultimo = codigoUbicacion(e, e.niveles, e.posicionesPorNivel)
+  return primero === ultimo ? primero : `${primero} a ${ultimo}`
+}
+</script>
+
+<template>
+  <div class="deposito">
+    <div class="encabezado">
+      <div>
+        <h1>Plano del depósito</h1>
+        <p class="nota">
+          <template v-if="doc">{{ doc.plano.nombre }}: {{ fmt(doc.plano.ancho) }} × {{ fmt(doc.plano.largo) }} m, {{ doc.estanterias.length }} estanterías y {{ totalUbicaciones }} ubicaciones.</template>
+          <template v-else-if="!cargando">Todavía no se dibujó el plano.</template>
+          <template v-else>&nbsp;</template>
+        </p>
+      </div>
+      <div class="acciones-encabezado">
+        <Button v-if="enDesarrollo && editable && !cargando" label="Plano de ejemplo" icon="pi pi-star" severity="secondary" size="small" text @click="cargarEjemplo" />
+      </div>
+    </div>
+
+    <p v-if="cargando" class="nota">Cargando…</p>
+    <Message v-else-if="errorCarga" severity="error">{{ errorCarga }}</Message>
+
+    <!-- Sin plano todavía -->
+    <template v-else-if="!doc">
+      <form v-if="editable" class="formulario nuevo" @submit.prevent="crearPlano">
+        <p class="nota">Empezá por las medidas del depósito. Después podés subir el croquis y dibujar encima, o dibujar directamente sobre el rectángulo.</p>
+        <div class="campo"><label for="n-nombre">Nombre</label><InputText id="n-nombre" v-model="nuevo.nombre" maxlength="100" required /></div>
+        <div class="tres">
+          <div class="campo"><label for="n-ancho">Ancho (m)</label><InputText id="n-ancho" v-model="nuevo.ancho" inputmode="decimal" required /></div>
+          <div class="campo"><label for="n-largo">Largo (m)</label><InputText id="n-largo" v-model="nuevo.largo" inputmode="decimal" required /></div>
+          <div class="campo"><label for="n-alto">Alto (m)</label><InputText id="n-alto" v-model="nuevo.alto" inputmode="decimal" required /></div>
+        </div>
+        <div><Button type="submit" label="Empezar a dibujar" icon="pi pi-pencil" /></div>
+      </form>
+      <Message v-else-if="puedeEditar" severity="info">El plano se dibuja desde una computadora o una tablet.</Message>
+      <Message v-else severity="info">Todavía no se dibujó el plano del depósito. Lo hace el encargado.</Message>
+    </template>
+
+    <template v-else>
+      <Message v-if="conflicto" severity="error" :closable="false">
+        Otra persona guardó el plano mientras lo editabas, y lo tuyo no se guardó.
+        <Button label="Volver a abrir (descarta lo mío)" size="small" severity="danger" text @click="descartarYRecargar" />
+      </Message>
+      <Message v-if="puedeEditar && esCelular" severity="info" :closable="false">En el celular el plano sólo se mira. Para editarlo, usá una computadora o una tablet.</Message>
+
+      <div v-if="editable" class="herramientas" role="toolbar" aria-label="Herramientas del plano">
+        <Button label="Estantería" icon="pi pi-plus" size="small" @click="agregarEstanteria" />
+        <Button label="Fila" icon="pi pi-th-large" size="small" severity="secondary" title="Varias estanterías iguales en fila, con números seguidos" @click="abrirFila" />
+        <Button label="Sector" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuSector?.toggle($event)" />
+        <Menu ref="menuSector" :model="opcionesSector" popup />
+        <Button label="Zona" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuZona?.toggle($event)" />
+        <Menu ref="menuZona" :model="opcionesZona" popup />
+        <span class="separador" />
+        <Button icon="pi pi-copy" size="small" severity="secondary" text :disabled="!elegido" title="Duplicar (Ctrl+D)" aria-label="Duplicar" @click="duplicar" />
+        <Button icon="pi pi-replay" label="90°" size="small" severity="secondary" text :disabled="!elegido" title="Girar 90° a la izquierda (Mayús+R)" aria-label="Girar a la izquierda" @click="girar(-90)" />
+        <Button icon="pi pi-refresh" label="90°" size="small" severity="secondary" text :disabled="!elegido" title="Girar 90° a la derecha (R)" aria-label="Girar a la derecha" @click="girar(90)" />
+        <Button icon="pi pi-trash" size="small" severity="danger" text :disabled="!elegido" title="Quitar (Supr)" aria-label="Quitar" @click="quitar" />
+        <span class="separador" />
+        <Button icon="pi pi-undo" size="small" severity="secondary" text :disabled="!historial.puedeDeshacer" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" @click="deshacer" />
+        <Button icon="pi pi-undo espejo" size="small" severity="secondary" text :disabled="!historial.puedeRehacer" title="Rehacer (Ctrl+Y)" aria-label="Rehacer" @click="rehacer" />
+        <Button v-if="vista === '2d'" icon="pi pi-expand" size="small" severity="secondary" text title="Ver todo el plano" aria-label="Ver todo el plano" @click="plano?.encuadrar()" />
+        <span class="separador" />
+        <span class="alternar" role="group" aria-label="Vista">
+          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
+          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
+        </span>        <span class="empuje" />
+        <span v-if="sinGuardar" class="pendiente">Sin guardar</span>
+        <Button label="Guardar" icon="pi pi-save" size="small" :loading="guardando" :disabled="!sinGuardar || repetidos.length > 0 || conflicto" @click="guardar()" />
+      </div>
+      <div v-else class="herramientas">
+        <span class="alternar" role="group" aria-label="Vista">
+          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
+          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
+        </span>        <Button v-if="vista === '2d'" icon="pi pi-expand" label="Ver todo" size="small" severity="secondary" text @click="plano?.encuadrar()" />
+      </div>
+
+      <Message v-if="modo === 'escala'" severity="info" :closable="false">
+        {{ puntos.length === 0 ? 'Tocá el comienzo de una medida que conozcas (una pared, una puerta).' : 'Ahora tocá el final de esa medida.' }}
+        <Button label="Cancelar" size="small" text @click="cancelarEscala" />
+      </Message>
+
+      <Message v-if="modo === 'contorno'" severity="info" :closable="false">
+        Arrastrá los puntos para moverlos (de a 5 cm) o escribí las medidas en la tabla. Con el <strong>+</strong> en medio de una pared agregás un punto.
+        <Button label="Listo" size="small" text @click="terminarContorno" />
+      </Message>
+
+      <div class="area" :class="{ conPanel: editable || elegido }">
+        <div class="lienzo" :style="altoEnCelular">
+          <PlanoSvg
+            v-show="vista === '2d'" ref="plano" :documento="doc" :croquis="croquis" :seleccion="seleccion" :editable="editable && modo === 'normal'" :marcados="marcados"
+            :modo="modo" :puntos="puntos" :vertice-elegido="verticeElegido" :previa="pegando && pegado.puntos.length > 1 ? pegado.puntos : null"
+            @seleccionar="seleccion = $event" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" @punto="marcarPunto"
+            @elegir-vertice="verticeElegido = $event" @vertice-inicio="verticeInicio" @vertice="moverVertice" @vertice-fin="verticeFin" @agregar-vertice="agregarVertice"
+          />
+          <Vista3D v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="seleccion = $event">
+            <template #sin-webgl>
+              <div class="sin-webgl">
+                <Message severity="warn" :closable="false">Este equipo no puede mostrar la vista 3D (no tiene WebGL). Te muestro el plano en 2D.</Message>
+                <PlanoSvg :documento="doc" :croquis="croquis" :seleccion="seleccion" @seleccionar="seleccion = $event" />
+              </div>
+            </template>
+          </Vista3D>
+        </div>
+
+        <aside v-if="editable || elegido" class="panel" aria-label="Datos de lo elegido">
+          <!-- Contorno -->
+          <template v-if="modo === 'contorno' && doc.plano.contorno">
+            <h2>Contorno</h2>
+            <p class="nota">{{ doc.plano.contorno.length }} puntos, {{ fmt(doc.plano.ancho) }} × {{ fmt(doc.plano.largo) }} m, {{ fmt(Math.round(Math.abs(area(doc.plano.contorno)) * 10) / 10) }} m². La pared de cada fila va hasta el punto siguiente.</p>
+            <Message v-if="errorDelContorno" severity="error" :closable="false">{{ errorDelContorno }}</Message>
+            <table class="tabla-contorno">
+              <thead><tr><th>#</th><th>X (m)</th><th>Y (m)</th><th>Pared</th><th><span class="oculto-visual">Quitar</span></th></tr></thead>
+              <tbody>
+                <tr v-for="(p, i) in doc.plano.contorno" :key="i" :class="{ elegido: i === verticeElegido }" @click="verticeElegido = i">
+                  <td>{{ i + 1 }}</td>
+                  <td><InputText :id="`v-x-${i}`" :aria-label="`X del punto ${i + 1}`" inputmode="decimal" :model-value="fmt(p.x)" @change="coordenada(i, 'x', ($event.target as HTMLInputElement).value)" /></td>
+                  <td><InputText :id="`v-y-${i}`" :aria-label="`Y del punto ${i + 1}`" inputmode="decimal" :model-value="fmt(p.y)" @change="coordenada(i, 'y', ($event.target as HTMLInputElement).value)" /></td>
+                  <td class="pared">{{ fmt(Math.round(paredes[i]! * 100) / 100) }} m</td>
+                  <td><Button icon="pi pi-times" size="small" severity="danger" text :aria-label="`Quitar el punto ${i + 1}`" :disabled="doc.plano.contorno.length <= MINIMO_PUNTOS" @click.stop="quitarVertice(i)" /></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="botones">
+              <Button label="Pegar puntos" icon="pi pi-clipboard" size="small" severity="secondary" @click="abrirPegar" />
+              <Button label="Volver al rectángulo" size="small" severity="danger" text @click="volverAlRectangulo" />
+            </div>
+          </template>
+
+          <!-- Estantería -->
+          <template v-else-if="elegido?.tipo === 'estanteria'">
+            <h2>Estantería {{ codigoEstanteria(elegido.pieza) }}</h2>
+            <p class="nota">{{ ubicacionesDe(elegido.pieza) }} ubicaciones: {{ rangoCodigos(elegido.pieza) }}. El nivel 1 es el de abajo; la línea gruesa marca el frente.</p>
+            <fieldset :disabled="!editable" class="grilla-campos">
+              <div class="campo"><label for="e-pasillo">Pasillo</label><InputText id="e-pasillo" inputmode="numeric" :model-value="String(elegido.pieza.pasillo)" @change="campo(elegido.pieza, 'pasillo', ($event.target as HTMLInputElement).value, { entero: true, minimo: 1 })" /></div>
+              <div class="campo"><label for="e-numero">Número</label><InputText id="e-numero" inputmode="numeric" :model-value="String(elegido.pieza.numero)" @change="campo(elegido.pieza, 'numero', ($event.target as HTMLInputElement).value, { entero: true, minimo: 1 })" /></div>
+              <div class="campo"><label for="e-niveles">Niveles</label><InputText id="e-niveles" inputmode="numeric" :model-value="String(elegido.pieza.niveles)" @change="campo(elegido.pieza, 'niveles', ($event.target as HTMLInputElement).value, { entero: true, minimo: 1 })" /></div>
+              <div class="campo"><label for="e-posiciones">Posiciones por nivel</label><InputText id="e-posiciones" inputmode="numeric" :model-value="String(elegido.pieza.posicionesPorNivel)" @change="campo(elegido.pieza, 'posicionesPorNivel', ($event.target as HTMLInputElement).value, { entero: true, minimo: 1 })" /></div>
+              <div class="campo"><label for="e-ancho">Frente (m)</label><InputText id="e-ancho" inputmode="decimal" :model-value="fmt(elegido.pieza.ancho)" @change="campo(elegido.pieza, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="e-prof">Profundidad (m)</label><InputText id="e-prof" inputmode="decimal" :model-value="fmt(elegido.pieza.profundidad)" @change="campo(elegido.pieza, 'profundidad', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="e-alto">Alto (m)</label><InputText id="e-alto" inputmode="decimal" :model-value="fmt(elegido.pieza.alto)" @change="campo(elegido.pieza, 'alto', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="e-giro">Giro (°)</label><InputText id="e-giro" inputmode="decimal" :model-value="fmt(elegido.pieza.rotacion)" @change="campo(elegido.pieza, 'rotacion', ($event.target as HTMLInputElement).value)" /></div>
+              <div class="campo"><label for="e-x">X (m)</label><InputText id="e-x" inputmode="decimal" :model-value="fmt(elegido.pieza.x)" @change="campo(elegido.pieza, 'x', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+              <div class="campo"><label for="e-y">Y (m)</label><InputText id="e-y" inputmode="decimal" :model-value="fmt(elegido.pieza.y)" @change="campo(elegido.pieza, 'y', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+              <div class="campo ancho"><label for="e-sector">Sector</label>
+                <select id="e-sector" class="lista" :value="elegido.pieza.sectorId ?? ''" @change="sectorDe(elegido.pieza, ($event.target as HTMLSelectElement).value)">
+                  <option value="">Sin sector</option>
+                  <option v-for="s in doc.sectores" :key="s.id" :value="s.id">{{ s.nombre }}</option>
+                </select>
+              </div>
+            </fieldset>
+          </template>
+
+          <!-- Sector -->
+          <template v-else-if="elegido?.tipo === 'sector'">
+            <h2>Sector {{ elegido.pieza.nombre }}</h2>
+            <fieldset :disabled="!editable" class="grilla-campos">
+              <div class="campo ancho"><label for="s-nombre">Nombre</label><InputText id="s-nombre" maxlength="50" :model-value="elegido.pieza.nombre" @change="texto(elegido.pieza, 'nombre', ($event.target as HTMLInputElement).value.trim() || elegido.pieza.nombre)" /></div>
+              <div class="campo"><label for="s-color">Color</label><input id="s-color" type="color" class="color" :value="elegido.pieza.color" @change="texto(elegido.pieza, 'color', ($event.target as HTMLInputElement).value)" /></div>
+              <div class="campo"><label for="s-giro">Giro (°)</label><InputText id="s-giro" inputmode="decimal" :model-value="fmt(elegido.pieza.rotacion)" @change="campo(elegido.pieza, 'rotacion', ($event.target as HTMLInputElement).value)" /></div>
+              <div class="campo"><label for="s-ancho">Ancho (m)</label><InputText id="s-ancho" inputmode="decimal" :model-value="fmt(elegido.pieza.ancho)" @change="campo(elegido.pieza, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="s-largo">Largo (m)</label><InputText id="s-largo" inputmode="decimal" :model-value="fmt(elegido.pieza.largo)" @change="campo(elegido.pieza, 'largo', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="s-x">X (m)</label><InputText id="s-x" inputmode="decimal" :model-value="fmt(elegido.pieza.x)" @change="campo(elegido.pieza, 'x', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+              <div class="campo"><label for="s-y">Y (m)</label><InputText id="s-y" inputmode="decimal" :model-value="fmt(elegido.pieza.y)" @change="campo(elegido.pieza, 'y', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+            </fieldset>
+          </template>
+
+          <!-- Zona -->
+          <template v-else-if="elegido?.tipo === 'zona'">
+            <h2>Zona {{ elegido.pieza.nombre }}</h2>
+            <p class="nota">Su código se escanea como el de cualquier ubicación.</p>
+            <fieldset :disabled="!editable" class="grilla-campos">
+              <div class="campo ancho"><label for="z-nombre">Nombre</label><InputText id="z-nombre" maxlength="50" :model-value="elegido.pieza.nombre" @change="texto(elegido.pieza, 'nombre', ($event.target as HTMLInputElement).value.trim() || elegido.pieza.nombre)" /></div>
+              <div class="campo ancho"><label for="z-codigo">Código</label><InputText id="z-codigo" maxlength="20" autocapitalize="characters" :model-value="elegido.pieza.codigo" @change="codigoZona(elegido.pieza, ($event.target as HTMLInputElement).value)" /></div>
+              <div class="campo"><label for="z-ancho">Ancho (m)</label><InputText id="z-ancho" inputmode="decimal" :model-value="fmt(elegido.pieza.ancho)" @change="campo(elegido.pieza, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="z-largo">Largo (m)</label><InputText id="z-largo" inputmode="decimal" :model-value="fmt(elegido.pieza.largo)" @change="campo(elegido.pieza, 'largo', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="z-x">X (m)</label><InputText id="z-x" inputmode="decimal" :model-value="fmt(elegido.pieza.x)" @change="campo(elegido.pieza, 'x', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+              <div class="campo"><label for="z-y">Y (m)</label><InputText id="z-y" inputmode="decimal" :model-value="fmt(elegido.pieza.y)" @change="campo(elegido.pieza, 'y', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+              <div class="campo"><label for="z-giro">Giro (°)</label><InputText id="z-giro" inputmode="decimal" :model-value="fmt(elegido.pieza.rotacion)" @change="campo(elegido.pieza, 'rotacion', ($event.target as HTMLInputElement).value)" /></div>
+            </fieldset>
+          </template>
+
+          <!-- Nada elegido: el plano y el croquis -->
+          <template v-else-if="editable">
+            <h2>Plano</h2>
+            <fieldset class="grilla-campos">
+              <div class="campo ancho"><label for="p-nombre">Nombre</label><InputText id="p-nombre" maxlength="100" :model-value="doc.plano.nombre" @change="texto(doc.plano, 'nombre', ($event.target as HTMLInputElement).value.trim() || doc.plano.nombre)" /></div>
+              <div class="campo"><label for="p-ancho">Ancho (m)</label><InputText id="p-ancho" inputmode="decimal" :disabled="!!doc.plano.contorno" :model-value="fmt(doc.plano.ancho)" @change="campo(doc.plano, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="p-largo">Largo (m)</label><InputText id="p-largo" inputmode="decimal" :disabled="!!doc.plano.contorno" :model-value="fmt(doc.plano.largo)" @change="campo(doc.plano, 'largo', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+              <div class="campo"><label for="p-alto">Alto (m)</label><InputText id="p-alto" inputmode="decimal" :model-value="fmt(doc.plano.alto)" @change="campo(doc.plano, 'alto', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>
+            </fieldset>
+            <h2>Contorno</h2>
+            <p class="nota chico">
+              <template v-if="doc.plano.contorno">{{ doc.plano.contorno.length }} puntos. El ancho y el largo salen del contorno.</template>
+              <template v-else>Es un rectángulo. Si el depósito tiene entrantes (un patio, una escalera), dibujá su forma real.</template>
+            </p>
+            <div class="botones">
+              <Button :label="doc.plano.contorno ? 'Editar contorno' : 'Dibujar contorno'" icon="pi pi-pencil" size="small" severity="secondary" @click="empezarContorno" />
+              <Button label="Pegar puntos" icon="pi pi-clipboard" size="small" severity="secondary" text @click="abrirPegar" />
+            </div>
+            <h2>Croquis</h2>
+            <p v-if="version === 0" class="nota">Guardá el plano una vez para poder subir el croquis.</p>
+            <template v-else>
+              <input ref="archivo" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="subirCroquis" />
+              <div class="botones">
+                <Button :label="croquis ? 'Cambiar imagen' : 'Subir imagen'" icon="pi pi-image" size="small" severity="secondary" :loading="subiendo" @click="archivo?.click()" />
+                <Button v-if="croquis" label="Quitar" size="small" severity="danger" text @click="quitarCroquis" />
+              </div>
+              <p class="nota chico">PNG, JPG o WebP de hasta 10 MB. Si lo tenés en PDF, sacale una captura.</p>
+              <template v-if="croquis">
+                <div class="botones">
+                  <Button label="Fijar escala" icon="pi pi-arrows-h" size="small" :disabled="modo === 'escala'" @click="empezarEscala" />
+                  <Button v-if="!doc.plano.contorno" label="Medidas del croquis" size="small" severity="secondary" text title="El plano toma el tamaño de la imagen con la escala fijada" @click="usarMedidasCroquis" />
+                </div>
+                <fieldset class="grilla-campos">
+                  <div class="campo ancho"><label for="c-opacidad">Transparencia</label><input id="c-opacidad" type="range" min="0.1" max="1" step="0.05" :value="doc.plano.croquisOpacidad" @change="campo(doc.plano, 'croquisOpacidad', ($event.target as HTMLInputElement).value)" /></div>
+                  <div class="campo"><label for="c-x">Corrido X (m)</label><InputText id="c-x" inputmode="decimal" :model-value="fmt(doc.plano.croquisX)" @change="campo(doc.plano, 'croquisX', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+                  <div class="campo"><label for="c-y">Corrido Y (m)</label><InputText id="c-y" inputmode="decimal" :model-value="fmt(doc.plano.croquisY)" @change="campo(doc.plano, 'croquisY', ($event.target as HTMLInputElement).value, { grilla: true })" /></div>
+                  <p class="nota chico ancho">Escala: 1 píxel = {{ fmt(doc.plano.croquisEscala * 100) }} cm. La imagen mide {{ fmt(croquis.anchoPx * doc.plano.croquisEscala) }} × {{ fmt(croquis.altoPx * doc.plano.croquisEscala) }} m.</p>
+                </fieldset>
+              </template>
+            </template>
+            <p class="nota chico">Tocá una pieza para ver sus medidas. Arrastrala para moverla (de a 10 cm); con las flechas también. R la gira.</p>
+          </template>
+
+          <section v-if="editable && listaAvisos.length" class="avisos" aria-live="polite">
+            <h2>Para revisar</h2>
+            <ul>
+              <li v-for="(a, i) in listaAvisos" :key="i" :class="a.tipo">
+                <button type="button" class="aviso" @click="seleccion = a.ids[0] ?? null">{{ a.texto }}</button>
+              </li>
+            </ul>
+            <p v-if="repetidos.length" class="nota chico">Con códigos repetidos no se puede guardar. Lo demás es un aviso.</p>
+          </section>
+        </aside>
+      </div>
+    </template>
+
+    <Dialog v-model:visible="filaAbierta" modal header="Estanterías en fila" :style="{ width: '26rem', maxWidth: '94vw' }">
+      <form id="form-fila" class="formulario" @submit.prevent="crearFila">
+        <p class="nota">
+          Copia {{ elegido?.tipo === 'estanteria' ? codigoEstanteria(elegido.pieza) : 'la estantería elegida' }} a lo largo de su frente, con números seguidos.
+        </p>
+        <div class="campo"><label for="f-cantidad">Cuántas en total (contando ésta)</label><InputText id="f-cantidad" v-model="datosFila.cantidad" inputmode="numeric" /></div>
+        <div class="campo"><label for="f-sep">Separación entre una y otra (m)</label><InputText id="f-sep" v-model="datosFila.separacion" inputmode="decimal" /><small>0 = pegadas.</small></div>
+      </form>
+      <template #footer>
+        <Button label="Cancelar" severity="secondary" text @click="filaAbierta = false" />
+        <Button type="submit" form="form-fila" label="Agregar" />
+      </template>
+    </Dialog>
+
+    <Dialog v-model:visible="pidiendoDistancia" modal header="Medida real" :style="{ width: '24rem', maxWidth: '94vw' }" @hide="puntos.length === 2 && modo === 'escala' && cancelarEscala()">
+      <form id="form-escala" class="formulario" @submit.prevent="aplicarEscala">
+        <div class="campo">
+          <label for="d-real">¿Cuántos metros hay entre los dos puntos?</label>
+          <InputText id="d-real" v-model="distancia" inputmode="decimal" placeholder="Por ejemplo 12,5" autofocus />
+        </div>
+      </form>
+      <template #footer>
+        <Button label="Cancelar" severity="secondary" text @click="cancelarEscala" />
+        <Button type="submit" form="form-escala" label="Fijar escala" />
+      </template>
+    </Dialog>
+
+    <Dialog v-model:visible="pegando" modal header="Pegar los puntos del contorno" :style="{ width: '40rem', maxWidth: '96vw' }">
+      <div class="pegar">
+        <div class="campo">
+          <label for="pegar-texto">Un punto por línea, «x; y», en metros y en orden (siguiendo la pared). Sirve coma o punto decimal.</label>
+          <textarea id="pegar-texto" v-model="textoPegado" class="p-inputtext" rows="14" spellcheck="false" placeholder="0; 0&#10;6,90; 0&#10;6,90; 2,00&#10;…" />
+        </div>
+        <div class="previa" aria-live="polite">
+          <svg v-if="cajaPegado" :viewBox="cajaPegado.viewBox" role="img" aria-label="Vista previa del contorno">
+            <path :d="cajaPegado.camino" :fill="errorPegado || pegado.errores.length ? '#ffebee' : '#fff'" :stroke="errorPegado ? '#c62828' : '#1d2a26'" :stroke-width="cajaPegado.trazo * 2" stroke-linejoin="round" />
+            <g v-for="(p, i) in pegado.puntos" :key="i">
+              <circle :cx="p.x" :cy="p.y" :r="cajaPegado.trazo * 3" fill="#b05a17" />
+              <text :x="p.x + cajaPegado.trazo * 4" :y="p.y - cajaPegado.trazo * 4" :font-size="cajaPegado.trazo * 9" fill="#1d2a26">{{ i + 1 }}</text>
+            </g>
+          </svg>
+          <p v-if="pegado.errores.length" class="error-pegado">No entiendo {{ pegado.errores.length === 1 ? 'la línea' : 'las líneas' }} {{ pegado.errores.map((e) => e.linea).join(', ') }}: «{{ pegado.errores[0]!.texto }}».</p>
+          <p v-else-if="errorPegado" class="error-pegado">{{ errorPegado }}</p>
+          <p v-else-if="pegado.puntos.length" class="nota chico">
+            {{ pegado.puntos.length }} puntos · {{ fmt(limites(pegado.puntos).ancho) }} × {{ fmt(limites(pegado.puntos).largo) }} m · {{ fmt(Math.round(Math.abs(area(pegado.puntos)) * 10) / 10) }} m². También lo ves en el plano, punteado.
+          </p>
+        </div>
+      </div>
+      <template #footer>
+        <Button label="Cancelar" severity="secondary" text @click="pegando = false" />
+        <Button label="Aplicar" :disabled="!puedeAplicarPegado" @click="aplicarPegado" />
+      </template>
+    </Dialog>
+
+    <Dialog :visible="reimprimir !== null" modal header="Hay etiquetas que cambian" :closable="false" :style="{ width: '32rem', maxWidth: '94vw' }">
+      <p>Con este cambio, {{ reimprimir?.length }} {{ reimprimir?.length === 1 ? 'etiqueta ya pegada deja' : 'etiquetas ya pegadas dejan' }} de servir. Si guardás, vas a tener que reimprimirlas o retirarlas:</p>
+      <ul class="reimprimir">
+        <li v-for="r in reimprimir" :key="r.anterior"><code>{{ r.anterior }}</code> <span v-if="r.nuevo">pasa a ser <code>{{ r.nuevo }}</code></span><span v-else>deja de existir: hay que retirarla</span></li>
+      </ul>
+      <template #footer>
+        <Button label="No guardar" severity="secondary" text @click="reimprimir = null" />
+        <Button label="Guardar igual" severity="warn" :loading="guardando" @click="guardar(true)" />
+      </template>
+    </Dialog>
+  </div>
+</template>
+
+<style scoped>
+.deposito { display: grid; gap: .75rem; }
+.encabezado { margin-bottom: 0; }
+.acciones-encabezado { display: flex; gap: .5rem; align-items: center; }
+.enlace-boton { display: inline-flex; gap: .45rem; align-items: center; text-decoration: none; }
+.nuevo { max-width: 30rem; }
+.tres { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; }
+.herramientas { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; padding: .4rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
+.separador { width: 1px; align-self: stretch; background: var(--linea); margin: 0 .25rem; }
+.empuje { flex: 1; }
+.pendiente { color: var(--acento); font-size: .88rem; font-weight: 600; }
+.alternar { display: inline-flex; gap: .2rem; }
+.sin-webgl { display: grid; grid-template-rows: auto 1fr; height: 100%; gap: .5rem; padding: .5rem; }
+.area { display: grid; gap: .75rem; }
+.area.conPanel { grid-template-columns: minmax(0, 1fr) 19rem; }
+.lienzo { height: calc(100vh - 15rem); min-height: 22rem; border: 1px solid var(--linea); border-radius: 8px; overflow: hidden; }
+.panel { display: grid; align-content: start; gap: .6rem; max-height: calc(100vh - 15rem); overflow: auto; padding-right: .25rem; }
+.panel h2 { font-size: 1.05rem; margin: .25rem 0 0; }
+.panel .nota { margin: 0; font-size: .9rem; }
+.chico { font-size: .85rem !important; }
+.grilla-campos { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; border: 0; padding: 0; margin: 0; }
+.grilla-campos .ancho { grid-column: 1 / -1; }
+.grilla-campos .p-inputtext, .lista { width: 100%; padding: .45rem .6rem; }
+.lista { font: inherit; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: inherit; min-height: 2.4rem; }
+:deep(.espejo) { transform: scaleX(-1); }
+.grilla-campos label { font-size: .85rem; }
+.color { width: 100%; height: 2.4rem; border: 1px solid var(--linea); border-radius: 6px; background: #fff; padding: 2px; }
+.botones { display: flex; flex-wrap: wrap; gap: .4rem; }
+.avisos ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .25rem; }
+.aviso { all: unset; cursor: pointer; display: block; padding: .35rem .5rem; border-radius: 6px; font-size: .88rem; background: #fff3e0; color: #7a4a00; }
+.repetido .aviso { background: #ffebee; color: #b71c1c; font-weight: 600; }
+.aviso:hover, .aviso:focus-visible { outline: 2px solid var(--acento); }
+.tabla-contorno { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.tabla-contorno th { text-align: left; font-weight: 600; font-size: .8rem; color: var(--suave, #5d6964); padding: .15rem .2rem; }
+.tabla-contorno td { padding: .1rem .2rem; }
+.tabla-contorno .p-inputtext { width: 100%; padding: .3rem .4rem; font-size: .88rem; }
+.tabla-contorno tr.elegido td { background: #fdf0e4; }
+.tabla-contorno .pared { white-space: nowrap; color: #5d6964; }
+.pegar { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.pegar textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: .9rem; resize: vertical; }
+.previa svg { width: 100%; height: 18rem; background: #ebe8df; border-radius: 6px; }
+.error-pegado { color: #b71c1c; font-weight: 600; font-size: .9rem; }
+@media (max-width: 40rem) { .pegar { grid-template-columns: 1fr; } .previa svg { height: 12rem; } }
+.reimprimir { max-height: 14rem; overflow: auto; padding-left: 1.1rem; }
+.reimprimir code { font-weight: 700; }
+/* Tablet vertical: el panel va abajo. */
+@media (max-width: 64rem) {
+  .area.conPanel { grid-template-columns: 1fr; }
+  .lienzo { height: 60vh; }
+  .panel { max-height: none; }
+}
+@media (max-width: 40rem) {
+  /* El plano suele ser más ancho que alto: sin espacio vacío arriba y abajo. */
+  .lienzo { height: 75vw; min-height: 16rem; }
+  .tres { grid-template-columns: 1fr; }
+}
+</style>

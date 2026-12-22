@@ -16,6 +16,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Articulo> Articulos => Set<Articulo>();
     public DbSet<ConexionDux> ConexionesDux => Set<ConexionDux>();
     public DbSet<SincronizacionDux> SincronizacionesDux => Set<SincronizacionDux>();
+    public DbSet<Plano> Planos => Set<Plano>();
+    public DbSet<CroquisImagen> CroquisImagenes => Set<CroquisImagen>();
+    public DbSet<Sector> Sectores => Set<Sector>();
+    public DbSet<Estanteria> Estanterias => Set<Estanteria>();
+    public DbSet<Zona> Zonas => Set<Zona>();
+    public DbSet<Ubicacion> Ubicaciones => Set<Ubicacion>();
     /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
@@ -58,6 +64,31 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<ConexionDux>().Property(x => x.TokenCifrado).HasColumnType("text");
         b.Entity<ConexionDux>().Property(x => x.TokenUltimos4).HasColumnType("text");
         b.Entity<SincronizacionDux>().HasIndex(x => x.Inicio);
+        b.Entity<Plano>(p =>
+        {
+            p.Property(x => x.CroquisTipo).HasColumnType("text");
+            p.Property(x => x.CroquisHuella).HasColumnType("text");
+            p.Property(x => x.Contorno).HasColumnType("text");
+        });
+        b.Entity<CroquisImagen>(i =>
+        {
+            i.ToTable("CroquisImagenes");
+            i.Property(x => x.Tipo).HasColumnType("text");
+            i.Property(x => x.Datos).HasColumnType("bytea");
+        });
+        b.Entity<Sector>(s => s.Property(x => x.Color).HasColumnType("text"));
+        // Los códigos repetidos los frena la validación del guardado; la base lo asegura en las ubicaciones.
+        b.Entity<Estanteria>(e => e.HasOne<Sector>().WithMany().HasForeignKey(x => x.SectorId).OnDelete(DeleteBehavior.SetNull));
+        b.Entity<Ubicacion>(u =>
+        {
+            u.ToTable("Ubicaciones");
+            u.HasIndex(x => x.Codigo).IsUnique().HasFilter("\"Activa\"");
+            u.HasIndex(x => new { x.EstanteriaId, x.Nivel, x.Posicion }).IsUnique();
+            u.HasIndex(x => x.ZonaId).IsUnique();
+            u.HasOne<Estanteria>().WithMany().HasForeignKey(x => x.EstanteriaId).OnDelete(DeleteBehavior.Restrict);
+            u.HasOne<Zona>().WithMany().HasForeignKey(x => x.ZonaId).OnDelete(DeleteBehavior.Restrict);
+            u.ToTable(t => t.HasCheckConstraint("CK_Ubicaciones_EstanteriaOZona", "(\"EstanteriaId\" IS NULL) <> (\"ZonaId\" IS NULL)"));
+        });
         b.Entity<DataProtectionKey>().Property(x => x.FriendlyName).HasColumnType("text");
         b.Entity<DataProtectionKey>().Property(x => x.Xml).HasColumnType("text");
     }

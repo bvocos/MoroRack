@@ -1,0 +1,262 @@
+using Api.Shared.Database;
+using Api.Shared.Permisos;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Features.Deposito;
+
+/// <param name="Contorno">La forma real, en orden. Null: el rectángulo de ancho por largo. Con contorno, ancho y largo salen de sus puntos.</param>
+public sealed record DatosPlano(string? Nombre, double Ancho, double Largo, double Alto, double CroquisEscala, double CroquisX, double CroquisY, double CroquisOpacidad,
+    List<Punto>? Contorno = null);
+public sealed record DatosSector(Guid Id, string? Nombre, string? Color, double X, double Y, double Ancho, double Largo, double Rotacion);
+public sealed record DatosEstanteria(Guid Id, int Pasillo, int Numero, double X, double Y, double Rotacion, double Ancho, double Profundidad, double Alto,
+    int Niveles, int PosicionesPorNivel, Guid? SectorId);
+public sealed record DatosZona(Guid Id, TipoZona Tipo, string? Nombre, string? Codigo, double X, double Y, double Ancho, double Largo, double Rotacion);
+
+/// <param name="Version">La que se leyó. Si alguien guardó después, 409 y no se cambia nada.</param>
+/// <param name="ConfirmarReimpresion">Ya se avisó qué etiquetas pegadas cambian o quedan sin uso, y se acepta.</param>
+/// <param name="Estanterias">Las que quedan. Las que no vienen se quitan (quedan inactivas, igual que sus ubicaciones).</param>
+public sealed record PedidoPlano(int Version, bool ConfirmarReimpresion, DatosPlano? Plano, List<DatosSector>? Sectores,
+    List<DatosEstanteria>? Estanterias, List<DatosZona>? Zonas);
+
+/// <summary>Una etiqueta pegada que deja de servir: cambia su código (<c>Nuevo</c>) o la ubicación deja de existir (null).</summary>
+public sealed record EtiquetaAfectada(string Anterior, string? Nuevo);
+
+/// <summary>
+/// El plano se lee y se guarda entero, como lo arma el editor: así se deshace y rehace en el navegador y se guarda de una
+/// vez. Al guardar se generan las ubicaciones.
+/// </summary>
+public static class PlanoEndpoints
+{
+    /// <summary>Lo toman el guardado del plano y los cambios del croquis: la versión se compara y se sube de a uno.</summary>
+    internal const long CerrojoPlano = 0x4D_4F_52_4F_50_4C_4E; // "MOROPLN"
+    public const double MedidaMaxima = 500;
+    public const double AltoMaximo = 30;
+    public const double CoordenadaMaxima = 1000;
+    public const int MaximoEstanterias = 2000;
+    public const int MaximoUbicaciones = 20_000;
+
+    public static void Mapear(RouteGroupBuilder grupo)
+    {
+        grupo.MapGet("/", Leer).RequerirPermiso("deposito.ver");
+        grupo.MapPut("/", Guardar).RequerirPermiso("deposito.editar");
+        grupo.MapGet("/ubicaciones", Ubicaciones).RequerirPermiso("deposito.ver");
+    }
+
+    private static async Task<IResult> Leer(AppDbContext db, CancellationToken ct)
+    {
+        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
+        return Results.Ok(new
+        {
+            version = plano?.Version ?? 0,
+            plano = plano is null ? null : new
+            {
+                plano.Nombre, plano.Ancho, plano.Largo, plano.Alto, plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad,
+                contorno = Contorno.Leer(plano.Contorno),
+            },
+            croquis = plano?.CroquisTipo is null ? null : new { tipo = plano.CroquisTipo, anchoPx = plano.CroquisAnchoPx, altoPx = plano.CroquisAltoPx, huella = plano.CroquisHuella },
+            sectores = await db.Sectores.AsNoTracking().OrderBy(s => s.Nombre)
+                .Select(s => new DatosSector(s.Id, s.Nombre, s.Color, s.X, s.Y, s.Ancho, s.Largo, s.Rotacion)).ToListAsync(ct),
+            estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).OrderBy(e => e.Pasillo).ThenBy(e => e.Numero)
+                .Select(e => new DatosEstanteria(e.Id, e.Pasillo, e.Numero, e.X, e.Y, e.Rotacion, e.Ancho, e.Profundidad, e.Alto, e.Niveles, e.PosicionesPorNivel, e.SectorId))
+                .ToListAsync(ct),
+            zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).OrderBy(z => z.Codigo)
+                .Select(z => new DatosZona(z.Id, z.Tipo, z.Nombre, z.Codigo, z.X, z.Y, z.Ancho, z.Largo, z.Rotacion)).ToListAsync(ct),
+        });
+    }
+
+    private static async Task<IResult> Ubicaciones(AppDbContext db, CancellationToken ct) =>
+        Results.Ok(await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo)
+            .Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
+            .ToListAsync(ct));
+
+    /// <summary>409 con motivo «version»: alguien guardó el plano o cambió el croquis después de que se leyó.</summary>
+    internal static IResult VersionVieja() =>
+        Results.Problem(statusCode: 409, title: "Otra persona guardó el plano mientras lo editabas. No se guardó nada: volvé a abrirlo para ver sus cambios.",
+            extensions: new Dictionary<string, object?> { ["motivo"] = "version" });
+
+    private static Dictionary<string, string[]> Validar(PedidoPlano p)
+    {
+        var errores = new Dictionary<string, List<string>>();
+        void Error(string campo, string mensaje)
+        {
+            if (!errores.TryGetValue(campo, out var lista)) errores[campo] = lista = [];
+            if (lista.Count < 5) lista.Add(mensaje);
+        }
+        static bool Medida(double v, double maximo) => double.IsFinite(v) && v > 0 && v <= maximo;
+        static bool Coordenada(double v) => double.IsFinite(v) && Math.Abs(v) <= CoordenadaMaxima;
+
+        if (p.Plano is not { } plano) { Error("plano", "Faltan los datos del plano."); return Cerrar(); }
+        if (plano.Nombre?.Trim() is not { Length: > 0 and <= 100 }) Error("plano.nombre", "Escribí el nombre del plano (hasta 100 caracteres).");
+        if (plano.Contorno is { } contorno)
+        {
+            if (Contorno.Error(Contorno.Redondear(contorno), MedidaMaxima) is { } error) Error("plano.contorno", error);
+        }
+        else if (!Medida(plano.Ancho, MedidaMaxima) || !Medida(plano.Largo, MedidaMaxima)) Error("plano", $"El ancho y el largo del depósito van de 0,1 a {MedidaMaxima} metros.");
+        if (!Medida(plano.Alto, AltoMaximo)) Error("plano.alto", $"El alto del depósito va de 0,1 a {AltoMaximo} metros.");
+        if (!Medida(plano.CroquisEscala, 10) || !Coordenada(plano.CroquisX) || !Coordenada(plano.CroquisY))
+            Error("plano.croquis", "La escala o la posición del croquis no son válidas.");
+        if (!double.IsFinite(plano.CroquisOpacidad) || plano.CroquisOpacidad is < 0 or > 1) Error("plano.croquis", "La opacidad del croquis va de 0 a 1.");
+
+        var sectores = p.Sectores ?? [];
+        var estanterias = p.Estanterias ?? [];
+        var zonas = p.Zonas ?? [];
+        var ids = sectores.Select(s => s.Id).Concat(estanterias.Select(e => e.Id)).Concat(zonas.Select(z => z.Id)).ToList();
+        if (ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Count) Error("ids", "Hay elementos sin identificador o repetidos.");
+
+        foreach (var s in sectores)
+        {
+            if (s.Nombre?.Trim() is not { Length: > 0 and <= 50 }) Error("sectores", "Cada sector necesita un nombre de hasta 50 caracteres.");
+            if (s.Color is null || !System.Text.RegularExpressions.Regex.IsMatch(s.Color, "^#[0-9a-fA-F]{6}$")) Error("sectores", $"El color del sector «{s.Nombre}» no es válido.");
+            if (!Coordenada(s.X) || !Coordenada(s.Y) || !Medida(s.Ancho, MedidaMaxima) || !Medida(s.Largo, MedidaMaxima) || !double.IsFinite(s.Rotacion))
+                Error("sectores", $"Las medidas del sector «{s.Nombre}» no son válidas.");
+        }
+
+        if (estanterias.Count > MaximoEstanterias) Error("estanterias", $"Puede haber hasta {MaximoEstanterias} estanterías.");
+        var idsSectores = sectores.Select(s => s.Id).ToHashSet();
+        foreach (var e in estanterias)
+        {
+            var codigo = CodigosUbicacion.DeEstanteria(Math.Clamp(e.Pasillo, 0, 99), Math.Clamp(e.Numero, 0, 99));
+            if (e.Pasillo is < 1 or > CodigosUbicacion.MaximoPasillo || e.Numero is < 1 or > CodigosUbicacion.MaximoNumero)
+                Error("estanterias", $"El pasillo y el número de estantería van de 1 a 99 ({codigo}).");
+            if (e.Niveles is < 1 or > CodigosUbicacion.MaximoNiveles) Error("estanterias", $"{codigo}: los niveles van de 1 a {CodigosUbicacion.MaximoNiveles}.");
+            if (e.PosicionesPorNivel is < 1 or > CodigosUbicacion.MaximoPosiciones) Error("estanterias", $"{codigo}: las posiciones por nivel van de 1 a {CodigosUbicacion.MaximoPosiciones}.");
+            if (!Coordenada(e.X) || !Coordenada(e.Y) || !double.IsFinite(e.Rotacion) || !Medida(e.Ancho, 50) || !Medida(e.Profundidad, 50) || !Medida(e.Alto, AltoMaximo))
+                Error("estanterias", $"{codigo}: las medidas no son válidas.");
+            if (e.SectorId is { } sector && !idsSectores.Contains(sector)) Error("estanterias", $"{codigo}: el sector no existe.");
+        }
+        foreach (var repetida in estanterias.GroupBy(e => (e.Pasillo, e.Numero)).Where(g => g.Count() > 1))
+            Error("estanterias", $"Hay {repetida.Count()} estanterías con el código {CodigosUbicacion.DeEstanteria(repetida.Key.Pasillo, repetida.Key.Numero)}.");
+        if (estanterias.Sum(e => (long)Math.Max(e.Niveles, 0) * Math.Max(e.PosicionesPorNivel, 0)) > MaximoUbicaciones)
+            Error("estanterias", $"Puede haber hasta {MaximoUbicaciones} ubicaciones en total.");
+
+        foreach (var z in zonas)
+        {
+            if (z.Nombre?.Trim() is not { Length: > 0 and <= 50 }) Error("zonas", "Cada zona necesita un nombre de hasta 50 caracteres.");
+            if (!Enum.IsDefined(z.Tipo)) Error("zonas", $"La zona «{z.Nombre}» no tiene un tipo válido.");
+            if (CodigosUbicacion.ErrorCodigoZona(z.Codigo?.Trim() ?? "") is { } error) Error("zonas", error);
+            if (!Coordenada(z.X) || !Coordenada(z.Y) || !Medida(z.Ancho, MedidaMaxima) || !Medida(z.Largo, MedidaMaxima) || !double.IsFinite(z.Rotacion))
+                Error("zonas", $"Las medidas de la zona «{z.Nombre}» no son válidas.");
+        }
+        foreach (var repetida in zonas.GroupBy(z => z.Codigo?.Trim().ToUpperInvariant()).Where(g => g.Count() > 1))
+            Error("zonas", $"Hay {repetida.Count()} zonas con el código {repetida.Key}.");
+        return Cerrar();
+
+        Dictionary<string, string[]> Cerrar() => errores.ToDictionary(e => e.Key, e => e.Value.ToArray());
+    }
+
+    /// <summary>Giro entre 0 y 360, sin decimales de más.</summary>
+    private static double Giro(double grados) => Math.Round(((grados % 360) + 360) % 360, 2);
+
+    private static async Task<IResult> Guardar(PedidoPlano p, AppDbContext db, CancellationToken ct)
+    {
+        var errores = Validar(p);
+        if (errores.Count > 0) return Results.ValidationProblem(errores);
+        // De a un guardado por vez: la versión se compara y se sube sin que nadie se meta en el medio.
+        await using var transaccion = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CerrojoPlano})", ct);
+
+        var plano = await db.Planos.SingleOrDefaultAsync(ct);
+        if ((plano?.Version ?? 0) != p.Version) return VersionVieja();
+        if (plano is null) db.Add(plano = new Plano { Id = Plano.IdUnico });
+        var d = p.Plano!;
+        plano.Nombre = d.Nombre!.Trim();
+        var contorno = d.Contorno is null ? null : Contorno.Redondear(d.Contorno);
+        plano.Contorno = Contorno.AGuardar(contorno);
+        (plano.Ancho, plano.Largo, plano.Alto) = contorno is null ? (d.Ancho, d.Largo, d.Alto) : (contorno.Max(c => c.X), contorno.Max(c => c.Y), d.Alto);
+        (plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad) = (d.CroquisEscala, d.CroquisX, d.CroquisY, d.CroquisOpacidad);
+
+        var sectores = await db.Sectores.ToListAsync(ct);
+        var pedidosSectores = (p.Sectores ?? []).ToDictionary(s => s.Id);
+        db.Sectores.RemoveRange(sectores.Where(s => !pedidosSectores.ContainsKey(s.Id)));
+        foreach (var s in pedidosSectores.Values)
+        {
+            var sector = sectores.FirstOrDefault(x => x.Id == s.Id);
+            if (sector is null) db.Add(sector = new Sector { Id = s.Id });
+            (sector.Nombre, sector.Color) = (s.Nombre!.Trim(), s.Color!.ToLowerInvariant());
+            (sector.X, sector.Y, sector.Ancho, sector.Largo, sector.Rotacion) = (s.X, s.Y, s.Ancho, s.Largo, Giro(s.Rotacion));
+        }
+
+        var estanterias = await db.Estanterias.ToListAsync(ct);
+        var pedidasEstanterias = (p.Estanterias ?? []).ToDictionary(e => e.Id);
+        foreach (var quitada in estanterias.Where(e => e.Activa && !pedidasEstanterias.ContainsKey(e.Id))) quitada.Activa = false;
+        foreach (var e in pedidasEstanterias.Values)
+        {
+            var estanteria = estanterias.FirstOrDefault(x => x.Id == e.Id);
+            if (estanteria is null) { db.Add(estanteria = new Estanteria { Id = e.Id }); estanterias.Add(estanteria); }
+            estanteria.Activa = true;
+            (estanteria.Pasillo, estanteria.Numero, estanteria.Niveles, estanteria.PosicionesPorNivel, estanteria.SectorId) =
+                (e.Pasillo, e.Numero, e.Niveles, e.PosicionesPorNivel, e.SectorId);
+            (estanteria.X, estanteria.Y, estanteria.Rotacion) = (e.X, e.Y, Giro(e.Rotacion));
+            (estanteria.Ancho, estanteria.Profundidad, estanteria.Alto) = (e.Ancho, e.Profundidad, e.Alto);
+        }
+
+        var zonas = await db.Zonas.ToListAsync(ct);
+        var pedidasZonas = (p.Zonas ?? []).ToDictionary(z => z.Id);
+        foreach (var quitada in zonas.Where(z => z.Activa && !pedidasZonas.ContainsKey(z.Id))) quitada.Activa = false;
+        foreach (var z in pedidasZonas.Values)
+        {
+            var zona = zonas.FirstOrDefault(x => x.Id == z.Id);
+            if (zona is null) { db.Add(zona = new Zona { Id = z.Id }); zonas.Add(zona); }
+            zona.Activa = true;
+            (zona.Tipo, zona.Nombre, zona.Codigo) = (z.Tipo, z.Nombre!.Trim(), z.Codigo!.Trim().ToUpperInvariant());
+            (zona.X, zona.Y, zona.Ancho, zona.Largo, zona.Rotacion) = (z.X, z.Y, z.Ancho, z.Largo, Giro(z.Rotacion));
+        }
+
+        var deseadas = estanterias.Where(e => e.Activa).SelectMany(CodigosUbicacion.DeEstanteria)
+            .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);
+        var cambios = PlanUbicaciones.Calcular(await db.Ubicaciones.ToListAsync(ct), deseadas);
+        if (cambios.Afectadas.Count > 0 && !p.ConfirmarReimpresion)
+            return Results.Problem(statusCode: 409, title: "Este cambio modifica etiquetas que ya están pegadas.",
+                extensions: new Dictionary<string, object?> { ["motivo"] = "reimprimir", ["etiquetas"] = cambios.Afectadas });
+
+        var resumen = new
+        {
+            nuevas = cambios.Nuevas.Count,
+            actualizadas = cambios.Modificadas.Count(m => m.Activa),
+            inactivas = cambios.Modificadas.Count(m => !m.Activa),
+        };
+        plano.Version++;
+        // El código es único entre las activas y la base lo controla fila por fila: si dos estanterías se intercambian el
+        // número, primero se les pone un código provisorio y después el definitivo.
+        foreach (var (ubicacion, _, _) in cambios.Modificadas) ubicacion.Codigo = $"~{ubicacion.Id:N}";
+        await db.SaveChangesAsync(ct);
+        foreach (var (ubicacion, codigo, activa) in cambios.Modificadas) (ubicacion.Codigo, ubicacion.Activa) = (codigo, activa);
+        var ahora = DateTimeOffset.UtcNow;
+        foreach (var nueva in cambios.Nuevas) { nueva.CreadaEn = ahora; db.Add(nueva); }
+        await db.SaveChangesAsync(ct);
+        await transaccion.CommitAsync(ct);
+        return Results.Ok(new { version = plano.Version, resumen.nuevas, resumen.actualizadas, resumen.inactivas });
+    }
+}
+
+/// <summary>Qué hay que hacer con las ubicaciones para que coincidan con el plano.</summary>
+/// <param name="Modificadas">Las existentes a las que les cambia el código o si están activas.</param>
+public sealed record CambiosUbicaciones(List<Ubicacion> Nuevas, List<(Ubicacion Ubicacion, string Codigo, bool Activa)> Modificadas, List<EtiquetaAfectada> Afectadas);
+
+public static class PlanUbicaciones
+{
+    /// <summary>
+    /// Compara lo que hay con lo que el plano pide. Lo que ya existe conserva su Id (aunque cambie el código o vuelva a
+    /// usarse una que estaba inactiva) y lo que sobra queda inactivo. Avisa las etiquetas pegadas que dejan de servir.
+    /// </summary>
+    public static CambiosUbicaciones Calcular(IReadOnlyList<Ubicacion> existentes, IReadOnlyDictionary<(Guid?, Guid?, int?, int?), UbicacionDeseada> deseadas)
+    {
+        var nuevas = new List<Ubicacion>();
+        var modificadas = new List<(Ubicacion, string, bool)>();
+        var afectadas = new List<EtiquetaAfectada>();
+        var porClave = existentes.ToDictionary(u => (u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion));
+        foreach (var u in existentes)
+        {
+            var deseada = deseadas.GetValueOrDefault((u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion));
+            var codigo = deseada?.Codigo ?? u.Codigo;
+            var activa = deseada is not null;
+            if (codigo == u.Codigo && activa == u.Activa) continue;
+            modificadas.Add((u, codigo, activa));
+            // La etiqueta pegada era la vigente y deja de serlo.
+            if (u.Activa && u.CodigoImpreso is not null && u.CodigoImpreso == u.Codigo) afectadas.Add(new(u.Codigo, activa ? codigo : null));
+        }
+        foreach (var d in deseadas.Values.Where(d => !porClave.ContainsKey(d.Clave)))
+            nuevas.Add(new Ubicacion { EstanteriaId = d.EstanteriaId, ZonaId = d.ZonaId, Nivel = d.Nivel, Posicion = d.Posicion, Codigo = d.Codigo });
+        return new(nuevas, modificadas, afectadas.OrderBy(a => a.Anterior, StringComparer.Ordinal).ToList());
+    }
+}

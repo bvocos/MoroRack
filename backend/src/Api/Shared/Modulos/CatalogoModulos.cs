@@ -1,4 +1,5 @@
 using Api.Features.Auditoria;
+using Api.Features.Deposito;
 using Api.Features.Productos;
 using Api.Features.Sistema;
 using Api.Features.Usuarios;
@@ -8,12 +9,11 @@ namespace Api.Shared.Modulos;
 /// <summary>Único lugar donde se enchufan los módulos.</summary>
 public static class CatalogoModulos
 {
-    public static readonly IReadOnlyList<IModulo> Instalados = [new ModuloSistema(), new ModuloUsuarios(), new ModuloAuditoria(), new ModuloProductos()];
+    public static readonly IReadOnlyList<IModulo> Instalados = [new ModuloSistema(), new ModuloUsuarios(), new ModuloAuditoria(), new ModuloProductos(), new ModuloDeposito()];
 
     /// <summary>Lo que falta construir (docs/plan.md). Al instalar un módulo, se quita de acá.</summary>
     public static readonly IReadOnlyList<FichaModulo> Planificados =
     [
-        new("deposito", "Plano del depósito", "Croquis, estanterías, ubicaciones con código y vista 3D.", 3, EstadoModulo.Planificado),
         new("ubicaciones", "Stock por ubicación", "Qué hay en cada lugar; guardar y mover con la pistola.", 4, EstadoModulo.Planificado),
         new("pedidos", "Pedidos de Tienda Nube", "Qué falta preparar, dónde está y control al embalar.", 5, EstadoModulo.Planificado),
         new("recepcion", "Recepción y cuarentena", "Ingreso de mercadería, etiquetas y productos con problemas.", 6, EstadoModulo.Planificado),

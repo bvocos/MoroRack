@@ -106,6 +106,143 @@ namespace Api.Migrations
                     b.ToTable("ConexionesDux");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.CroquisImagen", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Datos")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("SubidaEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("CroquisImagenes", (string)null);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Estanteria", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Activa")
+                        .HasColumnType("boolean");
+
+                    b.Property<double>("Alto")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Ancho")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Niveles")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Numero")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Pasillo")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PosicionesPorNivel")
+                        .HasColumnType("integer");
+
+                    b.Property<double>("Profundidad")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Rotacion")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid?>("SectorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("X")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Y")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SectorId");
+
+                    b.ToTable("Estanterias");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Plano", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Alto")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Ancho")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Contorno")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CroquisAltoPx")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CroquisAnchoPx")
+                        .HasColumnType("integer");
+
+                    b.Property<double>("CroquisEscala")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("CroquisHuella")
+                        .HasColumnType("text");
+
+                    b.Property<double>("CroquisOpacidad")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("CroquisTipo")
+                        .HasColumnType("text");
+
+                    b.Property<double>("CroquisX")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("CroquisY")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Largo")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Planos");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.RegistroAuditoria", b =>
                 {
                     b.Property<long>("Id")
@@ -149,6 +286,46 @@ namespace Api.Migrations
                     b.HasIndex("FechaHora");
 
                     b.ToTable("RegistrosAuditoria");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Sector", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Ancho")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Color")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("Largo")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<double>("Rotacion")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("X")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Y")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Sectores");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.SincronizacionDux", b =>
@@ -197,6 +374,58 @@ namespace Api.Migrations
                     b.HasIndex("Inicio");
 
                     b.ToTable("SincronizacionesDux");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Ubicacion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Activa")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Codigo")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("CodigoImpreso")
+                        .HasColumnType("citext");
+
+                    b.Property<DateTimeOffset>("CreadaEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("EstanteriaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ImpresaEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("Nivel")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("Posicion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("ZonaId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Codigo")
+                        .IsUnique()
+                        .HasFilter("\"Activa\"");
+
+                    b.HasIndex("ZonaId")
+                        .IsUnique();
+
+                    b.HasIndex("EstanteriaId", "Nivel", "Posicion")
+                        .IsUnique();
+
+                    b.ToTable("Ubicaciones", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Ubicaciones_EstanteriaOZona", "(\"EstanteriaId\" IS NULL) <> (\"ZonaId\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Usuario", b =>
@@ -255,6 +484,54 @@ namespace Api.Migrations
                     b.ToTable("Usuarios");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Zona", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Activa")
+                        .HasColumnType("boolean");
+
+                    b.Property<double>("Ancho")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Codigo")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("Largo")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<double>("Rotacion")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<double>("X")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Y")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Zonas");
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey", b =>
                 {
                     b.Property<int>("Id")
@@ -272,6 +549,27 @@ namespace Api.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("DataProtectionKeys");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Estanteria", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Sector", null)
+                        .WithMany()
+                        .HasForeignKey("SectorId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Ubicacion", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Estanteria", null)
+                        .WithMany()
+                        .HasForeignKey("EstanteriaId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Api.Shared.Database.Zona", null)
+                        .WithMany()
+                        .HasForeignKey("ZonaId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 #pragma warning restore 612, 618
         }

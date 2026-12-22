@@ -1,0 +1,481 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, HemisphereLight,
+  InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry,
+  Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
+} from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import {
+  ALTO_PARED, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, estructuraDe, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
+  vistaDePasillo, type Caja, type Punto3, type Ubicacion3D,
+} from './escena'
+import { formaDelPlano } from './contorno'
+import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
+
+/**
+ * El depósito en 3D, armado con el mismo documento que el editor (guardado o no). Usa instancias (pocas llamadas de
+ * dibujo aunque haya miles de ubicaciones) y dibuja sólo cuando algo cambia: quieto no gasta batería.
+ */
+const props = defineProps<{ documento: Documento; seleccion?: string | null }>()
+const emit = defineEmits<{ seleccionar: [id: string | null] }>()
+
+const contenedor = ref<HTMLDivElement | null>(null)
+const sinWebGL = ref(false)
+const buscado = ref('')
+const noEncontrado = ref('')
+const pasillo = ref<number | null>(null)
+const elegida = shallowRef<{ titulo: string; detalle: string[] } | null>(null)
+/** Las paredes se pueden ocultar para mirar las estanterías de la orilla. */
+const verParedes = ref(true)
+const forma = computed(() => formaDelPlano(props.documento.plano))
+
+const escena = computed(() => armarEscena(props.documento))
+const pasillos = computed(() => [...escena.value.estanteriasPorPasillo.keys()].sort((a, b) => a - b))
+const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
+const estanterias = computed(() => new Map(props.documento.estanterias.map((e) => [e.id, e])))
+
+let renderer: WebGLRenderer | null = null
+let camara: PerspectiveCamera | null = null
+let controles: OrbitControls | null = null
+let mundo: Scene | null = null
+let observador: ResizeObserver | null = null
+let cuadroPedido = 0
+let animacion = 0
+let piezas: Object3D[] = []
+let cajas: InstancedMesh | null = null
+let tablas: InstancedMesh | null = null
+let zonasMallas: Mesh[] = []
+let paredes: InstancedMesh | null = null
+let resaltada = -1
+const geometriaCaja = new BoxGeometry(1, 1, 1)
+const blanco = new Color('#ffffff')
+const naranja = new Color('#e8873a')
+const sinSector = new Color('#90a4ae')
+const tablaColor = new Color('#8d8a80')
+const tablaElegida = new Color('#d16f21')
+
+// Medición (sólo en desarrollo): cuánto tarda en armarse y cuántas veces dibuja.
+const medicion = { armado: 0, dibujos: 0, ultimoDibujo: 0 }
+if (import.meta.env.DEV) (window as unknown as { __vista3d: typeof medicion }).__vista3d = medicion
+
+function pedirCuadro() {
+  if (cuadroPedido || !renderer) return
+  cuadroPedido = requestAnimationFrame(() => {
+    cuadroPedido = 0
+    dibujar()
+  })
+}
+
+function dibujar() {
+  if (!renderer || !mundo || !camara) return
+  const t = performance.now()
+  renderer.render(mundo, camara)
+  medicion.dibujos++
+  medicion.ultimoDibujo = performance.now() - t
+}
+
+const m = new Matrix4()
+const q = new Quaternion()
+const eje = new Euler()
+const pos = new Vector3()
+const esc = new Vector3()
+function matriz(c: Caja): Matrix4 {
+  eje.set(0, giroTres(c.rotacion), 0)
+  q.setFromEuler(eje)
+  return m.compose(pos.set(c.x, c.z, c.y), q, esc.set(c.ancho, c.alto, c.profundidad))
+}
+
+function instancias(lista: Caja[], material: Material, colores?: Color[]): InstancedMesh {
+  const malla = new InstancedMesh(geometriaCaja, material, Math.max(lista.length, 1))
+  malla.count = lista.length
+  lista.forEach((c, i) => {
+    malla.setMatrixAt(i, matriz(c))
+    if (colores) malla.setColorAt(i, colores[i]!)
+  })
+  malla.instanceMatrix.needsUpdate = true
+  if (malla.instanceColor) malla.instanceColor.needsUpdate = true
+  malla.computeBoundingSphere()
+  return malla
+}
+
+/** Un rectángulo en el piso (sector o zona), con su borde. */
+function piso(r: { x: number; y: number; ancho: number; largo: number; rotacion: number }, color: string, opacidad: number, altura: number): Mesh {
+  const malla = new Mesh(new PlaneGeometry(r.ancho, r.largo), new MeshBasicMaterial({ color, transparent: true, opacity: opacidad, depthWrite: false, side: DoubleSide }))
+  malla.rotation.set(-Math.PI / 2, 0, 0)
+  malla.rotateOnWorldAxis(new Vector3(0, 1, 0), giroTres(r.rotacion))
+  malla.position.set(r.x, altura, r.y)
+  const [mx, my] = [r.ancho / 2, r.largo / 2]
+  const borde = new BufferGeometry()
+  borde.setAttribute('position', new Float32BufferAttribute([-mx, -my, 0, mx, -my, 0, mx, -my, 0, mx, my, 0, mx, my, 0, -mx, my, 0, -mx, my, 0, -mx, -my, 0], 3))
+  malla.add(new LineSegments(borde, new LineBasicMaterial({ color })))
+  return malla
+}
+
+/** La grilla de un metro, sólo dentro del depósito. */
+function grilla(): LineSegments {
+  const v: number[] = []
+  for (const [x1, y1, x2, y2] of grillaDentro(forma.value)) v.push(x1!, 0.002, y1!, x2!, 0.002, y2!)
+  const g = new BufferGeometry()
+  g.setAttribute('position', new Float32BufferAttribute(v, 3))
+  return new LineSegments(g, new LineBasicMaterial({ color: '#d8d4c8' }))
+}
+
+function liberar(o: Object3D) {
+  o.traverse((x) => {
+    const malla = x as Mesh
+    if (malla.geometry && malla.geometry !== geometriaCaja) malla.geometry.dispose()
+    const material = malla.material as Material | Material[] | undefined
+    if (Array.isArray(material)) material.forEach((mm) => mm.dispose())
+    else material?.dispose()
+    if (x instanceof InstancedMesh) x.dispose()
+  })
+}
+
+/** Vuelve a armar todo desde el documento. Con miles de ubicaciones tarda unos milisegundos. */
+function armar() {
+  if (!mundo) return
+  const inicio = performance.now()
+  for (const p of piezas) { mundo.remove(p); liberar(p) }
+  piezas = []
+  const d = props.documento
+  const agregar = (o: Object3D) => { mundo!.add(o); piezas.push(o) }
+
+  // El piso con la forma real. La figura se arma con Y invertido: al acostarla, el Y del plano queda como Z.
+  const figura = new Shape(forma.value.map((p) => new Vector2(p.x, -p.y)))
+  const suelo = new Mesh(new ShapeGeometry(figura), new MeshLambertMaterial({ color: '#f4f1e8', side: DoubleSide }))
+  suelo.rotation.x = -Math.PI / 2
+  agregar(suelo)
+  agregar(grilla())
+  // Bajas y transparentes: marcan la forma sin tapar lo que está contra la pared.
+  paredes = instancias(paredesDe(forma.value, Math.min(ALTO_PARED, d.plano.alto)), new MeshLambertMaterial({ color: '#a39d8c', transparent: true, opacity: 0.45, depthWrite: false }))
+  paredes.visible = verParedes.value
+  paredes.renderOrder = 1
+  agregar(paredes)
+  for (const s of d.sectores) agregar(piso(s, s.color, 0.16, 0.004))
+  zonasMallas = d.zonas.map((z) => {
+    const malla = piso(z, ZONAS[z.tipo].color, 0.35, 0.005)
+    malla.userData.zona = z.id
+    agregar(malla)
+    return malla
+  })
+
+  const estructuras = d.estanterias.map((e) => ({ e, ...estructuraDe(e) }))
+  const listaTablas = estructuras.flatMap((x) => x.tablas.map((t) => ({ caja: t, id: x.e.id })))
+  tablas = instancias(listaTablas.map((t) => t.caja), new MeshLambertMaterial({ color: '#ffffff' }), listaTablas.map((t) => (t.id === props.seleccion ? tablaElegida : tablaColor)))
+  tablas.userData.estanterias = listaTablas.map((t) => t.id)
+  agregar(tablas)
+  agregar(instancias(estructuras.flatMap((x) => x.parantes), new MeshLambertMaterial({ color: '#4a5550' })))
+  agregar(instancias(estructuras.map((x) => x.fondo), new MeshLambertMaterial({ color: '#c9c4b6', transparent: true, opacity: 0.55 })))
+  agregar(instancias(estructuras.map((x) => x.frente), new MeshBasicMaterial({ color: '#1d2a26' })))
+
+  const lista = escena.value.ubicaciones
+  cajas = instancias(lista, new MeshLambertMaterial({ color: '#ffffff' }), lista.map((u) => colorDe(u)))
+  agregar(cajas)
+  resaltada = -1
+  medicion.armado = performance.now() - inicio
+  pedirCuadro()
+}
+
+function colorDe(u: Ubicacion3D): Color {
+  const id = estanterias.value.get(u.estanteriaId)?.sectorId
+  const hex = id ? sectores.value.get(id)?.color : undefined
+  return hex ? new Color(hex).lerp(blanco, 0.15) : sinSector
+}
+
+function resaltar(indice: number) {
+  if (!cajas) return
+  const lista = escena.value.ubicaciones
+  if (resaltada >= 0 && lista[resaltada]) cajas.setColorAt(resaltada, colorDe(lista[resaltada]!))
+  resaltada = indice
+  if (indice >= 0) cajas.setColorAt(indice, naranja)
+  if (cajas.instanceColor) cajas.instanceColor.needsUpdate = true
+  pedirCuadro()
+}
+
+function marcarEstanteria(id: string | null | undefined) {
+  if (!tablas) return
+  const ids = tablas.userData.estanterias as string[]
+  ids.forEach((e, i) => tablas!.setColorAt(i, e === id ? tablaElegida : tablaColor))
+  if (tablas.instanceColor) tablas.instanceColor.needsUpdate = true
+  pedirCuadro()
+}
+
+function mostrarUbicacion(u: Ubicacion3D) {
+  const e = estanterias.value.get(u.estanteriaId)
+  const sector = e?.sectorId ? sectores.value.get(e.sectorId)?.nombre : undefined
+  elegida.value = {
+    titulo: u.codigo,
+    detalle: [
+      `Sector: ${sector ?? 'sin sector'}`,
+      `Nivel ${u.nivel} de ${e?.niveles ?? '?'} (el 1 es el de abajo)`,
+      ...(e && e.posicionesPorNivel > 1 ? [`Posición ${u.posicion} de ${e.posicionesPorNivel}, desde la izquierda mirando el frente`] : []),
+      `Estantería ${e ? codigoEstanteria(e) : ''}`,
+    ],
+  }
+}
+
+function mostrarZona(z: Zona) {
+  elegida.value = { titulo: z.codigo, detalle: [`Zona ${z.nombre}`, `${z.ancho.toLocaleString('es-AR')} × ${z.largo.toLocaleString('es-AR')} m`] }
+}
+
+// ——— Cámara ———
+function volar(ojo: Vector3, mira: Vector3, duracion = 650) {
+  if (!camara || !controles) return
+  cancelAnimationFrame(animacion)
+  const [desde, hacia] = [camara.position.clone(), controles.target.clone()]
+  const inicio = performance.now()
+  const paso = (ahora: number) => {
+    const t = Math.min((ahora - inicio) / duracion, 1)
+    const s = t * t * (3 - 2 * t)
+    camara!.position.lerpVectors(desde, ojo, s)
+    controles!.target.lerpVectors(hacia, mira, s)
+    controles!.update()
+    dibujar()
+    if (t < 1) animacion = requestAnimationFrame(paso)
+  }
+  animacion = requestAnimationFrame(paso)
+}
+
+const aTres = (p: Punto3) => new Vector3(p.x, p.z, p.y)
+const aspecto = () => (contenedor.value ? contenedor.value.clientWidth / Math.max(contenedor.value.clientHeight, 1) : 1.5)
+
+/** Que entre todo el depósito, se vea en una pantalla ancha o en un celular vertical. */
+function encuadrar(arriba: boolean) {
+  const { ancho, largo } = props.documento.plano
+  const direccion = arriba ? DESDE_ARRIBA : direccionGeneral(ancho, largo, aspecto())
+  const { ojo, mira } = encuadre(puntosDelDeposito(props.documento, forma.value), direccion, camara?.fov ?? 50, aspecto())
+  return { ojo: aTres(ojo), mira: aTres({ ...mira, z: arriba ? 0 : mira.z }) }
+}
+
+function vistaGeneral() {
+  const { ojo, mira } = encuadrar(false)
+  volar(ojo, mira)
+  pasillo.value = null
+}
+
+function vistaDeArriba() {
+  const { ojo, mira } = encuadrar(true)
+  volar(ojo, mira)
+  pasillo.value = null
+}
+
+function alternarParedes() {
+  verParedes.value = !verParedes.value
+  if (paredes) paredes.visible = verParedes.value
+  pedirCuadro()
+}
+
+function verPasillo(n: number | null) {
+  pasillo.value = n
+  if (n === null) return
+  const v = vistaDePasillo(escena.value.estanteriasPorPasillo.get(n) ?? [])
+  if (v) volar(new Vector3(v.ojo.x, v.ojo.z, v.ojo.y), new Vector3(v.mira.x, v.mira.z, v.mira.y))
+}
+
+/** Delante del frente, un poco más arriba, mirando la caja. */
+function irA(u: { x: number; y: number; z: number; rotacion: number }, distancia = 2.6) {
+  const a = (u.rotacion * Math.PI) / 180
+  const [fx, fy] = [-Math.sin(a), Math.cos(a)]
+  volar(new Vector3(u.x + fx * distancia, u.z + 0.9, u.y + fy * distancia), new Vector3(u.x, u.z, u.y))
+}
+
+function buscarCodigo() {
+  noEncontrado.value = ''
+  const encontrado = buscar(props.documento, escena.value, buscado.value)
+  if (!encontrado) { noEncontrado.value = `No hay ninguna ubicación «${buscado.value.trim()}».`; return }
+  if (encontrado.tipo === 'ubicacion') {
+    const u = encontrado.ubicacion
+    resaltar(escena.value.ubicaciones.indexOf(u))
+    mostrarUbicacion(u)
+    emit('seleccionar', u.estanteriaId)
+    irA(u)
+  } else if (encontrado.tipo === 'estanteria') {
+    const e = encontrado.estanteria
+    resaltar(-1)
+    elegida.value = { titulo: codigoEstanteria(e), detalle: [`${e.niveles} niveles, ${e.posicionesPorNivel} por nivel`] }
+    emit('seleccionar', e.id)
+    irA({ x: e.x, y: e.y, z: e.alto / 2, rotacion: e.rotacion }, Math.max(3, e.ancho * 1.6))
+  } else {
+    const z = encontrado.zona
+    resaltar(-1)
+    mostrarZona(z)
+    emit('seleccionar', z.id)
+    irA({ x: z.x, y: z.y, z: 0, rotacion: z.rotacion }, Math.max(z.ancho, z.largo) + 2)
+  }
+  // La lectura siguiente reemplaza a ésta, como en Productos.
+  window.setTimeout(() => (document.getElementById('b3d-codigo') as HTMLInputElement | null)?.select())
+}
+
+// ——— Tocar ———
+const rayo = new Raycaster()
+const puntero = new Vector2()
+let apoyo: { x: number; y: number } | null = null
+function alApoyar(e: PointerEvent) { apoyo = { x: e.clientX, y: e.clientY } }
+function alSoltar(e: PointerEvent) {
+  if (!apoyo || !renderer || !camara) return
+  const movido = Math.hypot(e.clientX - apoyo.x, e.clientY - apoyo.y)
+  apoyo = null
+  if (movido > 6) return
+  const caja = renderer.domElement.getBoundingClientRect()
+  puntero.set(((e.clientX - caja.left) / caja.width) * 2 - 1, -((e.clientY - caja.top) / caja.height) * 2 + 1)
+  rayo.setFromCamera(puntero, camara)
+  const golpe = rayo.intersectObjects([...(cajas ? [cajas] : []), ...zonasMallas], false)[0]
+  if (golpe?.object === cajas && golpe.instanceId !== undefined) {
+    const u = escena.value.ubicaciones[golpe.instanceId]!
+    resaltar(golpe.instanceId)
+    mostrarUbicacion(u)
+    emit('seleccionar', u.estanteriaId)
+  } else if (golpe?.object.userData.zona) {
+    const z = props.documento.zonas.find((x) => x.id === golpe.object.userData.zona)
+    if (z) { resaltar(-1); mostrarZona(z); emit('seleccionar', z.id) }
+  } else {
+    resaltar(-1)
+    elegida.value = null
+  }
+}
+
+function soportaWebGL(): boolean {
+  try {
+    const c = document.createElement('canvas')
+    return !!(c.getContext('webgl2') ?? c.getContext('webgl'))
+  } catch {
+    return false
+  }
+}
+
+onMounted(() => {
+  const div = contenedor.value
+  if (!div) return
+  if (!soportaWebGL()) { sinWebGL.value = true; return }
+  try {
+    renderer = new WebGLRenderer({ antialias: window.devicePixelRatio < 2, powerPreference: 'high-performance' })
+  } catch {
+    sinWebGL.value = true
+    return
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  renderer.setSize(div.clientWidth, div.clientHeight)
+  renderer.setClearColor('#e9e6dc')
+  div.appendChild(renderer.domElement)
+  renderer.domElement.addEventListener('pointerdown', alApoyar)
+  renderer.domElement.addEventListener('pointerup', alSoltar)
+
+  mundo = new Scene()
+  mundo.add(new HemisphereLight('#ffffff', '#b8b2a2', 1.6))
+  mundo.add(new AmbientLight('#ffffff', 0.35))
+  const sol = new DirectionalLight('#ffffff', 1.4)
+  sol.position.set(-0.5, 1, 0.35)
+  mundo.add(sol)
+
+  camara = new PerspectiveCamera(50, div.clientWidth / Math.max(div.clientHeight, 1), 0.05, 2000)
+  controles = new OrbitControls(camara, renderer.domElement)
+  controles.maxPolarAngle = Math.PI / 2 - 0.02
+  controles.minDistance = 0.5
+  controles.maxDistance = 600
+  controles.addEventListener('change', pedirCuadro)
+  // Pararse antes de una animación de cámara la corta: el que toca manda.
+  controles.addEventListener('start', () => cancelAnimationFrame(animacion))
+
+  const inicio = encuadrar(false)
+  camara.position.copy(inicio.ojo)
+  controles.target.copy(inicio.mira)
+  controles.update()
+  armar()
+  marcarEstanteria(props.seleccion)
+
+  observador = new ResizeObserver(() => {
+    if (!renderer || !camara || !div.clientWidth || !div.clientHeight) return
+    renderer.setSize(div.clientWidth, div.clientHeight)
+    camara.aspect = div.clientWidth / div.clientHeight
+    camara.updateProjectionMatrix()
+    pedirCuadro()
+  })
+  observador.observe(div)
+})
+
+// Si se edita con el panel abierto, se vuelve a armar (de a una vez aunque cambien varias cosas juntas).
+let espera = 0
+watch(() => props.documento, () => {
+  window.clearTimeout(espera)
+  espera = window.setTimeout(() => { armar(); marcarEstanteria(props.seleccion) }, 60)
+}, { deep: true })
+watch(() => props.seleccion, (id) => marcarEstanteria(id))
+
+onBeforeUnmount(() => {
+  window.clearTimeout(espera)
+  cancelAnimationFrame(cuadroPedido)
+  cancelAnimationFrame(animacion)
+  observador?.disconnect()
+  controles?.dispose()
+  if (mundo) for (const p of piezas) liberar(p)
+  piezas = []
+  geometriaCaja.dispose()
+  if (renderer) {
+    renderer.domElement.removeEventListener('pointerdown', alApoyar)
+    renderer.domElement.removeEventListener('pointerup', alSoltar)
+    renderer.dispose()
+    renderer.forceContextLoss()
+    renderer.domElement.remove()
+  }
+  renderer = null
+  mundo = null
+  camara = null
+  controles = null
+})
+</script>
+
+<template>
+  <div class="vista3d">
+    <div ref="contenedor" class="lienzo3d" :class="{ oculto: sinWebGL }" />
+    <template v-if="!sinWebGL">
+      <form class="buscador" role="search" @submit.prevent="buscarCodigo">
+        <label for="b3d-codigo" class="oculto-visual">Ubicación a buscar</label>
+        <input id="b3d-codigo" v-model="buscado" class="p-inputtext" placeholder="Escribí o escaneá un código" autocomplete="off" autocapitalize="characters" enterkeyhint="search" />
+        <span v-if="noEncontrado" class="no-encontrado" role="status">{{ noEncontrado }}</span>
+      </form>
+      <div class="camaras" role="group" aria-label="Cámara">
+        <button type="button" @click="vistaGeneral">General</button>
+        <button type="button" @click="vistaDeArriba">Desde arriba</button>
+        <button type="button" :aria-pressed="verParedes" :class="{ apagado: !verParedes }" @click="alternarParedes">{{ verParedes ? 'Ocultar paredes' : 'Ver paredes' }}</button>
+        <select :value="pasillo ?? ''" aria-label="Ver un pasillo" @change="verPasillo(($event.target as HTMLSelectElement).value ? Number(($event.target as HTMLSelectElement).value) : null)">
+          <option value="">Por pasillo…</option>
+          <option v-for="n in pasillos" :key="n" :value="n">Pasillo {{ String(n).padStart(2, '0') }}</option>
+        </select>
+      </div>
+      <div v-if="elegida" class="ficha" role="status">
+        <strong>{{ elegida.titulo }}</strong>
+        <span v-for="(d, i) in elegida.detalle" :key="i">{{ d }}</span>
+      </div>
+      <p class="ayuda">Arrastrá para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
+    </template>
+    <slot v-else name="sin-webgl" />
+  </div>
+</template>
+
+<style scoped>
+.vista3d { position: relative; width: 100%; height: 100%; }
+.lienzo3d { position: absolute; inset: 0; touch-action: none; }
+.lienzo3d.oculto { display: none; }
+.lienzo3d :deep(canvas) { display: block; width: 100%; height: 100%; }
+.buscador { position: absolute; top: .6rem; left: .6rem; display: grid; gap: .3rem; width: min(20rem, calc(100% - 1.2rem)); }
+.buscador input { width: 100%; font: inherit; padding: .5rem .7rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; box-shadow: 0 1px 3px #0002; }
+.no-encontrado { background: #ffebee; color: #b71c1c; padding: .3rem .55rem; border-radius: 6px; font-size: .88rem; }
+.camaras { position: absolute; top: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: end; gap: .3rem; max-width: calc(100% - 1.2rem); }
+.camaras button, .camaras select { font: inherit; font-size: .9rem; padding: .4rem .65rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: var(--tinta); cursor: pointer; box-shadow: 0 1px 3px #0002; }
+.camaras button:hover { background: #fdf4ec; }
+.camaras button.apagado { color: #5d6964; background: #f1efe8; }
+.ficha { position: absolute; left: .6rem; bottom: 2.2rem; display: grid; gap: .1rem; padding: .6rem .8rem; background: #fff; border-left: 4px solid #e8873a; border-radius: 6px; box-shadow: 0 2px 8px #0003; font-size: .9rem; max-width: calc(100% - 1.2rem); }
+.ficha strong { font-size: 1.25rem; letter-spacing: .02em; }
+.ayuda { position: absolute; left: .6rem; right: .6rem; bottom: .3rem; margin: 0; font-size: .78rem; color: #5d6964; text-shadow: 0 0 3px #fff; pointer-events: none; }
+.oculto-visual { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+/* En el celular, el buscador arriba y las cámaras abajo, fuera del dibujo: así no tapan el depósito. */
+@media (max-width: 40rem) {
+  .vista3d { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .lienzo3d { position: relative; inset: auto; grid-row: 2; min-height: 0; }
+  .buscador { position: static; grid-row: 1; width: auto; padding: .45rem .45rem 0; }
+  .camaras { position: static; grid-row: 3; justify-content: start; max-width: none; padding: .45rem; }
+  .ficha { bottom: 3.6rem; }
+  .ayuda { display: none; }
+}
+</style>
