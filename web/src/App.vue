@@ -1,10 +1,36 @@
-<script setup lang="ts"></script>
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
+import Button from 'primevue/button'
+import Toast from 'primevue/toast'
+import { sesion } from './sesion'
+
+const router = useRouter()
+const persona = computed(() => sesion.estado.persona)
+const conMenu = computed(() => persona.value !== null && !persona.value.debeCambiarPassword)
+const menu = computed(() => [
+  { a: '/', texto: 'Inicio', visible: true },
+  { a: '/usuarios', texto: 'Usuarios', visible: sesion.esAdministrador() },
+  { a: '/auditoria', texto: 'Auditoría', visible: sesion.puede('auditoria.ver') },
+].filter((m) => m.visible))
+
+async function salir() {
+  await sesion.salir()
+  await router.push('/ingresar')
+}
+</script>
 
 <template>
+  <Toast position="bottom-center" />
   <header class="barra">
-    <img src="/favicon.svg" alt="" width="34" height="34" />
-    <strong>MoroRack</strong>
-    <span>Cada cosa en su rack</span>
+    <RouterLink to="/" class="marca"><img src="/favicon.svg" alt="" width="34" height="34" /><strong>MoroRack</strong></RouterLink>
+    <nav v-if="conMenu" aria-label="Principal">
+      <RouterLink v-for="m in menu" :key="m.a" :to="m.a">{{ m.texto }}</RouterLink>
+    </nav>
+    <div v-if="persona" class="persona">
+      <RouterLink v-if="conMenu" to="/mi-password" title="Cambiar mi contraseña">{{ persona.nombre }}</RouterLink>
+      <Button label="Salir" size="small" severity="secondary" @click="salir" />
+    </div>
   </header>
   <main><RouterView /></main>
 </template>
