@@ -4,7 +4,7 @@ body { margin: 0; background: var(--papel); color: var(--tinta); font: 16px/1.5 
 .barra { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding: .6rem 1.25rem; background: var(--tinta); color: #fff; }
 .barra a { color: inherit; text-decoration: none; }
 .marca { display: flex; align-items: center; gap: .6rem; font-size: 1.15rem; }
-.barra nav { display: flex; gap: .25rem; }
+.barra nav { display: flex; flex-wrap: wrap; gap: .25rem; }
 .barra nav a { padding: .5rem .75rem; border-radius: 6px; color: #cfd8d4; }
 .barra nav a:hover { color: #fff; }
 .barra nav a.router-link-exact-active { background: #33443e; color: #fff; }
@@ -26,3 +26,6 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
   .barra nav { order: 3; width: 100%; }
   main { padding-top: 1.25rem; }
 }
+/* El amarillo del tema no se lee bien sobre su fondo. */
+.p-message-warn { --p-message-warn-color: #7a4a00; }
+.p-message + .acciones { margin-top: 1rem; }

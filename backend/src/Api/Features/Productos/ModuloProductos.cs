@@ -1,0 +1,69 @@
+using Api.Features.Productos.Dux;
+using Api.Shared.Database;
+using Api.Shared.Modulos;
+using Api.Shared.Permisos;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Features.Productos;
+
+public sealed class ModuloProductos : IModulo
+{
+    public FichaModulo Ficha { get; } = new("productos", "Productos desde Dux", "SKU, nombre, talle, color y stock, leídos de Dux.", 2, EstadoModulo.Disponible);
+
+    public IReadOnlyList<AccionPermiso> Permisos { get; } =
+    [
+        new("ver", "Ver productos y stock", Perfiles.Encargado, Perfiles.Recepcion, Perfiles.Armador, Perfiles.Embalador, Perfiles.Consulta),
+        new("sincronizar", "Actualizar desde Dux en el momento", Perfiles.Encargado),
+    ];
+
+    public void Registrar(IServiceCollection servicios, IConfiguration configuracion)
+    {
+        servicios.AddSingleton(TimeProvider.System);
+        servicios.AddSingleton<EsperaDux>();
+        servicios.AddSingleton<TokenDux>();
+        servicios.AddHttpClient<DuxCliente>(c =>
+        {
+            c.BaseAddress = new Uri(DuxCliente.UrlBasePorDefecto);
+            c.Timeout = TimeSpan.FromSeconds(30);
+        });
+        servicios.AddSingleton<ServicioDux>();
+        servicios.AddHostedService(sp => sp.GetRequiredService<ServicioDux>());
+    }
+
+    public void Mapear(IEndpointRouteBuilder rutas)
+    {
+        rutas.MapGet("/api/productos", Listar).WithTags("Productos").RequerirPermiso("productos.ver");
+        ConexionDuxEndpoints.Mapear(rutas);
+    }
+
+    /// <summary>
+    /// Si lo buscado es exactamente un código (escaneado o escrito), devuelve sólo eso, tenga o no stock. Si no, los que
+    /// contienen todas las palabras.
+    /// </summary>
+    private static async Task<IResult> Listar(string? buscar, bool? conStock, int? pagina, AppDbContext db, CancellationToken ct)
+    {
+        const int porPagina = 50;
+        var articulos = db.Articulos.AsNoTracking().Where(a => a.Activo);
+        var texto = buscar?.Trim() ?? "";
+        if (texto.Length > 200) texto = texto[..200];
+        var consulta = articulos;
+        var exacto = false;
+        if (texto.Length > 0)
+        {
+            consulta = articulos.Where(a => a.Codigo == texto || a.CodigosBarra.Contains(texto));
+            exacto = await consulta.AnyAsync(ct);
+            if (!exacto)
+            {
+                consulta = articulos;
+                foreach (var palabra in SincronizadorDux.Normalizar(texto).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                    consulta = consulta.Where(a => a.Busqueda.Contains(palabra));
+            }
+        }
+        if (conStock == true && !exacto) consulta = consulta.Where(a => a.Stock > 0);
+        var total = await consulta.CountAsync(ct);
+        var lista = await consulta.OrderBy(a => a.Nombre).ThenBy(a => a.Codigo).ThenBy(a => a.Color).ThenBy(a => a.IdDetalle)
+            .Skip((Math.Clamp(pagina ?? 1, 1, 100_000) - 1) * porPagina).Take(porPagina)
+            .Select(a => new { a.Id, a.Codigo, a.Nombre, a.Talle, a.Color, a.CodigosBarra, a.Stock }).ToListAsync(ct);
+        return Results.Ok(new { total, porPagina, exacto, articulos = lista });
+    }
+}
