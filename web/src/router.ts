@@ -3,7 +3,7 @@ import { desvio, type Requisito } from './acceso'
 import { sesion } from './sesion'
 
 declare module 'vue-router' {
-  interface RouteMeta extends Requisito { titulo?: string }
+  interface RouteMeta extends Requisito { titulo?: string; /** Usa todo el ancho de la pantalla (plano, 3D). */ ancho?: boolean }
 }
 
 const router = createRouter({
@@ -13,6 +13,7 @@ const router = createRouter({
     { path: '/mi-password', component: () => import('./views/MiPasswordView.vue'), meta: { titulo: 'Cambiar contraseña' } },
     { path: '/', component: () => import('./views/InicioView.vue'), meta: { titulo: 'Inicio' } },
     { path: '/productos', component: () => import('./views/ProductosView.vue'), meta: { titulo: 'Productos', permiso: 'productos.ver' } },
+    { path: '/deposito', component: () => import('./views/DepositoView.vue'), meta: { titulo: 'Plano del depósito', permiso: 'deposito.ver', ancho: true } },
     { path: '/dux', component: () => import('./views/DuxView.vue'), meta: { titulo: 'Conexión con Dux', soloAdministrador: true } },
     { path: '/usuarios', component: () => import('./views/UsuariosView.vue'), meta: { titulo: 'Usuarios', soloAdministrador: true } },
     { path: '/auditoria', component: () => import('./views/AuditoriaView.vue'), meta: { titulo: 'Auditoría', permiso: 'auditoria.ver' } },

@@ -11,6 +11,7 @@ body { margin: 0; background: var(--papel); color: var(--tinta); font: 16px/1.5 
 .persona { margin-left: auto; display: flex; align-items: center; gap: .9rem; }
 .persona a:hover { text-decoration: underline; }
 main { max-width: 60rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+main.ancho { max-width: 100rem; padding-top: 1.25rem; padding-bottom: 1.25rem; }
 h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 .nota { color: var(--suave); margin: 0 0 1.25rem; }
 .encabezado { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 0 1rem; margin-bottom: 1rem; }
