@@ -11,10 +11,14 @@ export interface Registro {
 const CAMPOS: Record<string, string> = {
   Nombre: 'Nombre', NombreUsuario: 'Usuario', Perfil: 'Perfil', AjustesJson: 'Permisos ajustados', Activo: 'Activo',
   DebeCambiarPassword: 'Debe elegir contraseña',
+  TokenUltimos4: 'Token, termina en', Deposito: 'Depósito', Activa: 'Actualiza solo', FrecuenciaMinutos: 'Minutos entre lecturas',
 }
 
 // Contadores internos del ingreso: no son un cambio que haya hecho alguien.
-const OCULTOS = ['IntentosFallidos', 'BloqueadoHasta']
+const OCULTOS = ['IntentosFallidos', 'BloqueadoHasta', 'IdDeposito']
+const ENTIDADES: Record<string, string> = { ConexionDux: 'conexión' }
+
+export const nombreEntidad = (entidad: string) => ENTIDADES[entidad] ?? entidad.toLowerCase()
 
 function texto(valor: unknown, campo: string): string {
   if (valor === null || valor === undefined || valor === '' || valor === '{}') return ''

@@ -5,6 +5,8 @@ public abstract class Entidad
     public Guid Id { get; set; } = Guid.NewGuid();
     public DateTimeOffset CreadoEn { get; set; }
     public DateTimeOffset? ModificadoEn { get; set; }
+    /// <summary>Cómo se nombra en la auditoría. No se guarda en la tabla.</summary>
+    public virtual string Etiqueta => "";
 }
 
 public sealed class Usuario : Entidad
@@ -22,6 +24,8 @@ public sealed class Usuario : Entidad
     public DateTimeOffset? BloqueadoHasta { get; set; }
     /// <summary>Viaja en la cookie. Se renueva al cambiar la contraseña o desactivar: las sesiones abiertas dejan de valer.</summary>
     public string SelloSeguridad { get; set; } = NuevoSello();
+
+    public override string Etiqueta => Nombre;
 
     public static string NuevoSello() => Guid.NewGuid().ToString("N");
 }

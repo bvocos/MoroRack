@@ -13,13 +13,16 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
 {
     public DbSet<Usuario> Usuarios => Set<Usuario>();
     public DbSet<RegistroAuditoria> RegistrosAuditoria => Set<RegistroAuditoria>();
+    public DbSet<Articulo> Articulos => Set<Articulo>();
+    public DbSet<ConexionDux> ConexionesDux => Set<ConexionDux>();
+    public DbSet<SincronizacionDux> SincronizacionesDux => Set<SincronizacionDux>();
     /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
     // Sin escapar acentos: así se puede buscar «Recepción» en el detalle.
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> SinDetalle =
-        [nameof(Usuario.PasswordHash), nameof(Usuario.SelloSeguridad), nameof(Entidad.CreadoEn), nameof(Entidad.ModificadoEn), nameof(Entidad.Id)];
+        [nameof(Usuario.PasswordHash), nameof(Usuario.SelloSeguridad), nameof(ConexionDux.TokenCifrado), nameof(Entidad.CreadoEn), nameof(Entidad.ModificadoEn), nameof(Entidad.Id)];
 
     protected override void ConfigureConventions(ModelConfigurationBuilder c)
     {
@@ -44,6 +47,17 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             r.HasIndex(x => x.FechaHora);
             r.Property(x => x.DetalleJson).HasColumnType("text");
         });
+        b.Entity<Articulo>(a =>
+        {
+            // Sin talle ni color el detalle es null: también ahí el código tiene que ser único. «text»: Dux distingue mayúsculas.
+            a.HasIndex(x => new { x.Codigo, x.IdDetalle }).IsUnique().AreNullsDistinct(false);
+            a.Property(x => x.Codigo).HasColumnType("text");
+            a.Property(x => x.Busqueda).HasColumnType("text");
+            a.Property(x => x.CodigosBarra).HasColumnType("text[]");
+        });
+        b.Entity<ConexionDux>().Property(x => x.TokenCifrado).HasColumnType("text");
+        b.Entity<ConexionDux>().Property(x => x.TokenUltimos4).HasColumnType("text");
+        b.Entity<SincronizacionDux>().HasIndex(x => x.Inicio);
         b.Entity<DataProtectionKey>().Property(x => x.FriendlyName).HasColumnType("text");
         b.Entity<DataProtectionKey>().Property(x => x.Xml).HasColumnType("text");
     }
@@ -84,7 +98,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
                 FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
                 Accion = entrada.State switch { EntityState.Added => "Alta", EntityState.Modified => "Cambio", _ => "Baja" },
                 Entidad = entrada.Metadata.ClrType.Name, EntidadId = entrada.Entity.Id.ToString(),
-                Descripcion = entrada.Entity is Usuario x ? x.Nombre : "", DetalleJson = JsonSerializer.Serialize(cambios, Json),
+                Descripcion = entrada.Entity.Etiqueta, DetalleJson = JsonSerializer.Serialize(cambios, Json),
             });
         }
     }

@@ -31,7 +31,7 @@ La auditoría del depósito pide ordenar y sectorizar desde cero, con ubicacione
 
 ## Lo que se encontró al empezar
 
-- **La conexión con Dux está en TiendaEmpire**, no en el sistema de césped. Son el cliente de la API v2 (límite de pedidos, reintentos, paginado) y el traductor de ítems, con talle y color. Es de sólo lectura. Según `docs/conexion-dux.md` de ese repositorio, se probó contra un Dux simulado y falta verificarla con el token real: hay que confirmarlo en la fase 2.
+- **La conexión con Dux está en TiendaEmpire**, no en el sistema de césped. Son el cliente de la API v2 (límite de pedidos, reintentos, paginado) y el traductor de ítems, con talle y color. Es de sólo lectura. El equipo confirmó el 22/12/2026 que en TiendaEmpire ya funcionó con el token real.
 - **El catálogo es más grande que lo que dice la auditoría:** la auditoría habla de más de 150 SKU; Tienda Nube tiene 4.516 productos (22/12/2026), muchos sin stock. Conviene trabajar sólo con lo que tiene stock en Dux.
 - **Tienda Nube ya da lo necesario por pedido:** número, estado de pago y de preparación, SKU, cantidad y forma de envío. El sistema va a necesitar **su propia credencial**: la conexión que usa Claude no sirve para una aplicación publicada.
 - **El SKU une todo, pero no alcanza con talles y colores:** en Dux, el talle y el color son detalles de un mismo código. Hay que emparejar SKU más talle y color, o código de barras.
@@ -51,11 +51,11 @@ Ingreso, perfiles, permisos por módulo, usuarios y auditoría. El detalle está
 - **El perfil sigue vivo.** Iba a ser una plantilla que se copiaba; así, un Armador creado hoy no habría recibido los permisos de Pedidos al instalar la fase 5. Se guardan el perfil y las diferencias de cada persona.
 - **Los cambios de permisos se aplican en el momento**, sin cerrar la sesión: no se le corta el trabajo a quien está armando un pedido. Desactivar a alguien o cambiarle la contraseña sí la cierra.
 
-### Fase 2. Productos desde Dux (próxima)
+### Fase 2. Productos desde Dux (hecha)
 
-Traer SKU, nombre, talle, color, códigos de barra y stock del depósito elegido. Token cifrado y cargado por un administrador. Diagnóstico con datos reales antes de activar la sincronización. Listado con búsqueda por nombre, SKU o código escaneado. El depósito es «Deposito empire». **Necesita:** el token de Dux.
+Conexión, sincronización y búsqueda, también con la pistola. El detalle está en el README. Está probada contra un Dux simulado; la primera lectura real se hace al ponerlo en marcha ([puesta-en-marcha.md](puesta-en-marcha.md)). Ahí se va a saber cuántos productos con stock no tienen código de barras, que define cuántas etiquetas hay que imprimir.
 
-### Fase 3. Plano, ubicaciones y 3D
+### Fase 3. Plano, ubicaciones y 3D (próxima)
 
 Subir el croquis, fijar la escala con una medida conocida, dibujar sectores y estanterías, generar los códigos `P-E-N` y ver el depósito en 3D (girar, acercar, tocar una ubicación). Etiquetas con código de barras en PDF. **Necesita:** el croquis con al menos una medida real.
 
@@ -98,4 +98,3 @@ Ventas del local y de Mercado Libre, avisos de reposición, app instalable en el
 
 1. **Salón:** ¿está en el mismo lugar que el depósito? ¿La mercadería exhibida se cuenta aparte? (fase 4)
 2. **Fabio:** ¿qué hace? ¿Recibe mercadería, arma pedidos, embala? Con eso se elige su perfil.
-3. **Dux:** ¿TiendaEmpire ya se conectó con el token real? (fase 2)

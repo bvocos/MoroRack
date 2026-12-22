@@ -12,6 +12,8 @@ const router = createRouter({
     { path: '/ingresar', component: () => import('./views/IngresarView.vue'), meta: { publica: true, titulo: 'Ingresar' } },
     { path: '/mi-password', component: () => import('./views/MiPasswordView.vue'), meta: { titulo: 'Cambiar contraseña' } },
     { path: '/', component: () => import('./views/InicioView.vue'), meta: { titulo: 'Inicio' } },
+    { path: '/productos', component: () => import('./views/ProductosView.vue'), meta: { titulo: 'Productos', permiso: 'productos.ver' } },
+    { path: '/dux', component: () => import('./views/DuxView.vue'), meta: { titulo: 'Conexión con Dux', soloAdministrador: true } },
     { path: '/usuarios', component: () => import('./views/UsuariosView.vue'), meta: { titulo: 'Usuarios', soloAdministrador: true } },
     { path: '/auditoria', component: () => import('./views/AuditoriaView.vue'), meta: { titulo: 'Auditoría', permiso: 'auditoria.ver' } },
     { path: '/:resto(.*)*', redirect: '/' },
