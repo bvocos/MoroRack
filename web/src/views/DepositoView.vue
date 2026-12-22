@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { AxiosError } from 'axios'
 import Button from 'primevue/button'
@@ -11,6 +11,8 @@ import { useToast } from 'primevue/usetoast'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import PlanoSvg from '@/deposito/PlanoSvg.vue'
+// Three.js pesa: se carga recién al abrir la vista 3D.
+const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 import { Historial } from '@/deposito/historial'
 import { planoEjemplo } from '@/deposito/ejemplo'
 import { enderezar, MAXIMO_BYTES, MAXIMO_ORIGINAL } from '@/deposito/imagen'
@@ -32,6 +34,12 @@ const guardado = ref('')
 const historial = reactive(new Historial<Documento>())
 const seleccion = ref<string | null>(null)
 const plano = ref<InstanceType<typeof PlanoSvg> | null>(null)
+/** 2D o 3D sobre el mismo documento: cambiar no pierde cambios, historial ni selección. */
+const vista = ref<'2d' | '3d'>('2d')
+function verEn(v: '2d' | '3d') {
+  if (v === '3d' && modo.value === 'escala') cancelarEscala()
+  vista.value = v
+}
 
 // En el celular sólo se mira: editar con el dedo en una pantalla chica lleva a errores.
 const anchoPantalla = ref(window.innerWidth)
@@ -484,13 +492,20 @@ const rangoCodigos = (e: Estanteria) => {
         <span class="separador" />
         <Button icon="pi pi-undo" size="small" severity="secondary" text :disabled="!historial.puedeDeshacer" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" @click="deshacer" />
         <Button icon="pi pi-undo espejo" size="small" severity="secondary" text :disabled="!historial.puedeRehacer" title="Rehacer (Ctrl+Y)" aria-label="Rehacer" @click="rehacer" />
-        <Button icon="pi pi-expand" size="small" severity="secondary" text title="Ver todo el plano" aria-label="Ver todo el plano" @click="plano?.encuadrar()" />
-        <span class="empuje" />
+        <Button v-if="vista === '2d'" icon="pi pi-expand" size="small" severity="secondary" text title="Ver todo el plano" aria-label="Ver todo el plano" @click="plano?.encuadrar()" />
+        <span class="separador" />
+        <span class="alternar" role="group" aria-label="Vista">
+          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
+          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
+        </span>        <span class="empuje" />
         <span v-if="sinGuardar" class="pendiente">Sin guardar</span>
         <Button label="Guardar" icon="pi pi-save" size="small" :loading="guardando" :disabled="!sinGuardar || repetidos.length > 0 || conflicto" @click="guardar()" />
       </div>
       <div v-else class="herramientas">
-        <Button icon="pi pi-expand" label="Ver todo" size="small" severity="secondary" text @click="plano?.encuadrar()" />
+        <span class="alternar" role="group" aria-label="Vista">
+          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
+          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
+        </span>        <Button v-if="vista === '2d'" icon="pi pi-expand" label="Ver todo" size="small" severity="secondary" text @click="plano?.encuadrar()" />
       </div>
 
       <Message v-if="modo === 'escala'" severity="info" :closable="false">
@@ -501,10 +516,18 @@ const rangoCodigos = (e: Estanteria) => {
       <div class="area" :class="{ conPanel: editable || elegido }">
         <div class="lienzo">
           <PlanoSvg
-            ref="plano" :documento="doc" :croquis="croquis" :seleccion="seleccion" :editable="editable && modo === 'normal'" :marcados="marcados"
+            v-show="vista === '2d'" ref="plano" :documento="doc" :croquis="croquis" :seleccion="seleccion" :editable="editable && modo === 'normal'" :marcados="marcados"
             :modo="modo" :puntos="puntos"
             @seleccionar="seleccion = $event" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" @punto="marcarPunto"
           />
+          <Vista3D v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="seleccion = $event">
+            <template #sin-webgl>
+              <div class="sin-webgl">
+                <Message severity="warn" :closable="false">Este equipo no puede mostrar la vista 3D (no tiene WebGL). Te muestro el plano en 2D.</Message>
+                <PlanoSvg :documento="doc" :croquis="croquis" :seleccion="seleccion" @seleccionar="seleccion = $event" />
+              </div>
+            </template>
+          </Vista3D>
         </div>
 
         <aside v-if="editable || elegido" class="panel" aria-label="Datos de lo elegido">
@@ -659,6 +682,8 @@ const rangoCodigos = (e: Estanteria) => {
 .separador { width: 1px; align-self: stretch; background: var(--linea); margin: 0 .25rem; }
 .empuje { flex: 1; }
 .pendiente { color: var(--acento); font-size: .88rem; font-weight: 600; }
+.alternar { display: inline-flex; gap: .2rem; }
+.sin-webgl { display: grid; grid-template-rows: auto 1fr; height: 100%; gap: .5rem; padding: .5rem; }
 .area { display: grid; gap: .75rem; }
 .area.conPanel { grid-template-columns: minmax(0, 1fr) 19rem; }
 .lienzo { height: calc(100vh - 15rem); min-height: 22rem; border: 1px solid var(--linea); border-radius: 8px; overflow: hidden; }
