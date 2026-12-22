@@ -40,6 +40,13 @@ jobs:
       - name: Probar backend
         run: dotnet test MoroRack.sln --configuration Release
 
+      - name: Verificar que el modelo no tenga cambios sin migración
+        env:
+          ConnectionStrings__Default: ${{ env.TEST_SQL_CONNECTION }}
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --project backend/src/Api
+
       - name: Probar web
         working-directory: web
         run: |

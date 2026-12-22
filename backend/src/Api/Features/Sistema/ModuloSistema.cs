@@ -13,7 +13,7 @@ public sealed class ModuloSistema : IModulo
     public void Mapear(IEndpointRouteBuilder rutas)
     {
         // Lo usa Railway: responde aunque la base esté caída, para no reiniciar la API por un problema ajeno.
-        rutas.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
+        rutas.MapGet("/api/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
         rutas.MapGet("/api/sistema/estado", async (AppDbContext db, CancellationToken ct) =>
             Results.Ok(new { baseDeDatos = await db.Database.CanConnectAsync(ct) }));
         rutas.MapGet("/api/sistema/modulos", () => Results.Ok(CatalogoModulos.Fichas));
