@@ -13,6 +13,7 @@ import { sesion } from '@/sesion'
 import PlanoSvg from '@/deposito/PlanoSvg.vue'
 import { Historial } from '@/deposito/historial'
 import { planoEjemplo } from '@/deposito/ejemplo'
+import { enderezar, MAXIMO_BYTES, MAXIMO_ORIGINAL } from '@/deposito/imagen'
 import {
   ajustar, avisos as calcularAvisos, calibrar, codigoEstanteria, codigoUbicacion, copia, fila, normalizarGiro, nuevoId, numeroLibre,
   SECTORES_SUGERIDOS, ubicacionesDe, ZONAS, type Croquis, type Documento, type Estanteria, type Punto, type Sector, type TipoZona, type Zona,
@@ -265,35 +266,54 @@ async function subirCroquis(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0]
   ;(e.target as HTMLInputElement).value = ''
   if (!f || !doc.value) return
-  if (f.size > 10 * 1024 * 1024) { toast.add({ severity: 'warn', summary: 'La imagen pesa más de 10 MB.', life: 4000 }); return }
+  if (f.size > MAXIMO_ORIGINAL) { toast.add({ severity: 'warn', summary: 'El archivo pesa más de 50 MB. Exportalo con menos resolución.', life: 5000 }); return }
   subiendo.value = true
   try {
-    const { data } = await http.put('/deposito/croquis', f, { headers: { 'Content-Type': f.type || 'application/octet-stream' }, timeout: 120000 })
+    // Derecha (aunque la foto venga girada), con el lado mayor limitado y sin los datos de la cámara.
+    const imagen = await enderezar(f)
+    if (imagen.size > MAXIMO_BYTES) { toast.add({ severity: 'warn', summary: 'Aun achicada, la imagen pesa más de 10 MB.', life: 5000 }); return }
+    const { data } = await http.put('/deposito/croquis', imagen, {
+      params: { version: version.value }, headers: { 'Content-Type': imagen.type || 'application/octet-stream' }, timeout: 120000,
+    })
     croquis.value = { tipo: data.tipo, anchoPx: data.anchoPx, altoPx: data.altoPx, huella: data.huella }
-    // La API ya lo apoyó entero sobre el plano: eso queda guardado.
-    const apoyo = { croquisEscala: data.escala, croquisX: data.x, croquisY: data.y }
-    Object.assign(doc.value.plano, apoyo)
-    const base = JSON.parse(guardado.value) as Documento
-    Object.assign(base.plano, apoyo)
-    guardado.value = JSON.stringify(base)
+    aplicarCambioDeCroquis(data.version, { croquisEscala: data.escala, croquisX: data.x, croquisY: data.y })
     toast.add({ severity: 'success', summary: 'Croquis cargado. Ahora fijá la escala con una medida real.', life: 5000 })
   } catch (error) {
-    toast.add({ severity: 'error', summary: mensajeError(error), life: 6000 })
+    if (esVersionVieja(error)) conflicto.value = true
+    else toast.add({ severity: 'error', summary: error instanceof AxiosError ? mensajeError(error) : (error as Error).message, life: 6000 })
   } finally {
     subiendo.value = false
   }
 }
 
+/**
+ * La API ya guardó el croquis nuevo y subió la versión. La escala y la posición nuevas pasan a todo: lo que se ve, lo
+ * guardado y cada estado del historial, para que deshacer no le ponga a la imagen nueva la escala de la anterior.
+ */
+function aplicarCambioDeCroquis(nuevaVersion: number, apoyo: Partial<Documento['plano']> = {}) {
+  version.value = nuevaVersion
+  if (!doc.value) return
+  Object.assign(doc.value.plano, apoyo)
+  const base = JSON.parse(guardado.value) as Documento
+  Object.assign(base.plano, apoyo)
+  guardado.value = JSON.stringify(base)
+  historial.ajustarTodos((d) => Object.assign(d.plano, apoyo))
+}
+
+const esVersionVieja = (error: unknown) =>
+  error instanceof AxiosError && error.response?.status === 409 && error.response.data?.motivo === 'version'
+
 async function quitarCroquis() {
   if (!window.confirm('¿Quitar el croquis? Lo dibujado no se toca.')) return
   try {
-    await http.delete('/deposito/croquis')
+    const { data } = await http.delete('/deposito/croquis', { params: { version: version.value } })
     croquis.value = null
+    aplicarCambioDeCroquis(data.version)
   } catch (error) {
-    toast.add({ severity: 'error', summary: mensajeError(error), life: 6000 })
+    if (esVersionVieja(error)) conflicto.value = true
+    else toast.add({ severity: 'error', summary: mensajeError(error), life: 6000 })
   }
 }
-
 const modo = ref<'normal' | 'escala'>('normal')
 const puntos = ref<Punto[]>([])
 const distancia = ref('')
@@ -348,7 +368,7 @@ async function guardar(confirmarReimpresion = false) {
   } catch (error) {
     const r = error instanceof AxiosError ? error.response : undefined
     if (r?.status === 409 && r.data?.motivo === 'reimprimir') reimprimir.value = r.data.etiquetas
-    else if (r?.status === 409 && r.data?.motivo === 'version') conflicto.value = true
+    else if (esVersionVieja(error)) conflicto.value = true
     else toast.add({ severity: 'error', summary: 'No se guardó', detail: mensajeError(error), life: 8000 })
   } finally {
     guardando.value = false

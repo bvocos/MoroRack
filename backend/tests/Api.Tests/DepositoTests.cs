@@ -54,6 +54,36 @@ public sealed class FormatoImagenTests
         return d;
     }
 
+    /// <summary>
+    /// Un JPG de 900 × 600 con un bloque EXIF que dice cómo mostrarlo (6 = girar 90°, como una foto vertical de celular).
+    /// En orden Intel o Motorola: los celulares usan los dos.
+    /// </summary>
+    internal static byte[] Jpg(int? orientacion, bool intel = true)
+    {
+        var d = new List<byte> { 0xFF, 0xD8 };
+        if (orientacion is { } o)
+        {
+            byte[] tiff = intel
+                ? [(byte)'I', (byte)'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, (byte)o, 0, 0, 0, 0, 0, 0, 0]
+                : [(byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)o, 0, 0, 0, 0, 0, 0];
+            var app1 = "Exif\0\0"u8.ToArray().Concat(tiff).ToArray();
+            d.AddRange([0xFF, 0xE1, (byte)((app1.Length + 2) >> 8), (byte)((app1.Length + 2) & 0xFF)]);
+            d.AddRange(app1);
+        }
+        d.AddRange([0xFF, 0xC0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x03, 0x84, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        return [.. d];
+    }
+
+    [Fact]
+    public void Lee_la_orientacion_EXIF_de_un_JPG()
+    {
+        Assert.Equal(6, FormatoImagen.Detectar(Jpg(6))?.Orientacion);
+        Assert.Equal(6, FormatoImagen.Detectar(Jpg(6, intel: false))?.Orientacion);
+        Assert.Equal(1, FormatoImagen.Detectar(Jpg(1))?.Orientacion);
+        var sinExif = FormatoImagen.Detectar(Jpg(null));
+        Assert.Equal((900, 600, (int?)null), (sinExif!.AnchoPx, sinExif.AltoPx, sinExif.Orientacion));
+    }
+
     [Fact]
     public void Reconoce_PNG_JPG_y_WebP_por_el_contenido_y_lee_las_medidas()
     {
@@ -146,7 +176,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         foreach (var c in new[] { recepcion, armador, consulta })
         {
             Assert.Equal(HttpStatusCode.Forbidden, (await Guardar(c, Pedido(0))).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await c.PutAsync("/api/deposito/croquis", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await c.PutAsync("/api/deposito/croquis?version=0", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
         }
         var leida = await Version(encargado);
         await GuardarBien(encargado, Pedido(leida));
@@ -280,15 +310,18 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         var admin = await api.Sesion("admin");
         // Si nadie guardó todavía el plano, no hay dónde apoyar el croquis.
         if (await Version(admin) == 0)
-            Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsync("/api/deposito/croquis", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsync("/api/deposito/croquis?version=0", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
         await GuardarBien(admin, Pedido(await Version(admin)));
 
         async Task<HttpStatusCode> Subir(byte[] contenido, string tipo)
         {
             var cuerpo = new ByteArrayContent(contenido);
             cuerpo.Headers.ContentType = new MediaTypeHeaderValue(tipo);
-            return (await admin.PutAsync("/api/deposito/croquis", cuerpo)).StatusCode;
+            return (await admin.PutAsync($"/api/deposito/croquis?version={await Version(admin)}", cuerpo)).StatusCode;
         }
+        Assert.Equal(HttpStatusCode.BadRequest, await Subir(FormatoImagenTests.Jpg(6), "image/jpeg"));
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsync("/api/deposito/croquis", new ByteArrayContent(FormatoImagenTests.Jpg(1)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, await Subir(FormatoImagenTests.Jpg(1), "image/jpeg"));
         Assert.Equal(HttpStatusCode.BadRequest, await Subir("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"u8.ToArray(), "image/svg+xml"));
         Assert.Equal(HttpStatusCode.BadRequest, await Subir(Encoding.UTF8.GetBytes("no soy una imagen"), "image/png"));
         Assert.Equal(HttpStatusCode.BadRequest, await Subir([], "image/png"));
@@ -314,7 +347,39 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.DoesNotContain("Datos", registro.DetalleJson);
         Assert.DoesNotContain(Convert.ToBase64String(png[..12]), registro.DetalleJson);
 
-        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync("/api/deposito/croquis")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.DeleteAsync($"/api/deposito/croquis?version={await Version(admin)}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync("/api/deposito/croquis")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Cambiar_el_croquis_pide_la_version_y_la_sube_asi_nadie_pisa_la_escala_nueva()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        var otro = await Persona(api, admin, "encargado-croquis", "encargado");
+        var v = await GuardarBien(admin, Pedido(await Version(admin)));
+
+        // El otro abrió el plano en la versión v; el administrador sube un croquis.
+        var subida = await admin.PutAsync($"/api/deposito/croquis?version={v}", new ByteArrayContent(FormatoImagenTests.Png(2000, 1000)));
+        Assert.Equal(HttpStatusCode.OK, subida.StatusCode);
+        var nueva = (await subida.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt32();
+        Assert.Equal(v + 1, nueva);
+        Assert.Equal(nueva, await Version(otro));
+
+        // Guardar con la versión vieja ya no pisa la escala nueva.
+        var tarde = await Guardar(otro, Pedido(v));
+        Assert.Equal(HttpStatusCode.Conflict, tarde.StatusCode);
+        Assert.Equal("version", (await tarde.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("motivo").GetString());
+        var plano = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("plano");
+        Assert.Equal(0.01, plano.GetProperty("croquisEscala").GetDouble(), 6);
+
+        // Lo mismo al subir o quitar con una versión vieja: 409 y no cambia nada.
+        Assert.Equal(HttpStatusCode.Conflict, (await otro.PutAsync($"/api/deposito/croquis?version={v}", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await otro.DeleteAsync($"/api/deposito/croquis?version={v}")).StatusCode);
+        Assert.Equal(2000, (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("croquis").GetProperty("anchoPx").GetInt32());
+
+        var quitado = await admin.DeleteAsync($"/api/deposito/croquis?version={nueva}");
+        Assert.Equal(nueva + 1, (await quitado.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt32());
     }
 }

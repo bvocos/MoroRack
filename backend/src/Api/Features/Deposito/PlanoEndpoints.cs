@@ -25,7 +25,8 @@ public sealed record EtiquetaAfectada(string Anterior, string? Nuevo);
 /// </summary>
 public static class PlanoEndpoints
 {
-    private const long CerrojoPlano = 0x4D_4F_52_4F_50_4C_4E; // "MOROPLN"
+    /// <summary>Lo toman el guardado del plano y los cambios del croquis: la versión se compara y se sube de a uno.</summary>
+    internal const long CerrojoPlano = 0x4D_4F_52_4F_50_4C_4E; // "MOROPLN"
     public const double MedidaMaxima = 500;
     public const double AltoMaximo = 30;
     public const double CoordenadaMaxima = 1000;
@@ -64,6 +65,11 @@ public static class PlanoEndpoints
         Results.Ok(await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo)
             .Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
             .ToListAsync(ct));
+
+    /// <summary>409 con motivo «version»: alguien guardó el plano o cambió el croquis después de que se leyó.</summary>
+    internal static IResult VersionVieja() =>
+        Results.Problem(statusCode: 409, title: "Otra persona guardó el plano mientras lo editabas. No se guardó nada: volvé a abrirlo para ver sus cambios.",
+            extensions: new Dictionary<string, object?> { ["motivo"] = "version" });
 
     private static Dictionary<string, string[]> Validar(PedidoPlano p)
     {
@@ -143,9 +149,7 @@ public static class PlanoEndpoints
         await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CerrojoPlano})", ct);
 
         var plano = await db.Planos.SingleOrDefaultAsync(ct);
-        if ((plano?.Version ?? 0) != p.Version)
-            return Results.Problem(statusCode: 409, title: "Otra persona guardó el plano mientras lo editabas. No se guardó nada: volvé a abrirlo para ver sus cambios.",
-                extensions: new Dictionary<string, object?> { ["motivo"] = "version" });
+        if ((plano?.Version ?? 0) != p.Version) return VersionVieja();
         if (plano is null) db.Add(plano = new Plano { Id = Plano.IdUnico });
         var d = p.Plano!;
         plano.Nombre = d.Nombre!.Trim();

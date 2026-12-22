@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Historial } from './historial'
 import { planoEjemplo } from './ejemplo'
+import { medidasLimitadas, tipoDeSalida } from './imagen'
 import {
   ajustar, avisos, calibrar, codigoUbicacion, esquinas, fila, fueraDelPlano, normalizarGiro, numeroLibre, seSuperponen,
   type Documento, type Estanteria,
@@ -133,5 +134,41 @@ describe('deshacer', () => {
     while (h.puedeDeshacer) { estado = h.deshacer(estado)!; pasos++ }
     expect(pasos).toBe(3)
     expect(estado).toBe(7)
+  })
+})
+
+describe('croquis', () => {
+  it('limita el lado mayor a 4000 px sin deformar', () => {
+    expect(medidasLimitadas(3000, 2000)).toEqual({ ancho: 3000, alto: 2000 })
+    expect(medidasLimitadas(3024, 4032)).toEqual({ ancho: 3000, alto: 4000 })
+    expect(medidasLimitadas(8000, 1000)).toEqual({ ancho: 4000, alto: 500 })
+  })
+  it('un PNG sigue siendo PNG; una foto sale como JPG', () => {
+    expect(tipoDeSalida('image/png')).toBe('image/png')
+    expect(tipoDeSalida('image/webp')).toBe('image/webp')
+    expect(tipoDeSalida('image/jpeg')).toBe('image/jpeg')
+    expect(tipoDeSalida('image/heic')).toBe('image/jpeg')
+  })
+  it('después de cambiar la imagen, deshacer no le pone la escala de la anterior y no se pierde el historial', () => {
+    const h = new Historial<Documento>()
+    let d = documento([estanteria()])
+    const cambiar = (f: (x: Documento) => void) => { h.registrar(d); d = JSON.parse(JSON.stringify(d)); f(d) }
+    cambiar((x) => { x.plano.croquisEscala = 0.03 }) // se fijó la escala de la imagen vieja
+    cambiar((x) => { x.estanterias[0]!.x = 7 }) // se movió una estantería
+    // Llega una imagen nueva con su escala: se corrige lo que se ve y todo el historial.
+    const apoyo = { croquisEscala: 0.005, croquisX: 0, croquisY: 0 }
+    Object.assign(d.plano, apoyo)
+    h.ajustarTodos((x) => Object.assign(x.plano, apoyo))
+
+    d = h.deshacer(d)!
+    expect(d.estanterias[0]!.x).toBe(5)
+    expect(d.plano.croquisEscala).toBe(0.005)
+    d = h.deshacer(d)!
+    expect(d.plano.croquisEscala).toBe(0.005)
+    expect(h.puedeDeshacer).toBe(false)
+    d = h.rehacer(d)!
+    d = h.rehacer(d)!
+    expect(d.estanterias[0]!.x).toBe(7)
+    expect(d.plano.croquisEscala).toBe(0.005)
   })
 })

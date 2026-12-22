@@ -31,6 +31,20 @@ export class Historial<T> {
     return JSON.parse(siguiente) as T
   }
 
+  /**
+   * Corrige todos los estados guardados, para atrás y para adelante, sin perder ninguno. Sirve cuando algo cambió afuera
+   * del editor (por ejemplo, una imagen nueva del croquis con su propia escala) y deshacer no tiene que volver a lo viejo.
+   */
+  ajustarTodos(ajuste: (estado: T) => void): void {
+    const corregir = (foto: string) => {
+      const estado = JSON.parse(foto) as T
+      ajuste(estado)
+      return JSON.stringify(estado)
+    }
+    this.atras = this.atras.map(corregir)
+    this.adelante = this.adelante.map(corregir)
+  }
+
   get puedeDeshacer() { return this.atras.length > 0 }
   get puedeRehacer() { return this.adelante.length > 0 }
 
