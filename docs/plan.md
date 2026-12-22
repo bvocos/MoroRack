@@ -53,7 +53,13 @@ Ingreso, perfiles, permisos por módulo, usuarios y auditoría. El detalle está
 
 ### Fase 2. Productos desde Dux (hecha)
 
-Conexión, sincronización y búsqueda, también con la pistola. El detalle está en el README. Está probada contra un Dux simulado; la primera lectura real se hace al ponerlo en marcha ([puesta-en-marcha.md](puesta-en-marcha.md)). Ahí se va a saber cuántos productos con stock no tienen código de barras, que define cuántas etiquetas hay que imprimir.
+Conexión, sincronización y búsqueda, también con la pistola. El detalle está en el README. Se puso en marcha con [puesta-en-marcha.md](puesta-en-marcha.md).
+
+**Primera lectura real (22/12/2026):** 21.763 artículos en 55 segundos, del depósito «Deposito empire». El stock se comparó con Dux y coincide. Lo que dejó para las fases siguientes:
+
+- **549 artículos con stock no tienen código de barras**, pero en ese número hay servicios e insumos (`ENVIO`, bolsas `INSU`), que no se guardan en un estante. La fase 4 necesita poder marcar un artículo como «no se guarda en el depósito», y la sincronización no puede pisar esa marca.
+- **29 tienen stock negativo y 27 tienen decimales** (el césped se vende por metro). La fase 4 no puede suponer cantidades enteras ni positivas.
+- **Antes de publicar:** decidir si se cifran las claves de Data Protection que se guardan en PostgreSQL. Hoy la API avisa al arrancar que quedan sin cifrar.
 
 ### Fase 3. Plano, ubicaciones y 3D (próxima)
 
