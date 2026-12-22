@@ -44,27 +44,16 @@ Cada fase termina publicada en `develop` y probada antes de pasar a la siguiente
 
 API, web, base, pruebas, CI, Docker y registro de módulos.
 
-### Fase 1. Usuarios y permisos (próxima)
+### Fase 1. Usuarios y permisos (hecha)
 
-Perfiles de partida, editables: Administrador, Encargado, Recepción, Armador, Embalador y Consulta.
+Ingreso, perfiles, permisos por módulo, usuarios y auditoría. El detalle está en el README. Dos cambios respecto de lo planeado:
 
-**Prompt:**
+- **El perfil sigue vivo.** Iba a ser una plantilla que se copiaba; así, un Armador creado hoy no habría recibido los permisos de Pedidos al instalar la fase 5. Se guardan el perfil y las diferencias de cada persona.
+- **Los cambios de permisos se aplican en el momento**, sin cerrar la sesión: no se le corta el trabajo a quien está armando un pedido. Desactivar a alguien o cambiarle la contraseña sí la cierra.
 
-> Leé `CLAUDE.md` y `docs/plan.md` y hacé la fase 1 en una rama desde `develop`.
->
-> 1. Tomá de TiendaEmpire el patrón de `Features/Auth` (cookie de sesión, matriz de permisos por módulo y acción, cambio de contraseña obligatorio, límite de intentos, sesión que se cierra si cambian los permisos) y las claves de Data Protection en PostgreSQL. Adaptalo como `ModuloUsuarios`.
-> 2. Que cada `IModulo` declare sus permisos y el catálogo se arme solo. Todo endpoint exige sesión, salvo `/api/health` y el login.
-> 3. Perfiles iniciales: Administrador, Encargado, Recepción, Armador, Embalador y Consulta. El perfil es una plantilla: al asignarlo se copian los permisos y se pueden ajustar por usuario.
-> 4. Auditoría de cambios: usuario, fecha, qué cambió y valores anterior y nuevo, sin contraseñas.
-> 5. Primera migración, aplicada al arrancar. El usuario inicial se crea con una contraseña tomada de una variable de entorno (`Admin__PasswordInicial`), nunca una fija en el código.
-> 6. Web: login, menú según permisos, ABM de usuarios y pantalla de auditoría. Tiene que usarse bien en celular.
-> 7. Pruebas de integración: sin sesión da 401, sin permiso da 403, un usuario desactivado pierde el acceso y no se puede quitar al último administrador.
->
-> Al terminar, mostrame qué quedó, qué probaste y qué decisión necesitás de mí. No avances a la fase 2.
+### Fase 2. Productos desde Dux (próxima)
 
-### Fase 2. Productos desde Dux
-
-Traer SKU, nombre, talle, color, códigos de barra y stock del depósito elegido. Token cifrado y cargado por un administrador. Diagnóstico con datos reales antes de activar la sincronización. Listado con búsqueda por nombre, SKU o código escaneado. **Necesita:** token de Dux y qué depósito de Dux corresponde.
+Traer SKU, nombre, talle, color, códigos de barra y stock del depósito elegido. Token cifrado y cargado por un administrador. Diagnóstico con datos reales antes de activar la sincronización. Listado con búsqueda por nombre, SKU o código escaneado. El depósito es «Deposito empire». **Necesita:** el token de Dux.
 
 ### Fase 3. Plano, ubicaciones y 3D
 
@@ -72,11 +61,11 @@ Subir el croquis, fijar la escala con una medida conocida, dibujar sectores y es
 
 ### Fase 4. Stock por ubicación
 
-Asignar ubicación fija por SKU; guardar, mover y retirar escaneando ubicación y producto. Buscar un producto y verlo resaltado en el 3D. Listas de «sin ubicar» y «sobrantes» contra Dux. **Necesita:** saber qué pistola se usa y qué productos tienen código de barras.
+Asignar ubicación fija por SKU; guardar, mover y retirar escaneando ubicación y producto. Buscar un producto y verlo resaltado en el 3D. Listas de «sin ubicar» y «sobrantes» contra Dux. **Necesita:** probar la pistola y saber qué productos tienen código de barras.
 
 ### Fase 5. Pedidos de Tienda Nube
 
-Pedidos pagados por preparar, con la ubicación de cada producto y el recorrido ordenado. Estados: por preparar, armando, armado, controlado y despachado. El embalador escanea cada producto; si no coincide, frena. Quien armó no puede controlar, salvo permiso especial. **Necesita:** credencial de Tienda Nube y saber cuándo Dux descuenta esas ventas.
+Pedidos pagados por preparar, con la ubicación de cada producto y el recorrido ordenado. Estados: por preparar, armando, armado, controlado y despachado. El embalador escanea cada producto; si no coincide, frena. Quien armó no puede controlar, salvo permiso especial. **Necesita:** credencial de Tienda Nube.
 
 ### Fase 6. Recepción y cuarentena
 
@@ -90,11 +79,23 @@ Clasificación ABC, lista diaria de ubicaciones a contar, registro de diferencia
 
 Ventas del local y de Mercado Libre, avisos de reposición, app instalable en el celular, impresora térmica de etiquetas, más de un depósito.
 
+## Respuestas del equipo (22/12/2026)
+
+1. **Depósito:** uno solo. En Dux se llama «Deposito empire».
+2. **Croquis:** lo preparan para la fase 3.
+3. **Equipos:** hay pistola lectora, y se va a usar en computadora, tablet y celular. Toda pantalla de trabajo tiene que andar en las tres.
+4. **Venta web:** Dux la descuenta sola, en el momento en que se recibe el pago.
+5. **Local:** vende del mismo stock que el depósito, sincronizado por Dux.
+6. **Personas:** Pepe (José) y Bruno, administradores. Fabio, usuario.
+
+### Qué cambia en el diseño
+
+- **Un pedido pagado y sin despachar ya no está en el stock de Dux, pero la mercadería sigue en el estante.** Para comparar, a lo de Dux hay que sumarle lo pagado que todavía no salió. Sin eso, cada pedido pendiente aparecería como un sobrante falso. Las diferencias de la fase 4 son definitivas recién con los pedidos de la fase 5.
+- **Una venta del local baja el stock de Dux sin decir de qué ubicación salió.** Hay que definir cómo se registra: escanear al retirar del depósito, o tratar el salón como una ubicación más que se repone.
+- **Con tres personas, el doble control no siempre se puede cumplir.** Conviene que el administrador pueda armar y controlar el mismo pedido, y que quede registrado.
+
 ## Preguntas abiertas
 
-1. **Depósitos:** ¿es uno solo? ¿Qué nombre tiene en Dux?
-2. **Croquis:** ¿hay un plano o dibujo con medidas?
-3. **Pistola:** ¿ya hay lectora? ¿Van a usar computadora, tablet o celular en el depósito?
-4. **Tienda Nube y Dux:** cuando entra una venta web, ¿Dux la descuenta sola? ¿En qué momento?
-5. **Locales:** ¿la mercadería del salón sale del mismo stock que la del depósito?
-6. **Personas:** además de Pepe y Fabio, ¿quiénes lo van a usar y para qué?
+1. **Salón:** ¿está en el mismo lugar que el depósito? ¿La mercadería exhibida se cuenta aparte? (fase 4)
+2. **Fabio:** ¿qué hace? ¿Recibe mercadería, arma pedidos, embala? Con eso se elige su perfil.
+3. **Dux:** ¿TiendaEmpire ya se conectó con el token real? (fase 2)

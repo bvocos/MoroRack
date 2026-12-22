@@ -104,7 +104,7 @@ async function guardar() {
   </ul>
 
   <Dialog v-model:visible="abierto" modal :header="editado ? `Editar a ${editado.nombre}` : 'Nuevo usuario'" :style="{ width: '32rem', maxWidth: '94vw' }">
-    <form id="form-usuario" class="formulario" autocomplete="off" @submit.prevent="guardar">
+    <form id="form-usuario" class="formulario" style="padding-bottom: 1rem" autocomplete="off" @submit.prevent="guardar">
       <div class="campo">
         <label for="u-nombre">Nombre</label>
         <InputText id="u-nombre" v-model="f.nombre" required maxlength="100" fluid />
