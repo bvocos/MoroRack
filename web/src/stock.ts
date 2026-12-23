@@ -173,10 +173,30 @@ export class ColaDeLecturas {
     private readonly avisar: (texto: string) => void,
   ) {}
 
-  get ocupada() { return this.procesando }
+  private eligiendo = false
+
+  get ocupada() { return this.procesando || this.eligiendo }
+
+  /**
+   * Registra lo que se eligió (la variante, guardar igual, reintentar). Mientras tanto no entra ninguna lectura: si el
+   * pedido falla por red, la elección nueva no puede pisar a otra.
+   */
+  async elegir(accion: () => Promise<ResultadoLectura>): Promise<ResultadoLectura> {
+    if (this.ocupada) return 'mal'
+    this.eligiendo = true
+    try {
+      return await accion()
+    } finally {
+      this.eligiendo = false
+    }
+  }
 
   async leer(texto: string): Promise<void> {
     if (!texto) return
+    if (this.eligiendo) {
+      this.avisar(`Se está registrando lo que elegiste. La lectura «${texto}» no se tomó: repetila.`)
+      return
+    }
     const falta = this.pendiente()
     if (falta) {
       this.avisar(`Falta elegir ${falta}. La lectura «${texto}» no se tomó: repetila después de elegir.`)

@@ -55,6 +55,25 @@ jobs:
           npm run build
           npm audit --omit=dev
 
+      # Las pruebas de pantalla: arman su propia base en el postgres de la CI, una API y un Dux falso.
+      - name: Instalar el navegador de las pruebas de pantalla
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Probar pantallas (Playwright)
+        working-directory: web
+        run: npm run test:e2e
+
+      # Trazas y capturas de lo que falló. Antes de terminar, las pruebas tapan contraseñas y cookies.
+      - name: Guardar trazas de Playwright
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-trazas
+          path: web/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Construir imagen Docker
         run: docker build -t mororack:ci .
 

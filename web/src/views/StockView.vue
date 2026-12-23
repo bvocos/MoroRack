@@ -47,7 +47,7 @@ const inicial = (ruta.query.modo as Modo | undefined) ?? (puedeMover.value ? 'gu
 const paso = ref<Paso>(pasoInicial(modos.value.some(m => m.valor === inicial) ? inicial : 'consultar'))
 const modo = computed({
   get: () => paso.value.modo,
-  set: (m: Modo) => { if (m) { paso.value = pasoInicial(m); limpiar(); void router.replace({ query: { modo: m } }) } },
+  set: (m: Modo) => { if (m) pedirCambio(() => { paso.value = pasoInicial(m); limpiar(); void router.replace({ query: { modo: m } }) }) },
 })
 
 const lectura = ref('')
@@ -60,11 +60,16 @@ const avisoCola = ref<string | null>(null)
 const consulta = ref<Consulta | null>(null)
 const recientes = ref<Movimiento[]>([])
 
+/** Lo que se manda a la API, completo: con el origen y el destino del momento de la lectura y su identificador. */
+type PedidoMovimiento = NonNullable<ReturnType<typeof pedidoDe>> & { idLectura: string }
+/** Los códigos de origen y destino de un pedido, para decir qué quedó sin confirmar. */
+type Lugares = { desde: string | null; hacia: string | null }
+
 /** Una lectura que espera que la persona elija algo. Mientras exista, no se toman lecturas nuevas. */
 type Eleccion =
-  | { tipo: 'variante'; texto: string; articulos: ArticuloStock[]; cantidad: number | null; idLectura: string }
-  | { tipo: 'mezclar'; articulo: ArticuloStock; contenido: { articulo: ArticuloStock; cantidad: number }[]; cantidad: number; idLectura: string }
-  | { tipo: 'red'; articulo: ArticuloStock; cantidad: number; otroArticulo: boolean; idLectura: string }
+  | { tipo: 'variante'; texto: string; articulos: ArticuloStock[]; cantidad: number | null; paso: Paso; idLectura: string }
+  | { tipo: 'mezclar'; articulo: ArticuloStock; contenido: { articulo: ArticuloStock; cantidad: number }[]; pedido: PedidoMovimiento; lugares: Lugares }
+  | { tipo: 'red'; articulo: ArticuloStock; pedido: PedidoMovimiento; lugares: Lugares }
 const eleccion = ref<Eleccion | null>(null)
 const variantes = computed(() => eleccion.value?.tipo === 'variante' ? eleccion.value.articulos : [])
 const mezclar = computed(() => eleccion.value?.tipo === 'mezclar' ? eleccion.value : null)
@@ -85,6 +90,28 @@ function enfocar() {
   void nextTick(() => campo.value?.$el.focus())
 }
 
+/** Cambiar de modo o de ubicaciones descarta lo pendiente: si es un movimiento sin confirmar, se pregunta antes. */
+const cambioPendiente = ref<(() => void) | null>(null)
+/** El selector de modo marca solo el botón tocado: si el cambio queda en espera, se redibuja con el modo de verdad. */
+const claveModos = ref(0)
+function pedirCambio(cambio: () => void) {
+  if (sinConfirmar.value) { cambioPendiente.value = cambio; claveModos.value++ }
+  else cambio()
+}
+function cambiarIgual() {
+  const cambio = cambioPendiente.value
+  cambioPendiente.value = null
+  descartarEleccion()
+  cambio?.()
+}
+async function reintentarAntes() {
+  cambioPendiente.value = null
+  await reintentar()
+}
+
+const queMovimiento = (cantidad: number, a: ArticuloStock, l: Lugares) =>
+  `${verCantidad(cantidad)} × ${nombreCompleto(a)}${l.desde ? ` de ${l.desde}` : ''}${l.hacia ? ` a ${l.hacia}` : ''}`
+
 // ——— Lecturas ———
 
 function queFalta(): string | null {
@@ -92,7 +119,7 @@ function queFalta(): string | null {
   if (!e) return null
   if (e.tipo === 'variante') return `el talle o color de ${e.texto}`
   if (e.tipo === 'mezclar') return `si guardás ${nombreCompleto(e.articulo)} en la gaveta con otro artículo`
-  return `si reintentás ${verCantidad(e.cantidad)} × ${nombreCompleto(e.articulo)}, que no se confirmó`
+  return `si reintentás ${queMovimiento(e.pedido.cantidad, e.articulo, e.lugares)}, que no se confirmó`
 }
 
 const cola = new ColaDeLecturas(procesarUna, queFalta, (texto) => { avisoCola.value = texto })
@@ -104,6 +131,18 @@ async function leer() {
   ocupado.value = true
   try {
     await cola.leer(texto)
+  } finally {
+    ocupado.value = cola.ocupada
+    enfocar()
+  }
+}
+
+/** Lo elegido se registra por la cola: mientras tanto, las lecturas nuevas no entran. */
+async function porLaCola(accion: () => Promise<ResultadoLectura>) {
+  avisoCola.value = null
+  ocupado.value = true
+  try {
+    await cola.elegir(accion)
   } finally {
     ocupado.value = cola.ocupada
     enfocar()
@@ -124,8 +163,8 @@ async function procesarUna(texto: string): Promise<ResultadoLectura> {
     const { data } = await conReintentos(() => http.get<Lectura>('/stock/lectura', { params: { codigo: texto } }), esDeRed)
     if (data.tipo === 'ubicacion') { await conLugar(data.ubicacion); return 'bien' }
     if (data.tipo === 'articulo') {
-      if (data.articulos.length === 1) return await conArticulo(data.articulos[0]!, idLectura, cantidad.value)
-      eleccion.value = { tipo: 'variante', texto, articulos: data.articulos, cantidad: cantidad.value, idLectura }
+      if (data.articulos.length === 1) return await conArticulo(data.articulos[0]!, idLectura, cantidad.value, paso.value)
+      eleccion.value = { tipo: 'variante', texto, articulos: data.articulos, cantidad: cantidad.value, paso: { ...paso.value }, idLectura }
       aviso.value = { tipo: 'info', texto: `${texto} tiene ${data.articulos.length} variantes: elegí cuál.` }
       return 'eleccion'
     }
@@ -145,62 +184,64 @@ async function conLugar(u: FichaUbicacion) {
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
 }
 
-async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null): Promise<ResultadoLectura> {
-  if (paso.value.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
-  if (falta(paso.value)) { aviso.value = { tipo: 'warn', texto: falta(paso.value)! }; return 'mal' }
+/** Un producto leído, con las ubicaciones del momento de la lectura (no las que haya en pantalla después). */
+async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null, donde: Paso): Promise<ResultadoLectura> {
+  if (donde.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
+  if (falta(donde)) { aviso.value = { tipo: 'warn', texto: falta(donde)! }; return 'mal' }
   if (n === null) { aviso.value = { tipo: 'error', texto: 'La cantidad no es válida: usá números con coma, hasta tres decimales.' }; return 'mal' }
-  return registrar(a, n, idLectura)
+  const pedido = pedidoDe(donde, a.id, n)
+  if (!pedido) return 'mal'
+  return registrar(a, { ...pedido, idLectura }, { desde: donde.origen?.codigo ?? null, hacia: donde.destino?.codigo ?? null })
 }
 
-/** Se eligió la variante: va con la cantidad y el identificador de la lectura original. */
+/** Se eligió la variante: va con la cantidad, las ubicaciones y el identificador de la lectura original. */
 async function elegirVariante(a: ArticuloStock) {
   const e = eleccion.value
   if (e?.tipo !== 'variante') return
   eleccion.value = null
-  await conArticulo(a, e.idLectura, e.cantidad)
-  enfocar()
+  await porLaCola(() => conArticulo(a, e.idLectura, e.cantidad, e.paso))
 }
 
-async function registrar(a: ArticuloStock, n: number, idLectura: string, otroArticulo = false): Promise<ResultadoLectura> {
-  const pedido = pedidoDe(paso.value, a.id, n, otroArticulo)
-  if (!pedido) return 'mal'
+/** Manda exactamente el pedido indicado. Si falla, la elección que queda guarda ese mismo pedido. */
+async function registrar(a: ArticuloStock, pedido: PedidoMovimiento, lugares: Lugares): Promise<ResultadoLectura> {
   try {
-    const { data } = await conReintentos(() => http.post('/stock/movimientos', { ...pedido, idLectura }), esDeRed)
+    const { data } = await conReintentos(() => http.post('/stock/movimientos', pedido), esDeRed)
     const donde = data.hacia ?? data.desde
     const verbo = { Guardar: 'Guardaste', Mover: 'Moviste', Retirar: 'Sacaste' }[data.motivo as 'Guardar' | 'Mover' | 'Retirar']
-    aviso.value = { tipo: 'success', texto: `${verbo} ${verCantidad(n)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.` }
+    aviso.value = { tipo: 'success', texto: `${verbo} ${verCantidad(pedido.cantidad)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.` }
     cantidadTexto.value = '1'
     void cargarRecientes()
     return 'bien'
   } catch (e) {
     const r = e instanceof AxiosError ? e.response : undefined
     if (r?.status === 409 && r.data?.motivo === 'otroArticulo' && r.data.detalle?.puedeSaltear) {
-      eleccion.value = { tipo: 'mezclar', articulo: a, contenido: r.data.detalle.contenido, cantidad: n, idLectura }
+      eleccion.value = { tipo: 'mezclar', articulo: a, contenido: r.data.detalle.contenido, pedido, lugares }
       return 'eleccion'
     }
     if (esDeRed(e)) {
       // No se sabe si quedó registrado: reintentar con el mismo identificador nunca lo duplica.
-      eleccion.value = { tipo: 'red', articulo: a, cantidad: n, otroArticulo, idLectura }
-      aviso.value = { tipo: 'error', texto: `No hay conexión: no se sabe si quedó registrado ${verCantidad(n)} × ${nombreCompleto(a)}.` }
+      eleccion.value = { tipo: 'red', articulo: a, pedido, lugares }
+      aviso.value = { tipo: 'error', texto: `No hay conexión: no se sabe si quedó registrado ${queMovimiento(pedido.cantidad, a, lugares)}.` }
       return 'eleccion'
     }
     aviso.value = { tipo: r?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
     return 'mal'
-  } finally {
-    enfocar()
   }
 }
 
 async function mezclarIgual() {
   const e = mezclar.value
+  if (!e) return
   eleccion.value = null
-  if (e) await registrar(e.articulo, e.cantidad, e.idLectura, true)
+  await porLaCola(() => registrar(e.articulo, { ...e.pedido, otroArticulo: true }, e.lugares))
 }
 
+/** El mismo pedido, con el mismo identificador: si ya había quedado registrado, la API devuelve el original. */
 async function reintentar() {
   const e = sinConfirmar.value
+  if (!e) return
   eleccion.value = null
-  if (e) await registrar(e.articulo, e.cantidad, e.idLectura, e.otroArticulo)
+  await porLaCola(() => registrar(e.articulo, e.pedido, e.lugares))
 }
 
 /** Se deja de lado lo que esperaba una elección. */
@@ -334,13 +375,13 @@ onMounted(() => { void cargarRecientes(); enfocar() })
   <h1>Stock</h1>
   <p class="nota">Lo que hay en cada ubicación del depósito, según lo que se guarda y se saca con la pistola.</p>
 
-  <SelectButton v-model="modo" :options="modos" option-label="texto" option-value="valor" :allow-empty="false" class="modos" aria-label="Qué vas a hacer" />
+  <SelectButton :key="claveModos" v-model="modo" :options="modos" option-label="texto" option-value="valor" :allow-empty="false" class="modos" aria-label="Qué vas a hacer" />
 
   <section class="lector" :class="paso.modo">
     <div v-if="paso.modo !== 'consultar'" class="lugares" aria-live="polite">
       <span v-if="paso.modo !== 'guardar'" class="lugar" :class="{ vacio: !paso.origen }"><small>Sale de</small><b>{{ paso.origen?.codigo ?? '—' }}</b></span>
       <span v-if="paso.modo !== 'retirar'" class="lugar" :class="{ vacio: !paso.destino }"><small>{{ paso.modo === 'guardar' ? 'Guardás en' : 'Va a' }}</small><b>{{ paso.destino?.codigo ?? '—' }}</b></span>
-      <Button v-if="paso.origen || paso.destino" label="Cambiar" icon="pi pi-refresh" text size="small" @click="paso = pasoInicial(paso.modo); limpiar()" />
+      <Button v-if="paso.origen || paso.destino" label="Cambiar" icon="pi pi-refresh" text size="small" @click="pedirCambio(() => { paso = pasoInicial(paso.modo); limpiar() })" />
     </div>
 
     <form class="campos" @submit.prevent>
@@ -427,6 +468,15 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       </li>
     </ul>
   </section>
+
+  <Dialog :visible="!!cambioPendiente" modal header="Hay un movimiento sin confirmar" :style="{ width: '28rem', maxWidth: '94vw' }" @update:visible="cambioPendiente = null; enfocar()">
+    <p v-if="sinConfirmar">Se cortó la conexión y no se sabe si quedó registrado {{ queMovimiento(sinConfirmar.pedido.cantidad, sinConfirmar.articulo, sinConfirmar.lugares) }}.</p>
+    <p>Si cambiás ahora, se descarta. Reintentarlo nunca lo cuenta dos veces.</p>
+    <template #footer>
+      <Button label="Descartar y cambiar" severity="secondary" text @click="cambiarIgual" />
+      <Button label="Reintentar primero" icon="pi pi-refresh" @click="reintentarAntes" />
+    </template>
+  </Dialog>
 
   <Dialog :visible="!!mezclar" modal header="La gaveta ya tiene otro artículo" :style="{ width: '28rem', maxWidth: '94vw' }" @update:visible="descartarEleccion">
     <p>Va un solo artículo por gaveta. Ahora tiene:</p>

@@ -50,6 +50,33 @@ describe('cola de lecturas', () => {
   })
 })
 
+describe('elecciones por la cola', () => {
+  it('mientras se registra lo elegido, una lectura nueva no entra y se avisa', async () => {
+    const { cola, procesadas, avisos } = armar({})
+    let terminar!: () => void
+    const eleccion = cola.elegir(() => new Promise<ResultadoLectura>(listo => { terminar = () => listo('bien') }))
+    expect(cola.ocupada).toBe(true)
+    await cola.leer('7790000010202')
+    expect(procesadas).toEqual([])
+    expect(avisos).toEqual(['Se está registrando lo que elegiste. La lectura «7790000010202» no se tomó: repetila.'])
+    terminar()
+    expect(await eleccion).toBe('bien')
+    await cola.leer('7790000010202')
+    expect(procesadas).toEqual(['7790000010202'])
+  })
+
+  it('no se registran dos elecciones a la vez', async () => {
+    const { cola } = armar({})
+    let terminar!: () => void
+    const primera = cola.elegir(() => new Promise<ResultadoLectura>(listo => { terminar = () => listo('bien') }))
+    let segunda = false
+    expect(await cola.elegir(async () => { segunda = true; return 'bien' })).toBe('mal')
+    expect(segunda).toBe(false)
+    terminar()
+    await primera
+  })
+})
+
 describe('reintentos ante un corte', () => {
   const deRed = (e: unknown) => (e as { red?: boolean }).red === true
   const sinEsperar = async () => {}

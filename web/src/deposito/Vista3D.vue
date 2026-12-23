@@ -43,6 +43,8 @@ const pasillos = computed(() => [...escena.value.estanteriasPorPasillo.keys()].s
 const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
 const estanterias = computed(() => new Map(props.documento.estanterias.map((e) => [e.id, e])))
 const marcados = computed(() => new Set(props.resaltados ?? []))
+/** Lo que de verdad quedó pintado (códigos que existen en la escena): las pruebas de pantalla lo leen del atributo. */
+const pintadas = ref<string[]>([])
 
 let renderer: WebGLRenderer | null = null
 let camara: PerspectiveCamera | null = null
@@ -223,6 +225,10 @@ function aplicarResaltados(ir: boolean) {
     material.opacity = opacidad
   }
   pedirCuadro()
+  pintadas.value = [
+    ...escena.value.ubicaciones.filter(u => marcados.value.has(u.codigo)).map(u => u.codigo),
+    ...props.documento.zonas.filter(z => marcados.value.has(z.codigo)).map(z => z.codigo),
+  ]
   const primero = props.resaltados?.[0]
   if (!ir || !primero) return
   const u = escena.value.porCodigo.get(primero)
@@ -554,7 +560,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="vista3d">
+  <div class="vista3d" :data-resaltadas="pintadas.join(' ')">
     <div ref="contenedor" class="lienzo3d" :class="{ oculto: sinWebGL }" />
     <template v-if="!sinWebGL">
       <form class="buscador" role="search" @submit.prevent="buscarCodigo">

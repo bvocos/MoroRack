@@ -113,6 +113,17 @@ dotnet test
 cd web; npm test
 ```
 
+- **xUnit** (`dotnet test`) y **Vitest** (`npm test`): lo que no se ve en pantalla, como permisos, cerrojos, la base y la lógica de las lecturas.
+- **Playwright** (`npm run test:e2e`, en `web/e2e`): todas las pruebas de pantalla. Arman una base temporal `mororack_e2e_*` en postgres-pruebas (nunca la base de todos los días ni Railway), compilan y levantan una API (puerto 5390), la web (5190) y un Dux falso (5391), y cargan sus propios datos: plano, usuarios por perfil y catálogo. Corren en tamaño computadora, tablet y celular; la pistola se simula escribiendo el código y Enter, también con lecturas muy seguidas. Al terminar borran la base y las contraseñas de la corrida. Si una falla, quedan la traza y la captura en `web/test-results`, con contraseñas y cookies tapadas.
+
+```powershell
+cd web
+npx playwright install chromium   # la primera vez; o $env:E2E_CANAL = "msedge" para usar el Edge instalado
+npm run test:e2e
+```
+
+En la CI corren las tres: si Playwright falla, las trazas se guardan como artefacto (`playwright-trazas`).
+
 ## Producción
 
 Variables del servicio (en Railway, pestaña **Variables** del servicio de la app):

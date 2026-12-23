@@ -1,0 +1,70 @@
+import { createServer, type Server } from 'node:http'
+
+/** Token inventado: no es de ninguna cuenta de Dux. */
+export const TOKEN_DUX_FALSO = 'token-falso-e2e-0000-abcd'
+
+interface Detalle { id: number; talle: string | null; color: string | null; stock: number; barras: string }
+interface Item { cod: string; nombre: string; stock?: number; barras?: string[]; detalles?: Detalle[] }
+
+/**
+ * El catálogo de las pruebas: los casos del pedido (JO002 en tres talles, ULTRA102 en dos colores, BP1027 y BP1028 con un
+ * SKU por talle), un servicio que no se guarda y césped por metro.
+ */
+export const ITEMS: Item[] = [
+  { cod: 'JO002', nombre: 'Zapatilla Joma Slam', detalles: [
+    { id: 11, talle: '41.5', color: 'Blanco', stock: 6, barras: '7790000004150' },
+    { id: 12, talle: '42', color: 'Blanco', stock: 4, barras: '7790000004200' },
+    { id: 13, talle: '45', color: 'Blanco', stock: 2, barras: '7790000004500' },
+  ] },
+  { cod: 'ULTRA102', nombre: 'Grip Ultra', detalles: [
+    { id: 21, talle: null, color: 'Chocolate', stock: 12, barras: '7790000010201' },
+    { id: 22, talle: null, color: 'Vainilla', stock: 8, barras: '7790000010202' },
+  ] },
+  { cod: 'BP1027', nombre: 'Paleta Bullpadel talle 1', stock: 3, barras: ['7790000102700'] },
+  { cod: 'BP1028', nombre: 'Paleta Bullpadel talle 2', stock: 5, barras: ['7790000102800'] },
+  { cod: 'PEL-3', nombre: 'Pelotas x3', stock: 40, barras: ['7790000000003'] },
+  { cod: 'CESPED', nombre: 'Césped sintético por metro', stock: 25.5, barras: ['7790000009999'] },
+  { cod: 'ENVIO', nombre: 'Envío a domicilio', stock: 0 },
+]
+
+/** Responde como la API v2 de Dux (datos + paginacion + id_solicitud), sólo lo que la sincronización lee. */
+export function arrancarDuxFalso(puerto: number): Promise<Server> {
+  let solicitud = 0
+  const servidor = createServer((pedido, respuesta) => {
+    const url = new URL(pedido.url ?? '/', 'http://localhost')
+    const ruta = url.pathname.slice(url.pathname.indexOf('/v2/') + 1)
+    const enviar = (estado: number, cuerpo: unknown) => {
+      respuesta.writeHead(estado, { 'Content-Type': 'application/json' })
+      respuesta.end(JSON.stringify(cuerpo))
+    }
+    if (pedido.headers.authorization !== `Bearer ${TOKEN_DUX_FALSO}`)
+      return enviar(401, { error: { codigo: 'NO_AUTORIZADO', mensaje: 'Token inválido o vencido.', id_solicitud: 'req_error' } })
+    const pagina = (todos: unknown[]) => {
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      const limit = Number(url.searchParams.get('limit') ?? 20)
+      const datos = todos.slice(offset, offset + limit)
+      enviar(200, { datos, paginacion: { total: todos.length, offset, limit, hay_mas: offset + datos.length < todos.length }, id_solicitud: `req_${++solicitud}` })
+    }
+    switch (ruta) {
+      case 'v2/empresas': return pagina([{ id_empresa: 123, razon_social: 'Empresa de prueba', categoria_fiscal: 'RESPONSABLE_INSCRIPTO', cuit: '30000000000' }])
+      case 'v2/sucursales': return pagina([{ id_sucursal: 1, id_empresa: 123, sucursal: 'Casa central' }])
+      case 'v2/listas-precio-venta': return pagina([{ id_lista_precio_venta: 1, id_empresa: 123, lista_precio_venta: 'Lista general', incluye_iva: true, descripcion: 'Lista', habilitado: true }])
+      case 'v2/depositos': return pagina([{ id_deposito: 1, id_empresa: 123, deposito: 'Depósito de prueba', direccion: 'Calle Falsa 123', habilitado: true }])
+      case 'v2/items': {
+        // Los deshabilitados se piden aparte: no hay ninguno.
+        if (url.searchParams.get('habilitado') === 'false') return pagina([])
+        return pagina(ITEMS.map(i => ({
+          cod_item: i.cod, item: i.nombre, codigos_barra: i.barras ?? null, costo: 1000, porc_iva: 21,
+          precios: [{ id: 1, nombre: 'Lista general', precio: 100 }],
+          stock: (i.detalles ?? [{ id: null, talle: null, color: null, stock: i.stock ?? 0, barras: null }]).map(d => ({
+            id: 1, nombre: 'Depósito de prueba', stock_real: d.stock, stock_reservado: 0, stock_disponible: d.stock,
+            id_det_item: d.id, cod_barra_detalle: d.barras, talle: d.talle, color: d.color,
+          })),
+          habilitado: true, fecha_creacion: '2025-09-18', ctd_unidades_por_bulto: 1,
+        })))
+      }
+      default: return enviar(404, { error: { codigo: 'NO_ENCONTRADO', mensaje: `No existe ${ruta}.`, id_solicitud: 'req_error' } })
+    }
+  })
+  return new Promise((listo, fallo) => servidor.once('error', fallo).listen(puerto, 'localhost', () => listo(servidor)))
+}

@@ -23,7 +23,8 @@ public sealed class ModuloProductos : IModulo
         servicios.AddSingleton<TokenDux>();
         servicios.AddHttpClient<DuxCliente>(c =>
         {
-            c.BaseAddress = new Uri(DuxCliente.UrlBasePorDefecto);
+            // Dux:UrlBase sólo lo cambian las pruebas de pantalla, para usar un Dux falso.
+            c.BaseAddress = new Uri(configuracion["Dux:UrlBase"] ?? DuxCliente.UrlBasePorDefecto);
             c.Timeout = TimeSpan.FromSeconds(30);
         });
         servicios.AddSingleton<ServicioDux>();
