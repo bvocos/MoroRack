@@ -6,7 +6,8 @@
     "scripts": {
         "dev": "vite",
         "build": "vue-tsc -b && vite build",
-        "test": "vitest run"
+        "test": "vitest run",
+        "test:e2e": "playwright test"
     },
     "dependencies": {
         "@primevue/themes": "^4.5.4",
@@ -19,10 +20,15 @@
         "vue-router": "4.5.1"
     },
     "devDependencies": {
+        "@playwright/test": "1.57.0",
+        "@types/adm-zip": "0.5.8",
         "@types/node": "22.15.30",
+        "@types/pg": "8.23.1",
         "@types/three": "0.188.0",
         "@vitejs/plugin-vue": "6.0.0",
         "@zxing/library": "0.21.3",
+        "adm-zip": "0.6.1",
+        "pg": "8.23.1",
         "typescript": "5.8.3",
         "vite": "7.3.8",
         "vitest": "5.1.2",

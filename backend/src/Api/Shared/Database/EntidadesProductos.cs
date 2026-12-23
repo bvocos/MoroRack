@@ -21,6 +21,12 @@ public sealed class Articulo
     public bool Activo { get; set; } = true;
     /// <summary>Código, nombre, talle, color y códigos de barra en minúsculas y sin acentos.</summary>
     public string Busqueda { get; set; } = "";
+
+    // Lo que sigue lo decide el depósito, no Dux: la sincronización nunca lo toca.
+    /// <summary>Dónde va siempre, si tiene un lugar propio. Es opcional: se puede guardar también en otras.</summary>
+    public Guid? UbicacionFijaId { get; set; }
+    /// <summary>Servicios, envíos e insumos: no ocupan lugar en el depósito, no se guardan y no cuentan contra Dux.</summary>
+    public bool NoSeGuarda { get; set; }
 }
 
 /// <summary>Conexión con Dux: una sola fila.</summary>

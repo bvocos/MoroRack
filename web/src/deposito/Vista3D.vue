@@ -20,7 +20,8 @@ import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
  * dibujo aunque haya miles de ubicaciones) y dibuja sólo cuando algo cambia: quieto no gasta batería.
  */
 import type { PreviaMovimiento } from './movimiento'
-const props = defineProps<{ movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null }>()
+/** resaltados: códigos de ubicaciones o zonas a marcar (dónde está un producto); la cámara va a la primera. */
+const props = defineProps<{ movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
 const emit = defineEmits<{
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
@@ -41,6 +42,9 @@ const escena = computed(() => armarEscena(props.documento))
 const pasillos = computed(() => [...escena.value.estanteriasPorPasillo.keys()].sort((a, b) => a - b))
 const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
 const estanterias = computed(() => new Map(props.documento.estanterias.map((e) => [e.id, e])))
+const marcados = computed(() => new Set(props.resaltados ?? []))
+/** Lo que de verdad quedó pintado (códigos que existen en la escena): las pruebas de pantalla lo leen del atributo. */
+const pintadas = ref<string[]>([])
 
 let renderer: WebGLRenderer | null = null
 let camara: PerspectiveCamera | null = null
@@ -167,7 +171,7 @@ function armar() {
   agregar(paredes)
   for (const s of d.sectores) agregar(piso(s, s.color, 0.16, 0.004))
   zonasMallas = d.zonas.map((z) => {
-    const malla = piso(z, ZONAS[z.tipo].color, 0.35, 0.005)
+    const malla = marcados.value.has(z.codigo) ? piso(z, naranja.getStyle(), 0.7, 0.005) : piso(z, ZONAS[z.tipo].color, 0.35, 0.005)
     malla.userData.zona = z.id
     agregar(malla)
     return malla
@@ -186,6 +190,7 @@ function armar() {
 }
 
 function colorDe(u: Ubicacion3D): Color {
+  if (marcados.value.has(u.codigo)) return naranja.clone()
   const mueble = estanterias.value.get(u.estanteriaId)!
   if (conCajones(mueble)) return new Color('#252933')
   if (ficha(mueble).estructura === 'nichos') return new Color('#e3e2da')
@@ -202,6 +207,34 @@ function resaltar(indice: number) {
   if (indice >= 0) cajas.setColorAt(indice, naranja)
   if (cajas.instanceColor) cajas.instanceColor.needsUpdate = true
   pedirCuadro()
+}
+
+/** Pinta los resaltados (cajas y zonas) y, si se pide, va al primero. */
+function aplicarResaltados(ir: boolean) {
+  if (cajas) {
+    escena.value.ubicaciones.forEach((u, i) => cajas!.setColorAt(i, colorDe(u)))
+    if (cajas.instanceColor) cajas.instanceColor.needsUpdate = true
+  }
+  resaltada = -1
+  for (const malla of zonasMallas) {
+    const z = props.documento.zonas.find((x) => x.id === malla.userData.zona)
+    if (!z) continue
+    const [color, opacidad] = marcados.value.has(z.codigo) ? [naranja.getStyle(), 0.7] : [ZONAS[z.tipo].color, 0.35]
+    const material = malla.material as MeshBasicMaterial
+    material.color.set(color)
+    material.opacity = opacidad
+  }
+  pedirCuadro()
+  pintadas.value = [
+    ...escena.value.ubicaciones.filter(u => marcados.value.has(u.codigo)).map(u => u.codigo),
+    ...props.documento.zonas.filter(z => marcados.value.has(z.codigo)).map(z => z.codigo),
+  ]
+  const primero = props.resaltados?.[0]
+  if (!ir || !primero) return
+  const u = escena.value.porCodigo.get(primero)
+  const z = props.documento.zonas.find((x) => x.codigo === primero)
+  if (u) { mostrarUbicacion(u); irA(u) }
+  else if (z) { mostrarZona(z); irA({ x: z.x, y: z.y, z: 0, rotacion: z.rotacion }, Math.max(z.ancho, z.largo) + 2) }
 }
 
 function marcarEstanteria(id: string | null | undefined) {
@@ -480,6 +513,7 @@ onMounted(() => {
   controles.update()
   armar()
   marcarEstanteria(props.seleccion)
+  aplicarResaltados(true)
 
   observador = new ResizeObserver(() => {
     if (!renderer || !camara || !div.clientWidth || !div.clientHeight) return
@@ -498,6 +532,7 @@ watch(() => props.documento, () => {
   espera = window.setTimeout(() => { armar(); marcarEstanteria(props.seleccion) }, 60)
 }, { deep: true })
 watch(() => props.seleccion, (id) => marcarEstanteria(id))
+watch(() => props.resaltados, () => aplicarResaltados(true), { deep: true })
 
 onBeforeUnmount(() => {
   window.clearTimeout(espera)
@@ -525,7 +560,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="vista3d">
+  <div class="vista3d" :data-resaltadas="pintadas.join(' ')">
     <div ref="contenedor" class="lienzo3d" :class="{ oculto: sinWebGL }" />
     <template v-if="!sinWebGL">
       <form class="buscador" role="search" @submit.prevent="buscarCodigo">

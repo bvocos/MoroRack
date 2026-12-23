@@ -26,3 +26,8 @@ backend/src/Api/storage/
 .DS_Store
 Thumbs.db
 *.log
+
+# Pruebas de pantalla (Playwright): estado temporal, trazas y capturas
+web/e2e/.estado/
+web/test-results/
+web/playwright-report/

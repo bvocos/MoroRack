@@ -68,21 +68,26 @@ public sealed class SincronizadorDux(AppDbContext db, DuxCliente dux, ILogger<Si
             corrida.Estado = EstadoSincronizacion.Exitosa;
             corrida.Fin = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
+            log.LogInformation("Sincronización con Dux ({Origen}): exitosa, {Leidos} artículos leídos en {Segundos:0.0} s ({Nuevos} nuevos, {Cambiados} cambiados, {DadosDeBaja} dados de baja).",
+                corrida.Origen, corrida.Leidos, Segundos(corrida), corrida.Nuevos, corrida.Cambiados, corrida.DadosDeBaja);
         }
         catch (Exception ex)
         {
-            if (ex is DuxException dx) log.LogWarning("Falló la sincronización con Dux: {Error} (id_solicitud {Id})", ex.Message, dx.IdSolicitud);
-            else log.LogError(ex, "Error inesperado en la sincronización con Dux.");
             // Se descarta todo lo que estaba por guardarse; sólo queda el resultado de la corrida.
             db.ChangeTracker.Clear();
             corrida.Nuevos = corrida.Cambiados = corrida.DadosDeBaja = 0;
             corrida.Estado = EstadoSincronizacion.Fallida;
             corrida.Fin = DateTimeOffset.UtcNow;
             corrida.Error = ex is DuxException ? ex.Message : "Hubo un error inesperado. El detalle está en el registro de la API.";
+            const string mensaje = "Sincronización con Dux ({Origen}): fallida, {Leidos} artículos leídos en {Segundos:0.0} s. {Error} (id_solicitud {Id})";
+            if (ex is DuxException dx) log.LogWarning(mensaje, corrida.Origen, corrida.Leidos, Segundos(corrida), ex.Message, dx.IdSolicitud);
+            else log.LogError(ex, mensaje, corrida.Origen, corrida.Leidos, Segundos(corrida), "Error inesperado.", null);
             db.Update(corrida);
             await db.SaveChangesAsync(CancellationToken.None);
         }
     }
+
+    private static double Segundos(SincronizacionDux corrida) => ((corrida.Fin ?? DateTimeOffset.UtcNow) - corrida.Inicio).TotalSeconds;
 
     /// <summary>Minúsculas y sin acentos, para que «padel» encuentre «Pádel».</summary>
     public static string Normalizar(string texto) => string.Concat(texto.Normalize(NormalizationForm.FormD)

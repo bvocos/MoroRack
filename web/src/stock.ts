@@ -1,0 +1,223 @@
+/** Stock por ubicación: lo que no depende de la pantalla (lecturas, cantidades y los pasos de guardar, mover y retirar). */
+
+export type Modo = 'guardar' | 'mover' | 'retirar' | 'consultar'
+export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona'
+
+export interface FichaUbicacion {
+  id: string
+  codigo: string
+  tipo: TipoUbicacion
+  descripcion: string
+  activa: boolean
+  /** Va un solo artículo (racks, modulares y cajones); en las zonas se mezcla. */
+  unArticulo: boolean
+  estanteriaId: string | null
+  zonaId: string | null
+}
+
+export interface ArticuloStock {
+  id: string
+  codigo: string
+  nombre: string
+  talle: string | null
+  color: string | null
+  codigosBarra: string[]
+  stockDux: number | null
+  activo: boolean
+  noSeGuarda: boolean
+  ubicacionFija: { id: string; codigo: string | null } | null
+}
+
+export type Lectura =
+  | { tipo: 'ubicacion'; ubicacion: FichaUbicacion }
+  | { tipo: 'articulo'; articulos: ArticuloStock[] }
+  | { tipo: 'mesa' | 'mueble' | 'inactiva' | 'nada'; mensaje: string }
+
+export const CANTIDAD_MAXIMA = 1_000_000
+
+/**
+ * Una cantidad escrita a mano: con coma o con punto decimal (el teclado numérico de la tablet pone punto), hasta tres
+ * decimales y sin separador de miles. «1.000» es uno, no mil: para mil se escribe «1000».
+ */
+export function leerCantidad(texto: string): number | null {
+  const limpio = texto.trim().replace(/\s/g, '')
+  if (!/^\d+([.,]\d{1,3})?$/.test(limpio) && !/^[.,]\d{1,3}$/.test(limpio)) return null
+  const n = Number(limpio.replace(',', '.'))
+  return n > 0 && n <= CANTIDAD_MAXIMA ? n : null
+}
+
+/** «*3», «x3» o «×3» en el campo de lectura: la cantidad del próximo producto, sin tocar el mouse. */
+export function cantidadEscrita(texto: string): number | null {
+  const m = /^\s*[*x×]\s*(\S+)\s*$/i.exec(texto)
+  return m ? leerCantidad(m[1]!) : null
+}
+
+/**
+ * Lo que manda la pistola: el código y un Enter (a veces un Tab). Se sacan los espacios y los caracteres de control que
+ * agregan algunos lectores (prefijos AIM como «]C1», separadores GS).
+ */
+export function limpiarLectura(texto: string): string {
+  // eslint-disable-next-line no-control-regex
+  return texto.replace(/[\x00-\x1f\x7f]/g, '').replace(/^\][A-Za-z]\d/, '').trim()
+}
+
+const formato = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 3 })
+export const verCantidad = (n: number) => formato.format(n)
+
+/** «Talle 41.5, Blanco», o vacío si no tiene variantes. */
+export function variante(a: Pick<ArticuloStock, 'talle' | 'color'>): string {
+  return [a.talle && `Talle ${a.talle}`, a.color].filter(Boolean).join(', ')
+}
+
+export function nombreCompleto(a: Pick<ArticuloStock, 'codigo' | 'talle' | 'color'>): string {
+  return [a.codigo, a.talle, a.color].filter(Boolean).join(' ')
+}
+
+// ——— Los pasos ———
+
+/** Dónde se está trabajando: en guardar sólo hay destino; en retirar, origen; en mover, los dos. */
+export interface Paso {
+  modo: Modo
+  origen: FichaUbicacion | null
+  destino: FichaUbicacion | null
+}
+
+export const pasoInicial = (modo: Modo): Paso => ({ modo, origen: null, destino: null })
+
+/** Se escaneó una ubicación. En mover, la primera es de dónde sale y la segunda a dónde va; una tercera empieza de nuevo. */
+export function conUbicacion(p: Paso, u: FichaUbicacion): Paso {
+  switch (p.modo) {
+    case 'guardar': return { ...p, destino: u }
+    case 'retirar': return { ...p, origen: u }
+    case 'mover':
+      if (!p.origen || p.destino) return { ...p, origen: u, destino: null }
+      return p.origen.id === u.id ? p : { ...p, destino: u }
+    default: return p
+  }
+}
+
+/** Qué falta antes de poder escanear productos, o null si está listo. */
+export function falta(p: Paso): string | null {
+  switch (p.modo) {
+    case 'guardar': return p.destino ? null : 'Escaneá la ubicación donde vas a guardar.'
+    case 'retirar': return p.origen ? null : 'Escaneá la ubicación de donde sacás.'
+    case 'mover':
+      if (!p.origen) return 'Escaneá la ubicación de donde sale.'
+      return p.destino ? null : `Ahora escaneá a dónde va lo de ${p.origen.codigo}.`
+    default: return null
+  }
+}
+
+/** Lo que se le pide a la API por cada producto leído. */
+export function pedidoDe(p: Paso, articuloId: string, cantidad: number, otroArticulo = false) {
+  if (falta(p)) return null
+  return { articuloId, cantidad, desdeId: p.origen?.id ?? null, haciaId: p.destino?.id ?? null, otroArticulo }
+}
+
+/** La indicación de arriba del campo. */
+export function indicacion(p: Paso): string {
+  if (p.modo === 'consultar') return 'Escaneá una ubicación o un producto.'
+  return falta(p) ?? (p.modo === 'guardar' ? `Escaneá los productos que guardás en ${p.destino!.codigo}.`
+    : p.modo === 'retirar' ? `Escaneá los productos que sacás de ${p.origen!.codigo}.`
+    : `Escaneá los productos que pasan de ${p.origen!.codigo} a ${p.destino!.codigo}.`)
+}
+
+// ——— Lecturas confiables ———
+
+/**
+ * Un identificador por lectura. `randomUUID` sólo existe en páginas seguras (https o localhost); en una red local por
+ * http se arma igual con `getRandomValues`, que existe siempre.
+ */
+export function nuevoIdLectura(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6]! & 0x0f) | 0x40
+  b[8] = (b[8]! & 0x3f) | 0x80
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+const dormir = (ms: number) => new Promise<void>(listo => setTimeout(listo, ms))
+
+/**
+ * Repite el pedido mientras el error sea de red (la respuesta no llegó). Como el pedido lleva su identificador de
+ * lectura, repetirlo nunca registra dos veces. Un error con respuesta (409, 400) no se repite.
+ */
+export async function conReintentos<T>(pedido: () => Promise<T>, esDeRed: (e: unknown) => boolean, esperas = [700, 2000, 4000], esperar = dormir): Promise<T> {
+  for (let intento = 0; ; intento++) {
+    try {
+      return await pedido()
+    } catch (e) {
+      if (!esDeRed(e) || intento >= esperas.length) throw e
+      await esperar(esperas[intento]!)
+    }
+  }
+}
+
+/** Qué resultó de una lectura: bien, mal, o quedó esperando que la persona elija algo. */
+export type ResultadoLectura = 'bien' | 'mal' | 'eleccion'
+
+/**
+ * Las lecturas de la pistola, en orden y de a una. Mientras haya una elección pendiente (la variante, «otro artículo en
+ * la gaveta», reintentar tras un corte) no se toma ninguna lectura nueva: se avisa que hay que repetirla después. Si una
+ * lectura sale mal o deja una elección pendiente, las que esperaban en la cola se descartan, con aviso.
+ */
+export class ColaDeLecturas {
+  private cola: string[] = []
+  private procesando = false
+
+  constructor(
+    private readonly procesar: (texto: string) => Promise<ResultadoLectura>,
+    /** Qué falta elegir, o null si nada. */
+    private readonly pendiente: () => string | null,
+    private readonly avisar: (texto: string) => void,
+  ) {}
+
+  private eligiendo = false
+
+  get ocupada() { return this.procesando || this.eligiendo }
+
+  /**
+   * Registra lo que se eligió (la variante, guardar igual, reintentar). Mientras tanto no entra ninguna lectura: si el
+   * pedido falla por red, la elección nueva no puede pisar a otra.
+   */
+  async elegir(accion: () => Promise<ResultadoLectura>): Promise<ResultadoLectura> {
+    if (this.ocupada) return 'mal'
+    this.eligiendo = true
+    try {
+      return await accion()
+    } finally {
+      this.eligiendo = false
+    }
+  }
+
+  async leer(texto: string): Promise<void> {
+    if (!texto) return
+    if (this.eligiendo) {
+      this.avisar(`Se está registrando lo que elegiste. La lectura «${texto}» no se tomó: repetila.`)
+      return
+    }
+    const falta = this.pendiente()
+    if (falta) {
+      this.avisar(`Falta elegir ${falta}. La lectura «${texto}» no se tomó: repetila después de elegir.`)
+      return
+    }
+    this.cola.push(texto)
+    if (this.procesando) return
+    this.procesando = true
+    try {
+      while (this.cola.length) {
+        const resultado = await this.procesar(this.cola.shift()!)
+        if (resultado === 'bien' || !this.cola.length) continue
+        const descartadas = this.cola
+        this.cola = []
+        const porque = resultado === 'eleccion' ? ' porque falta elegir' : ''
+        this.avisar(descartadas.length === 1
+          ? `Se descartó la lectura siguiente («${descartadas[0]}»)${porque}: volvé a escanearla.`
+          : `Se descartaron las ${descartadas.length} lecturas siguientes${porque}: volvé a escanearlas.`)
+      }
+    } finally {
+      this.procesando = false
+    }
+  }
+}

@@ -120,6 +120,7 @@ onBeforeUnmount(() => { window.clearTimeout(espera); window.clearTimeout(sondeo)
         <div>
           <strong>{{ a.nombre }}</strong>
           <span v-if="a.talle || a.color" class="variante">{{ [a.talle && `Talle ${a.talle}`, a.color].filter(Boolean).join(', ') }}</span>
+          <RouterLink v-if="sesion.puede('stock.ver')" :to="{ path: '/stock', query: { articulo: a.id } }" class="donde">Dónde está</RouterLink>
           <small>SKU {{ a.codigo }}<template v-if="a.codigosBarra.length">, barras {{ a.codigosBarra.join(' / ') }}</template><template v-else>, sin código de barras</template></small>
         </div>
         <div class="stock" :class="{ cero: (a.stock ?? 0) <= 0 }">
@@ -141,6 +142,7 @@ ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--linea)
 li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .75rem 0; border-bottom: 1px solid var(--linea); }
 li > div:first-child { display: grid; overflow-wrap: anywhere; }
 li small { color: var(--suave); }
+.donde { order: 9; font-size: .9rem; color: var(--acento); }
 .stock { display: grid; justify-items: end; white-space: nowrap; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .stock b { font-size: 1.25rem; }
 .cero b { color: var(--suave); font-weight: 500; }

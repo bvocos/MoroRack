@@ -2,7 +2,7 @@
 
 Sistema de depósito de Empire: dónde está cada producto, qué pedidos faltan preparar y cómo se mueve la mercadería. Lee los productos y el stock de Dux y los pedidos de Tienda Nube.
 
-**Estado:** fase 3 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones y etiquetas). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
+**Estado:** fase 4 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones, etiquetas y stock por ubicación). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
 
 ## Arquitectura
 
@@ -81,6 +81,20 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 - Se eligen por pasillo, estantería, zona o sólo las pendientes. La etiqueta de prueba lleva el código más largo posible (`P99-E99-N20-C99`) y nunca se marca.
 - **«Salieron bien»** marca sólo las tildadas. Se manda el Id y el código de cada una: si el código cambió entre imprimir y confirmar, esa no se marca y se avisa. Queda un registro de auditoría por tanda.
 
+## Stock por ubicación
+
+- **El saldo es la suma de los movimientos** (guardar, mover, retirar, deshacer). Los movimientos no se editan ni se borran: la base lo impide. Un error se corrige con otro movimiento, o deshaciendo uno propio de los últimos 10 minutos (vuelve a su lugar aunque la gaveta tenga otro artículo; queda registrado).
+- **Cantidades con hasta tres decimales** (el césped va por metro). En pantalla, con coma.
+- **Pantalla Stock:** primero la ubicación y después los productos. Si un código tiene varias variantes, hay que elegir antes de seguir escaneando. Cada lectura lleva un identificador: un reintento por un corte de wifi no cuenta dos veces. Cada lectura suma la cantidad del campo (1 de entrada); escaneando «*3» el próximo va por 3. Sirve igual para la carga inicial: una ubicación y muchos productos seguidos.
+- **Un artículo por gaveta** en racks, modulares y cajones; en las zonas se mezcla. Las mesas no tienen ubicaciones.
+- **Ubicación fija** opcional y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`). Dux no las pisa.
+- **El plano no deja inactiva una ubicación con stock**, aunque se confirme; renumerar con stock pide confirmación y el stock sigue en su lugar.
+- **Permisos:** `stock.ver` (todos), `stock.mover` (Encargado, Recepción, Armador), `stock.mezclar` y `stock.configurar` (Encargado).
+
+## Registro
+
+Fuera de Development, Entity Framework y `HttpClient` escriben sólo advertencias y errores. Cada sincronización con Dux deja una línea con el resultado, los artículos leídos y la duración.
+
 ## Migraciones
 
 ```powershell
@@ -98,6 +112,17 @@ $env:TEST_SQL_CONNECTION = "Host=localhost;Port=5435;Database=postgres;Username=
 dotnet test
 cd web; npm test
 ```
+
+- **xUnit** (`dotnet test`) y **Vitest** (`npm test`): lo que no se ve en pantalla, como permisos, cerrojos, la base y la lógica de las lecturas.
+- **Playwright** (`npm run test:e2e`, en `web/e2e`): todas las pruebas de pantalla. Arman una base temporal `mororack_e2e_*` en postgres-pruebas (nunca la base de todos los días ni Railway), compilan y levantan una API (puerto 5390), la web (5190) y un Dux falso (5391), y cargan sus propios datos: plano, usuarios por perfil y catálogo. Corren en tamaño computadora, tablet y celular; la pistola se simula escribiendo el código y Enter, también con lecturas muy seguidas. Al terminar borran la base y las contraseñas de la corrida. Si una falla, quedan la traza y la captura en `web/test-results`, con contraseñas y cookies tapadas.
+
+```powershell
+cd web
+npx playwright install chromium   # la primera vez; o $env:E2E_CANAL = "msedge" para usar el Edge instalado
+npm run test:e2e
+```
+
+En la CI corren las tres: si Playwright falla, las trazas se guardan como artefacto (`playwright-trazas`).
 
 ## Producción
 

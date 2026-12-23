@@ -1,3 +1,4 @@
+using Api.Features.Stock;
 using Api.Shared.Database;
 using Api.Shared.Permisos;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +22,25 @@ public sealed record PedidoPlano(int Version, bool ConfirmarReimpresion, DatosPl
 
 /// <summary>Una etiqueta pegada que deja de servir: cambia su código (<c>Nuevo</c>) o la ubicación deja de existir (null).</summary>
 public sealed record EtiquetaAfectada(string Anterior, string? Nuevo);
+
+/// <summary>Mercadería en una ubicación que el guardado cambia: de código (<c>Nuevo</c>) o la deja inactiva (null).</summary>
+public sealed record StockAfectado(string Codigo, string? Nuevo, string Articulo, string Nombre, string? Talle, string? Color, decimal Cantidad)
+{
+    internal static async Task<List<StockAfectado>> Armar(AppDbContext db, List<(Ubicacion Ubicacion, string Codigo, bool Activa)> tocadas,
+        List<Saldo> saldos, CancellationToken ct)
+    {
+        if (saldos.Count == 0) return [];
+        var ids = saldos.Select(s => s.ArticuloId).Distinct().ToList();
+        var articulos = await db.Articulos.AsNoTracking().Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+        var porId = tocadas.ToDictionary(t => t.Ubicacion.Id);
+        return saldos.Select(s =>
+        {
+            var (u, codigo, activa) = porId[s.UbicacionId];
+            var a = articulos[s.ArticuloId];
+            return new StockAfectado(u.Codigo, activa ? codigo : null, a.Codigo, a.Nombre, a.Talle, a.Color, s.Cantidad);
+        }).Where(s => s.Nuevo != s.Codigo).OrderBy(s => s.Codigo, StringComparer.Ordinal).ThenBy(s => s.Articulo, StringComparer.Ordinal).ToList();
+    }
+}
 
 /// <summary>
 /// El plano se lee y se guarda entero, como lo arma el editor: así se deshace y rehace en el navegador y se guarda de una
@@ -240,9 +260,29 @@ public static class PlanoEndpoints
         var deseadas = estanterias.Where(e => e.Activa).SelectMany(CodigosUbicacion.DeEstanteria)
             .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);
         var cambios = PlanUbicaciones.Calcular(await db.Ubicaciones.ToListAsync(ct), deseadas);
+
+        // Stock: con el mismo cerrojo que los movimientos, nadie guarda en una ubicación mientras se da de baja.
+        var tocadas = cambios.Modificadas.Where(m => m.Ubicacion.Activa).ToList();
+        var saldos = await Saldos.Calcular(db, tocadas.Select(m => m.Ubicacion.Id).ToList(), ct: ct);
+        var conStock = await StockAfectado.Armar(db, tocadas, saldos, ct);
+        // Lo que tiene mercadería no queda inactivo, aunque venga la confirmación: primero hay que moverla.
+        if (conStock.Where(s => s.Nuevo is null).ToList() is { Count: > 0 } bloqueadas)
+            return Results.Problem(statusCode: 409, title: "Hay mercadería en ubicaciones que quedarían inactivas. Movela antes de guardar.",
+                extensions: new Dictionary<string, object?> { ["motivo"] = "stock", ["stock"] = bloqueadas });
+        // Si sólo cambia el código, el stock sigue en la misma ubicación (va por Id): alcanza con confirmar.
+        foreach (var s in conStock.Where(s => !cambios.Afectadas.Any(a => a.Anterior == s.Codigo)).DistinctBy(s => s.Codigo))
+            cambios.Afectadas.Add(new EtiquetaAfectada(s.Codigo, s.Nuevo));
+        var bajas = tocadas.Where(m => !m.Activa).Select(m => m.Ubicacion.Id).ToList();
+        var sinFija = await db.Articulos.Where(a => a.UbicacionFijaId != null && bajas.Contains(a.UbicacionFijaId.Value)).ToListAsync(ct);
         if (cambios.Afectadas.Count > 0 && !p.ConfirmarReimpresion)
             return Results.Problem(statusCode: 409, title: "Este cambio modifica ubicaciones activas.",
-                extensions: new Dictionary<string, object?> { ["motivo"] = "reimprimir", ["etiquetas"] = cambios.Afectadas });
+                extensions: new Dictionary<string, object?>
+                {
+                    ["motivo"] = "reimprimir", ["etiquetas"] = cambios.Afectadas.OrderBy(a => a.Anterior, StringComparer.Ordinal).ToList(), ["stock"] = conStock,
+                    ["fijas"] = sinFija.Select(a => new { a.Codigo, a.Talle, a.Color, ubicacion = tocadas.First(m => m.Ubicacion.Id == a.UbicacionFijaId).Ubicacion.Codigo }),
+                });
+        // Una ubicación que deja de existir no puede seguir siendo la fija de nadie.
+        foreach (var a in sinFija) a.UbicacionFijaId = null;
 
         var resumen = new
         {

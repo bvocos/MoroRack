@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Api.Features.Productos.Dux;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Api.Tests.Dux;
 
@@ -11,6 +12,7 @@ public sealed class SincronizacionTests : IAsyncLifetime
 {
     private readonly BasePrueba datos = new();
     private readonly ServidorDuxFalso dux = new();
+    private readonly RegistroCapturado registro = new();
     private ApiPrueba api = null!;
     private HttpClient admin = null!;
 
@@ -22,6 +24,7 @@ public sealed class SincronizacionTests : IAsyncLifetime
         {
             s.AddHttpClient<DuxCliente>().ConfigurePrimaryHttpMessageHandler(() => dux);
             s.AddSingleton<EsperaDux>(new EsperaRegistrada());
+            s.AddSingleton<ILoggerProvider>(registro);
         });
         admin = await api.Sesion("admin");
     }
@@ -104,6 +107,50 @@ public sealed class SincronizacionTests : IAsyncLifetime
         await Sincronizar();
         Assert.Equal(idB, await Id("B"));
         Assert.Equal(0, (await Sincronizar()).GetProperty("cambiados").GetInt32());
+    }
+
+    [Fact]
+    public async Task La_sincronizacion_no_pisa_la_ubicacion_fija_ni_la_marca_de_no_se_guarda()
+    {
+        if (!datos.Disponible) return;
+        dux.Items.Add(ServidorDuxFalso.Item("FIJO", 100, 1, "Con lugar propio"));
+        dux.Items.Add(ServidorDuxFalso.Item("ENVIO", 100, 0, "Envío a domicilio"));
+        await Conectar();
+        async Task<JsonElement> Articulo(string codigo) => (await admin.GetFromJsonAsync<JsonElement>($"/api/stock/lectura?codigo={codigo}")).GetProperty("articulos")[0];
+        var version = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("version").GetInt32();
+        var rack = new { id = Guid.NewGuid(), pasillo = 1, numero = 1, x = 2, y = 2, rotacion = 0, ancho = 1.5, profundidad = 0.5, alto = 2, niveles = 1, posicionesPorNivel = 1 };
+        var plano = new { nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisOpacidad = 0.5 };
+        (await admin.PutAsJsonAsync("/api/deposito", new { version, confirmarReimpresion = true, plano, estanterias = new[] { rack } })).EnsureSuccessStatusCode();
+        var nivel = (await admin.GetFromJsonAsync<JsonElement[]>("/api/deposito/ubicaciones"))![0].GetProperty("id").GetGuid();
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{(await Articulo("FIJO")).GetProperty("id")}/configuracion", new { ubicacionFijaId = nivel, noSeGuarda = false })).EnsureSuccessStatusCode();
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{(await Articulo("ENVIO")).GetProperty("id")}/configuracion", new { ubicacionFijaId = (Guid?)null, noSeGuarda = true })).EnsureSuccessStatusCode();
+
+        dux.Poner(ServidorDuxFalso.Item("FIJO", 100, 8, "Con lugar propio, nuevo nombre"));
+        dux.Poner(ServidorDuxFalso.Item("ENVIO", 100, 5, "Envío a domicilio"));
+        Assert.Equal(2, (await Sincronizar()).GetProperty("cambiados").GetInt32());
+        var fijo = await Articulo("FIJO");
+        Assert.Equal((8m, nivel), (fijo.GetProperty("stockDux").GetDecimal(), fijo.GetProperty("ubicacionFija").GetProperty("id").GetGuid()));
+        Assert.True((await Articulo("ENVIO")).GetProperty("noSeGuarda").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Cada_sincronizacion_deja_una_sola_linea_con_resultado_leidos_y_duracion()
+    {
+        if (!datos.Disponible) return;
+        for (var i = 0; i < 60; i++) dux.Items.Add(ServidorDuxFalso.Item($"L{i:D2}", 100, 1));
+        await Conectar();
+        dux.Fallar(p => p.Ruta == "v2/items" && p.Offset == 50, _ => ServidorDuxFalso.Error(HttpStatusCode.InternalServerError, "ERROR", "Se cayó"));
+        await Sincronizar();
+
+        var lineas = registro.Lineas.Where(l => l.Categoria == typeof(SincronizadorDux).FullName).ToList();
+        Assert.Equal(2, lineas.Count);
+        Assert.Equal(LogLevel.Information, lineas[0].Nivel);
+        Assert.Matches(@"^Sincronización con Dux \(.+\): exitosa, 60 artículos leídos en \d+[.,]\d s", lineas[0].Mensaje);
+        Assert.Equal(LogLevel.Warning, lineas[1].Nivel);
+        Assert.Matches(@"^Sincronización con Dux \(.+\): fallida, 0 artículos leídos en \d+[.,]\d s\. .*Se cayó", lineas[1].Mensaje);
+        // Fuera de Development, ni las consultas a la base ni cada pedido a Dux van al registro.
+        Assert.DoesNotContain(registro.Lineas, l => l.Nivel < LogLevel.Warning &&
+            (l.Categoria.StartsWith("Microsoft.EntityFrameworkCore") || l.Categoria.StartsWith("System.Net.Http.HttpClient")));
     }
 
     [Fact]

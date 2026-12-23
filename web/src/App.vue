@@ -12,6 +12,7 @@ const conMenu = computed(() => persona.value !== null && !persona.value.debeCamb
 const menu = computed(() => [
   { a: '/', texto: 'Inicio', visible: true },
   { a: '/productos', texto: 'Productos', visible: sesion.puede('productos.ver') },
+  { a: '/stock', texto: 'Stock', visible: sesion.puede('stock.ver') },
   { a: '/deposito', texto: 'Depósito', visible: sesion.puede('deposito.ver') },
   { a: '/dux', texto: 'Dux', visible: sesion.esAdministrador() },
   { a: '/usuarios', texto: 'Usuarios', visible: sesion.esAdministrador() },
