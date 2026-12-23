@@ -6,10 +6,11 @@ namespace Api.Features.Deposito;
 
 /// <param name="Contorno">La forma real, en orden. Null: el rectángulo de ancho por largo. Con contorno, ancho y largo salen de sus puntos.</param>
 public sealed record DatosPlano(string? Nombre, double Ancho, double Largo, double Alto, double CroquisEscala, double CroquisX, double CroquisY, double CroquisOpacidad,
-    List<Punto>? Contorno = null);
+    List<Punto>? Contorno = null, List<List<Punto>>? Exclusiones = null);
 public sealed record DatosSector(Guid Id, string? Nombre, string? Color, double X, double Y, double Ancho, double Largo, double Rotacion);
 public sealed record DatosEstanteria(Guid Id, int Pasillo, int Numero, double X, double Y, double Rotacion, double Ancho, double Profundidad, double Alto,
-    int Niveles, int PosicionesPorNivel, Guid? SectorId);
+    int Niveles, int PosicionesPorNivel, Guid? SectorId, double? AnchoUtilCm = null, double? AlturaUtilCm = null,
+    DistribucionRack? Distribucion = null, Mobiliario? Mueble = null);
 public sealed record DatosZona(Guid Id, TipoZona Tipo, string? Nombre, string? Codigo, double X, double Y, double Ancho, double Largo, double Rotacion);
 
 /// <param name="Version">La que se leyó. Si alguien guardó después, 409 y no se cambia nada.</param>
@@ -50,14 +51,22 @@ public static class PlanoEndpoints
             version = plano?.Version ?? 0,
             plano = plano is null ? null : new
             {
-                plano.Nombre, plano.Ancho, plano.Largo, plano.Alto, plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad,
+                plano.Nombre,
+                plano.Ancho,
+                plano.Largo,
+                plano.Alto,
+                plano.CroquisEscala,
+                plano.CroquisX,
+                plano.CroquisY,
+                plano.CroquisOpacidad,
                 contorno = Contorno.Leer(plano.Contorno),
+                exclusiones = Perimetro.Leer(plano.Exclusiones),
             },
             croquis = plano?.CroquisTipo is null ? null : new { tipo = plano.CroquisTipo, anchoPx = plano.CroquisAnchoPx, altoPx = plano.CroquisAltoPx, huella = plano.CroquisHuella },
             sectores = await db.Sectores.AsNoTracking().OrderBy(s => s.Nombre)
                 .Select(s => new DatosSector(s.Id, s.Nombre, s.Color, s.X, s.Y, s.Ancho, s.Largo, s.Rotacion)).ToListAsync(ct),
             estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).OrderBy(e => e.Pasillo).ThenBy(e => e.Numero)
-                .Select(e => new DatosEstanteria(e.Id, e.Pasillo, e.Numero, e.X, e.Y, e.Rotacion, e.Ancho, e.Profundidad, e.Alto, e.Niveles, e.PosicionesPorNivel, e.SectorId))
+                .Select(e => new DatosEstanteria(e.Id, e.Pasillo, e.Numero, e.X, e.Y, e.Rotacion, e.Ancho, e.Profundidad, e.Alto, e.Niveles, e.PosicionesPorNivel, e.SectorId, e.AnchoUtilCm, e.AlturaUtilCm, DistribucionRack.Leer(e.DistribucionInterna), Mobiliario.Leer(e.ConfiguracionMueble)))
                 .ToListAsync(ct),
             zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).OrderBy(z => z.Codigo)
                 .Select(z => new DatosZona(z.Id, z.Tipo, z.Nombre, z.Codigo, z.X, z.Y, z.Ancho, z.Largo, z.Rotacion)).ToListAsync(ct),
@@ -98,6 +107,9 @@ public static class PlanoEndpoints
         if (!double.IsFinite(plano.CroquisOpacidad) || plano.CroquisOpacidad is < 0 or > 1) Error("plano.croquis", "La opacidad del croquis va de 0 a 1.");
 
         var sectores = p.Sectores ?? [];
+        if (errores.ContainsKey("plano.contorno")) return Cerrar();
+        var perimetro = new Perimetro();
+        if (perimetro.Preparar(plano, MedidaMaxima) is { } problema) { Error("plano.exclusiones", problema); return Cerrar(); }
         var estanterias = p.Estanterias ?? [];
         var zonas = p.Zonas ?? [];
         var ids = sectores.Select(s => s.Id).Concat(estanterias.Select(e => e.Id)).Concat(zonas.Select(z => z.Id)).ToList();
@@ -118,10 +130,27 @@ public static class PlanoEndpoints
             var codigo = CodigosUbicacion.DeEstanteria(Math.Clamp(e.Pasillo, 0, 99), Math.Clamp(e.Numero, 0, 99));
             if (e.Pasillo is < 1 or > CodigosUbicacion.MaximoPasillo || e.Numero is < 1 or > CodigosUbicacion.MaximoNumero)
                 Error("estanterias", $"El pasillo y el número de estantería van de 1 a 99 ({codigo}).");
-            if (e.Niveles is < 1 or > CodigosUbicacion.MaximoNiveles) Error("estanterias", $"{codigo}: los niveles van de 1 a {CodigosUbicacion.MaximoNiveles}.");
-            if (e.PosicionesPorNivel is < 1 or > CodigosUbicacion.MaximoPosiciones) Error("estanterias", $"{codigo}: las posiciones por nivel van de 1 a {CodigosUbicacion.MaximoPosiciones}.");
+            if (e.Mueble is { } mueble && !mueble.Valido()) Error("estanterias", $"{codigo}: configuración de mobiliario inválida.");
+            if (e.Mueble?.Almacena == false)
+            {
+                if (e.Niveles != 0 || e.PosicionesPorNivel != 0 || e.Distribucion != null || e.AnchoUtilCm != null || e.AlturaUtilCm != null)
+                    Error("estanterias", $"{codigo}: una mesa no admite posiciones de almacenamiento.");
+            }
+            else
+            {
+                if (e.Niveles is < 1 or > CodigosUbicacion.MaximoNiveles) Error("estanterias", $"{codigo}: los niveles van de 1 a {CodigosUbicacion.MaximoNiveles}.");
+                if (e.PosicionesPorNivel is < 1 or > CodigosUbicacion.MaximoPosiciones) Error("estanterias", $"{codigo}: las posiciones por nivel van de 1 a {CodigosUbicacion.MaximoPosiciones}.");
+            }
             if (!Coordenada(e.X) || !Coordenada(e.Y) || !double.IsFinite(e.Rotacion) || !Medida(e.Ancho, 50) || !Medida(e.Profundidad, 50) || !Medida(e.Alto, AltoMaximo))
                 Error("estanterias", $"{codigo}: las medidas no son válidas.");
+            else if (!perimetro.Admite(e with { Rotacion = Giro(e.Rotacion) }))
+                Error("estanterias", $"{codigo}: el mueble sale del perímetro o invade una exclusión.");
+            if (e.AnchoUtilCm is double ancho && (!double.IsFinite(ancho) || ancho <= 0))
+                Error("estanterias", $"{codigo}: el ancho útil debe ser mayor que cero.");
+            if (e.AlturaUtilCm is double altura && (!double.IsFinite(altura) || altura <= 0))
+                Error("estanterias", $"{codigo}: la altura útil debe ser mayor que cero.");
+            if (e.Distribucion is { } distribucion && !distribucion.Valida())
+                Error("estanterias", $"{codigo}: revisá la distribución interna y sus medidas positivas.");
             if (e.SectorId is { } sector && !idsSectores.Contains(sector)) Error("estanterias", $"{codigo}: el sector no existe.");
         }
         foreach (var repetida in estanterias.GroupBy(e => (e.Pasillo, e.Numero)).Where(g => g.Count() > 1))
@@ -162,6 +191,7 @@ public static class PlanoEndpoints
         plano.Nombre = d.Nombre!.Trim();
         var contorno = d.Contorno is null ? null : Contorno.Redondear(d.Contorno);
         plano.Contorno = Contorno.AGuardar(contorno);
+        plano.Exclusiones = Perimetro.Serializar(d.Exclusiones);
         (plano.Ancho, plano.Largo, plano.Alto) = contorno is null ? (d.Ancho, d.Largo, d.Alto) : (contorno.Max(c => c.X), contorno.Max(c => c.Y), d.Alto);
         (plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad) = (d.CroquisEscala, d.CroquisX, d.CroquisY, d.CroquisOpacidad);
 
@@ -182,12 +212,17 @@ public static class PlanoEndpoints
         foreach (var e in pedidasEstanterias.Values)
         {
             var estanteria = estanterias.FirstOrDefault(x => x.Id == e.Id);
+            if (estanteria != null && (Mobiliario.Leer(estanteria.ConfiguracionMueble)?.Tipo ?? TipoMueble.Rack) != (e.Mueble?.Tipo ?? TipoMueble.Rack))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["El tipo de un mueble existente no se puede cambiar."] });
             if (estanteria is null) { db.Add(estanteria = new Estanteria { Id = e.Id }); estanterias.Add(estanteria); }
+            estanteria.ConfiguracionMueble = e.Mueble?.Serializar();
             estanteria.Activa = true;
             (estanteria.Pasillo, estanteria.Numero, estanteria.Niveles, estanteria.PosicionesPorNivel, estanteria.SectorId) =
                 (e.Pasillo, e.Numero, e.Niveles, e.PosicionesPorNivel, e.SectorId);
             (estanteria.X, estanteria.Y, estanteria.Rotacion) = (e.X, e.Y, Giro(e.Rotacion));
             (estanteria.Ancho, estanteria.Profundidad, estanteria.Alto) = (e.Ancho, e.Profundidad, e.Alto);
+            (estanteria.AnchoUtilCm, estanteria.AlturaUtilCm) = (e.AnchoUtilCm, e.AlturaUtilCm);
+            if (e.Distribucion is not null) estanteria.DistribucionInterna = e.Distribucion.Serializar();
         }
 
         var zonas = await db.Zonas.ToListAsync(ct);
@@ -206,7 +241,7 @@ public static class PlanoEndpoints
             .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);
         var cambios = PlanUbicaciones.Calcular(await db.Ubicaciones.ToListAsync(ct), deseadas);
         if (cambios.Afectadas.Count > 0 && !p.ConfirmarReimpresion)
-            return Results.Problem(statusCode: 409, title: "Este cambio modifica etiquetas que ya están pegadas.",
+            return Results.Problem(statusCode: 409, title: "Este cambio modifica ubicaciones activas.",
                 extensions: new Dictionary<string, object?> { ["motivo"] = "reimprimir", ["etiquetas"] = cambios.Afectadas });
 
         var resumen = new
@@ -252,8 +287,9 @@ public static class PlanUbicaciones
             var activa = deseada is not null;
             if (codigo == u.Codigo && activa == u.Activa) continue;
             modificadas.Add((u, codigo, activa));
-            // La etiqueta pegada era la vigente y deja de serlo.
-            if (u.Activa && u.CodigoImpreso is not null && u.CodigoImpreso == u.Codigo) afectadas.Add(new(u.Codigo, activa ? codigo : null));
+            // También confirmar los cambios del rack aunque la etiqueta no esté impresa.
+            if (u.Activa && (u.EstanteriaId != null || u.CodigoImpreso == u.Codigo))
+                afectadas.Add(new(u.Codigo, activa ? codigo : null));
         }
         foreach (var d in deseadas.Values.Where(d => !porClave.ContainsKey(d.Clave)))
             nuevas.Add(new Ubicacion { EstanteriaId = d.EstanteriaId, ZonaId = d.ZonaId, Nivel = d.Nivel, Posicion = d.Posicion, Codigo = d.Codigo });

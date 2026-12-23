@@ -184,15 +184,49 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         return await api.Sesion(usuario, Provisoria);
     }
 
+    [Fact]
+    public async Task Perimetro_rechaza_invasiones_sin_modificar_la_version()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        var version = await Version(admin);
+        var id = Guid.NewGuid();
+        object En(double x, double giro) => new
+        {
+            version,
+            confirmarReimpresion = true,
+            plano = new
+            {
+                nombre = "Planta",
+                ancho = 10,
+                largo = 10,
+                alto = 4,
+                croquisEscala = 0.02,
+                croquisOpacidad = 0.5,
+                exclusiones = new[] { new Punto[] { new(4, 2), new(4.2, 2), new(4.2, 2.2), new(4, 2.2) } },
+            },
+            estanterias = new[] { new { id, pasillo = 1, numero = 1, x, y = 2, rotacion = giro, ancho = 3, profundidad = 1, alto = 2, niveles = 1, posicionesPorNivel = 1 } },
+        };
+        version = await GuardarBien(admin, En(0.5, 90));
+        foreach (var intento in new[] { En(0.5, 0), En(3, 0), En(10, 45) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Guardar(admin, intento)).StatusCode);
+        Assert.Equal(version, await Version(admin));
+        var plano = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("plano");
+        Assert.Equal(4, plano.GetProperty("exclusiones")[0].GetArrayLength());
+    }
+
     private static object Estanteria(Guid id, int pasillo, int numero, int niveles = 3, int posiciones = 1, double x = 2) =>
         new { id, pasillo, numero, x, y = 2, rotacion = 0, ancho = 1.5, profundidad = 0.5, alto = 2, niveles, posicionesPorNivel = posiciones, sectorId = SectorTenis };
 
     private static object Pedido(int version, IEnumerable<object>? estanterias = null, IEnumerable<object>? zonas = null, bool confirmar = false) => new
     {
-        version, confirmarReimpresion = confirmar,
+        version,
+        confirmarReimpresion = confirmar,
         plano = new { nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5 },
         sectores = new[] { new { id = SectorTenis, nombre = "Tenis", color = "#2e7d32", x = 5, y = 5, ancho = 6, largo = 4, rotacion = 0 } },
-        estanterias = estanterias ?? [], zonas = zonas ?? [],
+        estanterias = estanterias ?? [],
+        zonas = zonas ?? [],
     };
 
     private static async Task<int> Version(HttpClient c) => (await c.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("version").GetInt32();
@@ -241,7 +275,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
             Assert.Equal(HttpStatusCode.Forbidden, (await c.PutAsync("/api/deposito/croquis?version=0", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
         }
         var leida = await Version(encargado);
-        await GuardarBien(encargado, Pedido(leida));
+        await GuardarBien(encargado, Pedido(leida, confirmar: true));
         Assert.Equal(leida + 1, await Version(consulta));
     }
 
@@ -255,36 +289,36 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         var zona = Guid.NewGuid();
         var cuarentena = new { id = zona, tipo = "Cuarentena", nombre = "Cuarentena", codigo = "CUARENTENA", x = 18, y = 10, ancho = 2, largo = 2, rotacion = 0 };
 
-        var v = await GuardarBien(admin, Pedido(await Version(admin), [Estanteria(id, 1, 1, niveles: 3)], [cuarentena]));
+        var v = await GuardarBien(admin, Pedido(await Version(admin), [Estanteria(id, 1, 1, niveles: 3)], [cuarentena], confirmar: true));
         var primeras = await Activas(admin);
         Assert.Equal(["CUARENTENA", "P01-E01-N01", "P01-E01-N02", "P01-E01-N03"], primeras.Keys.Order(StringComparer.Ordinal));
 
         // Cambia el pasillo: mismas ubicaciones, otro código.
-        v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 3)], [cuarentena]));
+        v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 3)], [cuarentena], confirmar: true));
         var movidas = await Activas(admin);
         Assert.Equal(primeras["P01-E01-N02"], movidas["P02-E01-N02"]);
         Assert.Equal(primeras["CUARENTENA"], movidas["CUARENTENA"]);
 
         // Dos posiciones por nivel: las que había son la C01 y se agregan las C02.
-        v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 3, posiciones: 2)], [cuarentena]));
+        v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 3, posiciones: 2)], [cuarentena], confirmar: true));
         var conPosiciones = await Activas(admin);
         Assert.Equal(7, conPosiciones.Count);
         Assert.Equal(primeras["P01-E01-N03"], conPosiciones["P02-E01-N03-C01"]);
 
         // Menos niveles: el de arriba queda inactivo, no se borra.
-        v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 2, posiciones: 2)], [cuarentena]));
+        v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 2, posiciones: 2)], [cuarentena], confirmar: true));
         Assert.Equal(5, (await Activas(admin)).Count);
         Assert.Equal(7, (await TodasEnLaBase(api, id, zona)).Count);
 
         // Sin la estantería ni la zona: todo inactivo y todo sigue en la base.
-        v = await GuardarBien(admin, Pedido(v));
+        v = await GuardarBien(admin, Pedido(v, confirmar: true));
         Assert.Empty(await Activas(admin));
         var todas = await TodasEnLaBase(api, id, zona);
         Assert.Equal(7, todas.Count);
         Assert.All(todas, u => Assert.False(u.Activa));
 
         // Vuelve: las mismas ubicaciones, reactivadas.
-        await GuardarBien(admin, Pedido(v, [Estanteria(id, 1, 1, niveles: 3)], [cuarentena]));
+        await GuardarBien(admin, Pedido(v, [Estanteria(id, 1, 1, niveles: 3)], [cuarentena], confirmar: true));
         var otraVez = await Activas(admin);
         Assert.Equal(primeras["P01-E01-N01"], otraVez["P01-E01-N01"]);
         Assert.Equal(primeras["CUARENTENA"], otraVez["CUARENTENA"]);
@@ -306,9 +340,9 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.Equal(HttpStatusCode.BadRequest, (await Guardar(admin, Pedido(v, zonas: zonasRepetidas))).StatusCode);
         Assert.Equal(v, await Version(admin));
 
-        v = await GuardarBien(admin, Pedido(v, [Estanteria(a, 1, 1), Estanteria(b, 1, 2, x: 5)]));
+        v = await GuardarBien(admin, Pedido(v, [Estanteria(a, 1, 1), Estanteria(b, 1, 2, x: 5)], confirmar: true));
         var antes = await Activas(admin);
-        await GuardarBien(admin, Pedido(v, [Estanteria(a, 1, 2), Estanteria(b, 1, 1, x: 5)]));
+        await GuardarBien(admin, Pedido(v, [Estanteria(a, 1, 2), Estanteria(b, 1, 1, x: 5)], confirmar: true));
         var despues = await Activas(admin);
         Assert.Equal(antes["P01-E01-N01"], despues["P01-E02-N01"]);
         Assert.Equal(antes["P01-E02-N01"], despues["P01-E01-N01"]);
@@ -323,7 +357,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         var otro = await Persona(api, admin, "encargado-version", "encargado");
         var leida = await Version(admin);
 
-        await GuardarBien(otro, Pedido(leida, [Estanteria(Guid.NewGuid(), 5, 1)]));
+        await GuardarBien(otro, Pedido(leida, [Estanteria(Guid.NewGuid(), 5, 1)], confirmar: true));
         var tarde = await Guardar(admin, Pedido(leida, [Estanteria(Guid.NewGuid(), 6, 1)]));
         Assert.Equal(HttpStatusCode.Conflict, tarde.StatusCode);
         Assert.Equal("version", (await tarde.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("motivo").GetString());
@@ -342,10 +376,13 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         var admin = await api.Sesion("admin");
         object ConContorno(int version, object? contorno) => new
         {
-            version, confirmarReimpresion = true,
+            version,
+            confirmarReimpresion = true,
             // El ancho y el largo que manda no cuentan: salen del contorno.
             plano = new { nombre = "Depósito", ancho = 1, largo = 1, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5, contorno },
-            sectores = Array.Empty<object>(), estanterias = Array.Empty<object>(), zonas = Array.Empty<object>(),
+            sectores = Array.Empty<object>(),
+            estanterias = Array.Empty<object>(),
+            zonas = Array.Empty<object>(),
         };
 
         var cruzado = await Guardar(admin, ConContorno(await Version(admin), new[] { new { x = 0, y = 0 }, new { x = 4, y = 4 }, new { x = 4, y = 0 }, new { x = 0, y = 4 } }));
@@ -372,7 +409,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         }
 
         // Un cliente viejo, que no conoce el contorno: vuelve a ser el rectángulo que manda.
-        await GuardarBien(admin, Pedido(version));
+        await GuardarBien(admin, Pedido(version, confirmar: true));
         plano = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("plano");
         Assert.Equal(JsonValueKind.Null, plano.GetProperty("contorno").ValueKind);
         Assert.Equal((20.0, 12.0), (plano.GetProperty("ancho").GetDouble(), plano.GetProperty("largo").GetDouble()));
@@ -441,13 +478,98 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
     }
 
     [Fact]
+    public async Task Mobiliario_conserva_rack_historico_y_solo_genera_ubicaciones_de_almacenamiento()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        var rack = Estanteria(Guid.NewGuid(), 1, 1);
+        var v = await GuardarBien(admin, Pedido(await Version(admin), [rack], confirmar: true));
+        var originales = await Activas(admin);
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        object Pieza(int i, object mueble, int niveles = 2, int posicionesPorNivel = 3) => new
+        {
+            id = ids[i],
+            pasillo = 1,
+            numero = i + 2,
+            x = 5 + 2 * i,
+            y = 2,
+            ancho = 1.7,
+            alto = 1.2,
+            profundidad = 0.6,
+            niveles,
+            posicionesPorNivel,
+            mueble
+        };
+        var modular = Pieza(0, new { tipo = "Modular" });
+        var opciones = new { tipo = "Mesa", colorSuperficie = "#1745ac", estanteInferior = true };
+        var mesa = Pieza(1, opciones, 0, 0);
+        object Cajones(bool mostrar) => Pieza(2, new { tipo = "Cajones", mostrarCajones = mostrar });
+        v = await GuardarBien(admin, Pedido(v, [rack, modular, mesa, Cajones(true)]));
+        var actuales = await Activas(admin);
+        Assert.Equal(originales.Count + 12, actuales.Count);
+        foreach (var (codigo, id) in originales) Assert.Equal(id, actuales[codigo]);
+        Assert.DoesNotContain(actuales.Keys, k => k.StartsWith("P01-E03"));
+        var muebles = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("estanterias");
+        Assert.Equal("Modular", muebles[1].GetProperty("mueble").GetProperty("tipo").GetString());
+        Assert.Equal("#1745ac", muebles[2].GetProperty("mueble").GetProperty("colorSuperficie").GetString());
+        Assert.True(muebles[2].GetProperty("mueble").GetProperty("estanteInferior").GetBoolean());
+        v = await GuardarBien(admin, Pedido(v, [rack, modular, Cajones(false)]));
+        var despues = await Activas(admin);
+        foreach (var (codigo, id) in actuales) Assert.Equal(id, despues[codigo]);
+        foreach (var invalida in new[] { Pieza(1, opciones), Pieza(0, opciones, 0, 0), Pieza(1, new { tipo = "Mesa", colorSuperficie = "azul", estanteInferior = false }, 0, 0) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Guardar(admin, Pedido(v, [invalida]))).StatusCode);
+        Assert.Equal(v, await Version(admin));
+    }
+
+    [Fact]
+    public async Task Distribucion_independiente_conserva_medidas_ids_y_avisa_antes_de_reducir()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        var id = Guid.NewGuid();
+        object Rack(int niveles, int posiciones, double altura) => new
+        {
+            id,
+            pasillo = 1,
+            numero = 1,
+            x = 5,
+            y = 2,
+            ancho = 8.5,
+            alto = 2,
+            profundidad = 1.2,
+            niveles,
+            posicionesPorNivel = posiciones,
+            anchoUtilCm = 840,
+            alturaUtilCm = 30,
+            distribucion = new { largoEspacioM = 1.6, ajustes = new[] { new { nivel = 2, posicion = 3, anchoUtilCm = 0.001, alturaUtilCm = altura } } }
+        };
+        var v = await GuardarBien(admin, Pedido(await Version(admin), [Rack(4, 3, 20)], confirmar: true));
+        var originales = await Activas(admin);
+        v = await GuardarBien(admin, Pedido(v, [Rack(6, 5, 0.00001)]));
+        var actuales = await Activas(admin);
+        Assert.Equal(30, actuales.Count);
+        foreach (var (codigo, clave) in originales) Assert.Equal(clave, actuales[codigo]);
+        var rack = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("estanterias")[0];
+        Assert.Equal(8.5, rack.GetProperty("ancho").GetDouble());
+        Assert.Equal(2, rack.GetProperty("alto").GetDouble());
+        Assert.Equal(1.2, rack.GetProperty("profundidad").GetDouble());
+        Assert.Equal(0.00001, rack.GetProperty("distribucion").GetProperty("ajustes")[0].GetProperty("alturaUtilCm").GetDouble());
+        Assert.Equal(HttpStatusCode.BadRequest, (await Guardar(admin, Pedido(v, [Rack(6, 5, 0)]))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Guardar(admin, Pedido(v, [Rack(4, 3, 20)]))).StatusCode);
+        Assert.Equal(v, await Version(admin));
+        Assert.Equal(30, (await Activas(admin)).Count);
+    }
+
+    [Fact]
     public async Task Antes_de_cambiar_codigos_ya_impresos_avisa_cuales_hay_que_reimprimir()
     {
         if (!datos.Disponible) return;
         await using var api = new ApiPrueba(datos.Conexion);
         var admin = await api.Sesion("admin");
         var id = Guid.NewGuid();
-        var v = await GuardarBien(admin, Pedido(await Version(admin), [Estanteria(id, 7, 1, niveles: 2)]));
+        var v = await GuardarBien(admin, Pedido(await Version(admin), [Estanteria(id, 7, 1, niveles: 2)], confirmar: true));
         await using (var scope = api.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -479,7 +601,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         // Si nadie guardó todavía el plano, no hay dónde apoyar el croquis.
         if (await Version(admin) == 0)
             Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsync("/api/deposito/croquis?version=0", new ByteArrayContent(FormatoImagenTests.Png(10, 10)))).StatusCode);
-        await GuardarBien(admin, Pedido(await Version(admin)));
+        await GuardarBien(admin, Pedido(await Version(admin), confirmar: true));
 
         async Task<HttpStatusCode> Subir(byte[] contenido, string tipo)
         {
@@ -526,7 +648,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         await using var api = new ApiPrueba(datos.Conexion);
         var admin = await api.Sesion("admin");
         var otro = await Persona(api, admin, "encargado-croquis", "encargado");
-        var v = await GuardarBien(admin, Pedido(await Version(admin)));
+        var v = await GuardarBien(admin, Pedido(await Version(admin), confirmar: true));
 
         // El otro abrió el plano en la versión v; el administrador sube un croquis.
         var subida = await admin.PutAsync($"/api/deposito/croquis?version={v}", new ByteArrayContent(FormatoImagenTests.Png(2000, 1000)));

@@ -79,7 +79,7 @@ public static class Contorno
         Math.Min(a.Y, b.Y) - Tolerancia <= p.Y && p.Y <= Math.Max(a.Y, b.Y) + Tolerancia;
 
     /// <summary>Si dos segmentos tienen algún punto en común, aunque sea un extremo.</summary>
-    private static bool SeTocan(Punto a1, Punto a2, Punto b1, Punto b2)
+    internal static bool SeTocan(Punto a1, Punto a2, Punto b1, Punto b2)
     {
         var (d1, d2, d3, d4) = (Cruz(b1, b2, a1), Cruz(b1, b2, a2), Cruz(a1, a2, b1), Cruz(a1, a2, b2));
         if (((d1 > Tolerancia && d2 < -Tolerancia) || (d1 < -Tolerancia && d2 > Tolerancia)) &&

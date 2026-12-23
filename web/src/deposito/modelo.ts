@@ -1,3 +1,6 @@
+import { perimetro, preparar } from './perimetro'
+import { almacena, copiarMueble, type Configuracion } from './mobiliario'
+import type { Distribucion } from './modulosRack'
 import { errorContorno, quedaFuera } from './contorno'
 
 /**
@@ -16,6 +19,7 @@ export interface DatosPlano {
   croquisOpacidad: number
   /** La forma real, si no es un rectángulo: los puntos en orden. Con contorno, ancho y largo salen de sus puntos. */
   contorno?: Punto[] | null
+  exclusiones?: Punto[][] | null
 }
 
 export interface Croquis { tipo: string; anchoPx: number; altoPx: number; huella: string }
@@ -28,7 +32,9 @@ export type TipoZona = 'Recepcion' | 'Embalaje' | 'Cuarentena' | 'Salon'
 
 export interface Zona extends Rectangulo { id: string; tipo: TipoZona; nombre: string; codigo: string }
 
-export interface Estanteria {
+// Contrato físico compartido. El nombre Estanteria se conserva en la API histórica.
+export interface MuebleFisico {
+  mueble?: Configuracion | null
   id: string
   pasillo: number
   numero: number
@@ -39,9 +45,15 @@ export interface Estanteria {
   ancho: number
   profundidad: number
   alto: number
+  sectorId: string | null
+}
+
+export interface Estanteria extends MuebleFisico {
   niveles: number
   posicionesPorNivel: number
-  sectorId: string | null
+  distribucion?: Distribucion | null
+  anchoUtilCm?: number | null
+  alturaUtilCm?: number | null
 }
 
 export interface Documento { plano: DatosPlano; sectores: Sector[]; estanterias: Estanteria[]; zonas: Zona[] }
@@ -152,14 +164,25 @@ export function avisos(d: Documento): Aviso[] {
   for (const [codigo, repetidas] of porZona)
     if (repetidas.length > 1) lista.push({ tipo: 'repetido', texto: `Hay ${repetidas.length} zonas con el código ${codigo}.`, ids: repetidas.map((z) => z.id) })
 
-  for (let i = 0; i < d.estanterias.length; i++)
-    for (let j = i + 1; j < d.estanterias.length; j++) {
-      const [a, b] = [d.estanterias[i]!, d.estanterias[j]!]
+  // Descartar pares distantes antes del SAT. Con 2000 muebles se
+  // evitarán hasta 1.999.000 pruebas de rectángulos girados por edición.
+  const cajas = d.estanterias.map(e => {
+    const vertices = esquinas(rectanguloDe(e))
+    const xs = vertices.map(p => p.x), ys = vertices.map(p => p.y)
+    return { e, izq: Math.min(...xs), der: Math.max(...xs), min: Math.min(...ys), max: Math.max(...ys) }
+  }).sort((a,b) => a.izq - b.izq)
+  for (let i = 0; i < cajas.length; i++)
+    for (let j = i + 1; j < cajas.length; j++) {
+      const u = cajas[i]!, v = cajas[j]!
+      if (u.der <= v.izq) break
+      if (u.max <= v.min || v.max <= u.min) continue
+      const a = u.e, b = v.e
       if (seSuperponen(rectanguloDe(a), rectanguloDe(b)))
         lista.push({ tipo: 'superpuestas', texto: `${codigoEstanteria(a)} y ${codigoEstanteria(b)} se superponen.`, ids: [a.id, b.id] })
     }
+  const planta = perimetro(d.plano)
   for (const e of d.estanterias)
-    if (fueraDelPlano(rectanguloDe(e), d.plano)) lista.push({ tipo: 'fuera', texto: `${codigoEstanteria(e)} queda fuera del plano.`, ids: [e.id] })
+    if (!preparar(planta, e).valida(e)) lista.push({ tipo: 'fuera', texto: `${codigoEstanteria(e)} queda fuera del plano o invade una exclusión.`, ids: [e.id] })
   for (const z of d.zonas) if (fueraDelPlano(z, d.plano)) lista.push({ tipo: 'fuera', texto: `La zona ${z.nombre} queda fuera del plano.`, ids: [z.id] })
   for (const s of d.sectores) if (fueraDelPlano(s, d.plano)) lista.push({ tipo: 'fuera', texto: `El sector ${s.nombre} queda fuera del plano.`, ids: [s.id] })
   return lista
@@ -185,7 +208,7 @@ export function desplazar(e: Estanteria, distancia: number): Punto {
  */
 export function fila(base: Estanteria, cantidad: number, separacion: number, nuevoId: () => string): Estanteria[] {
   return Array.from({ length: Math.max(0, cantidad - 1) }, (_, i) => ({
-    ...base,
+    ...copiarMueble(base),
     id: nuevoId(),
     numero: base.numero + i + 1,
     ...desplazar(base, (i + 1) * (base.ancho + separacion)),
@@ -206,7 +229,7 @@ export function calibrar(croquis: { x: number; y: number; escala: number }, p1: 
   return { escala, x: p1.x - px.x * escala, y: p1.y - px.y * escala }
 }
 
-export const ubicacionesDe = (e: Pick<Estanteria, 'niveles' | 'posicionesPorNivel'>) => e.niveles * e.posicionesPorNivel
+export const ubicacionesDe = (e: Pick<Estanteria, 'niveles' | 'posicionesPorNivel' | 'mueble'>) => almacena(e) ? e.niveles * e.posicionesPorNivel : 0
 
 export function nuevoId(): string {
   // randomUUID existe sólo con https o en localhost; desde una tablet en la red local puede faltar.

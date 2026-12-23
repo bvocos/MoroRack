@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import MuebleSvg from './MuebleSvg.vue'
 import { adentro, formaDelPlano, largosDeParedes } from './contorno'
-import { codigoEstanteria, ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from './modelo'
+import { ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from './modelo'
 
 /**
  * El plano dibujado en SVG, en metros. Sirve para ver y para editar: arrastra piezas, desplaza y acerca (rueda, mouse o
  * dos dedos) y avisa los toques. No cambia el documento: lo hace quien lo usa, con lo que este componente emite.
  */
+import type { PreviaMovimiento } from './movimiento'
 const props = withDefaults(defineProps<{
+  movimiento?: PreviaMovimiento | null
   documento: Documento
+  nivelVisible?: number
+  mostrarMedidas?: boolean
   croquis?: Croquis | null
   seleccion?: string | null
   editable?: boolean
@@ -46,7 +51,7 @@ const forma = computed(() => formaDelPlano(plano.value))
 const conContorno = computed(() => !!plano.value.contorno?.length)
 // Único por instancia: puede haber dos planos en la página (el 2D y el de respaldo del 3D).
 const idForma = `forma-${Math.random().toString(36).slice(2)}`
-const caminoForma = computed(() => `M ${forma.value.map((p) => `${p.x} ${p.y}`).join(' L ')} Z`)
+const caminoForma = computed(() => [forma.value, ...(props.documento.plano.exclusiones ?? [])].map(f => `M ${f.map(p => `${p.x} ${p.y}`).join(' L ')} Z`).join(" "))
 /** Todo lo de afuera del depósito, para atenuarlo: un rectángulo enorme con la forma como agujero. */
 const caminoAfuera = computed(() => `M -5000 -5000 H 5000 V 5000 H -5000 Z ${caminoForma.value}`)
 /** El largo de cada pared, escrito del lado de afuera, en el medio. */
@@ -205,9 +210,9 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <pattern id="grilla-metro" width="1" height="1" patternUnits="userSpaceOnUse">
         <path d="M 1 0 L 0 0 0 1" fill="none" stroke="#d8d4c8" :stroke-width="trazo" />
       </pattern>
-      <clipPath :id="idForma"><path :d="caminoForma" /></clipPath>
+      <clipPath :id="idForma"><path :d="caminoForma" clip-rule="evenodd" /></clipPath>
     </defs>
-    <path :d="caminoForma" fill="#fff" />
+    <path :d="caminoForma" fill="#fff" fill-rule="evenodd" />
     <image
       v-if="urlCroquis && croquis" :href="urlCroquis" :x="plano.croquisX" :y="plano.croquisY"
       :width="croquis.anchoPx * plano.croquisEscala" :height="croquis.altoPx * plano.croquisEscala"
@@ -229,13 +234,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <text y="0.35" text-anchor="middle" font-size="0.24" fill="#33443e" :transform="`rotate(${-z.rotacion})`">{{ z.codigo }}</text>
     </g>
 
-    <g v-for="e in documento.estanterias" :key="e.id" :data-id="e.id" :transform="transformar(e)" class="pieza estanteria" :class="{ elegida: e.id === seleccion, marcada: marcados.has(e.id) }">
-      <rect :x="-e.ancho / 2" :y="-e.profundidad / 2" :width="e.ancho" :height="e.profundidad" :fill="colorEstanteria(e)" fill-opacity="0.55"
-        stroke="#1d2a26" :stroke-width="trazo * 1.5" />
-      <!-- El frente: por donde se toma la mercadería. -->
-      <line :x1="-e.ancho / 2" :y1="e.profundidad / 2" :x2="e.ancho / 2" :y2="e.profundidad / 2" stroke="#1d2a26" :stroke-width="trazo * 4" />
-      <text text-anchor="middle" dominant-baseline="central" :font-size="Math.min(0.28, e.ancho / 5.5)" font-weight="700" fill="#1d2a26"
-        :transform="`rotate(${-e.rotacion})`">{{ codigoEstanteria(e) }}</text>
+    <g v-for="e in documento.estanterias" :key="e.id" :data-id="e.id" :transform="transformar(movimiento?.id === e.id ? { ...e, ...movimiento } : e)" class="pieza estanteria" :class="{ elegida: e.id === seleccion, marcada: marcados.has(e.id) }">
+      <MuebleSvg :pieza="e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
     </g>
 
     <g v-if="puntos.length" style="pointer-events: none">
@@ -243,13 +243,14 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <circle v-for="(p, i) in puntos" :key="i" :cx="p.x" :cy="p.y" :r="trazo * 7" fill="#b05a17" stroke="#fff" :stroke-width="trazo * 2" />
     </g>
     <path :d="caminoForma" fill="none" stroke="#1d2a26" :stroke-width="trazo * 2.5" stroke-linejoin="round" style="pointer-events: none" />
-    <template v-if="!conContorno">
+    <line v-for="(g,i) in movimiento?.guias" :key="i" :x1="g.a.x" :y1="g.a.y" :x2="g.b.x" :y2="g.b.y" stroke="#00a18d" :stroke-width="trazo * 6" pointer-events="none" />
+    <template v-if="mostrarMedidas && !conContorno">
       <text :x="plano.ancho / 2" :y="-0.25" text-anchor="middle" font-size="0.35" fill="#5d6964" style="pointer-events: none">{{ plano.ancho.toLocaleString('es-AR') }} m</text>
       <text :x="-0.25" :y="plano.largo / 2" text-anchor="middle" font-size="0.35" fill="#5d6964" style="pointer-events: none"
         :transform="`rotate(-90 ${-0.25} ${plano.largo / 2})`">{{ plano.largo.toLocaleString('es-AR') }} m</text>
     </template>
     <!-- Con contorno, el largo de cada pared: para compararlo con la cinta. -->
-    <g v-else class="paredes" style="pointer-events: none">
+    <g v-else-if="mostrarMedidas" class="paredes" style="pointer-events: none">
       <!-- En píxeles de pantalla, como los trazos: se leen igual con cualquier acercamiento. -->
       <text v-for="p in paredes" :key="p.i" :x="p.medio.x + p.nx * trazo * 13" :y="p.medio.y + p.ny * trazo * 13" text-anchor="middle" dominant-baseline="central"
         :font-size="trazo * (p.corta ? 10 : 12)" :stroke-width="trazo * 3"
@@ -284,7 +285,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
 /* Con non-scaling-stroke el grosor va en píxeles de pantalla, con cualquier acercamiento. */
 .marcada rect { stroke: #c62828; vector-effect: non-scaling-stroke; stroke-width: 2.5px; stroke-dasharray: 6px 4px; }
 .elegida rect { stroke: #b05a17; vector-effect: non-scaling-stroke; stroke-width: 4px; stroke-dasharray: none; }
-.estanteria.elegida rect { fill: #f4c9a4; fill-opacity: .95; }
+.estanteria.marcada :deep(.huella) { stroke: #c62828; stroke-width: 2.5px; vector-effect: non-scaling-stroke; stroke-dasharray: 6px 4px; }
+.estanteria.elegida :deep(.huella) { stroke: #b05a17; vector-effect: non-scaling-stroke; stroke-width: 4px; stroke-dasharray: none; }
 .paredes text { fill: #44514c; font-weight: 600; paint-order: stroke; stroke: #ebe8df; }
 .contorno .pieza { opacity: .45; pointer-events: none; }
 .vertice, .agregar { cursor: pointer; }

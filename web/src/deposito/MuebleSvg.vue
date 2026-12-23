@@ -1,0 +1,45 @@
+﻿<script setup lang="ts">
+import { computed } from 'vue'
+import { distribuir } from './modulosRack'
+import { almacena, ficha, tipoDe, conCajones } from './mobiliario'
+import { codigoEstanteria, type Estanteria } from './modelo'
+
+const props = defineProps<{ pieza: Estanteria; nivel: number; trazo: number; color: string }>()
+const e = computed(() => props.pieza)
+const celdas = computed(() => almacena(e.value) ? distribuir(e.value).niveles[props.nivel - 1]?.espacios : [])
+const mesa = computed(() => e.value.mueble?.tipo === 'Mesa' ? e.value.mueble : null)
+const metal = computed(() => ficha(e.value).estructura === 'metal')
+const base = computed(() => mesa.value?.colorSuperficie ?? (metal.value ? props.color : '#faf9f4'))
+const codigo = computed(() => codigoEstanteria(e.value))
+</script>
+
+<template>
+  <g :data-tipo="tipoDe(e)">
+    <title>{{ ficha(e).nombre }} · {{ codigo }}</title>
+    <rect class="huella" :x="-e.ancho / 2" :y="-e.profundidad / 2" :width="e.ancho" :height="e.profundidad"
+      :fill="base" :fill-opacity="metal ? 0.6 : 1" stroke="#263635" :stroke-width="trazo * 1.5" />
+    <g pointer-events="none">
+      <template v-if="mesa">
+        <rect v-if="mesa.estanteInferior" :x="-e.ancho * .45" :y="-e.profundidad * .40" :width="e.ancho * .9"
+          :height="e.profundidad * .8" fill="none" stroke="white" stroke-dasharray=".09 .05" :stroke-width="trazo" />
+        <path :d="'M 0 ' + (-e.profundidad / 2) + ' v ' + e.profundidad" stroke="#fff" :stroke-width="e.ancho * .015" />
+      </template>
+      <g v-for="(c, i) in celdas" :key="i">
+        <rect :x="c.x - c.anchoDibujo * .47" :width="c.anchoDibujo * .94" :y="-e.profundidad * .41"
+          :height="e.profundidad * .82" :fill="conCajones(e) ? '#1c212a' : metal ? '#45646a' : '#d5d8d4'" />
+        <rect v-if="conCajones(e)" :x="c.x - c.anchoDibujo * .18" :width="c.anchoDibujo * .36"
+          :y="e.profundidad * .24" :height="e.profundidad * .08" fill="#a6acb3" />
+      </g>
+      <template v-if="metal || mesa">
+        <g v-for="x in [-1, 1]" :key="x">
+          <rect v-for="y in [-1, 1]" :key="y" :x="(x * .46 - .035) * e.ancho" :y="(y * .4 - .08) * e.profundidad"
+            :width="e.ancho * .07" :height="e.profundidad * .16" fill="#242f37" />
+        </g>
+      </template>
+      <line :x1="-e.ancho / 2" :y1="e.profundidad / 2" :x2="e.ancho / 2" :y2="e.profundidad / 2" stroke="#1d2a26" :stroke-width="trazo * 3" />
+      <text text-anchor="middle" dominant-baseline="central" :font-size="Math.min(.28, e.ancho / 5.5, e.profundidad * .48)"
+        font-weight="700" fill="#152220" stroke="#fff" paint-order="stroke" :stroke-width="trazo * 2"
+        :transform="`rotate(${-e.rotacion})`">{{ codigo }}</text>
+    </g>
+  </g>
+</template>
