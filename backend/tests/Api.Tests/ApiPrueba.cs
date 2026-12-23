@@ -37,6 +37,7 @@ internal sealed class ApiPrueba(string conexion, bool migrar = true, string? pas
         builder.UseSetting("Base:MigrarAlIniciar", migrar ? "true" : "false");
         // Las pruebas llaman a la sincronización directamente.
         builder.UseSetting("Dux:RevisarCadaSegundos", "0");
+        builder.UseSetting("TiendaNube:RevisarCadaSegundos", "0");
         if (servicios is not null) builder.ConfigureTestServices(servicios);
         builder.UseSetting("Admin:PasswordInicial", passwordInicial ?? "");
     }

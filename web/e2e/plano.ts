@@ -2,6 +2,7 @@
  * El plano de las pruebas. Cada prueba usa sus propias ubicaciones, así no dependen del orden:
  * - P01-E01 rack 3 × 2, P01-E02 modular 3 × 3, P01-E03 cajones 3 × 2, P01-E04 mesa: guardar, mover, retirar, elegir.
  * - P01-E05 rack de 4 niveles: uno por tamaño de pantalla (computadora, tablet, celular).
+ * - P01-E06 rack 3 × 3: los pedidos de Tienda Nube (armar, devolver, salió sin registrar; N03, uno por pantalla).
  * - P02-E01 rack de 3 niveles: los cambios de plano con stock (quitar un nivel, renumerar el pasillo).
  * - Zonas CUARENTENA y RECEPCION.
  */
@@ -12,6 +13,7 @@ export const IDS = {
   cajones: '00000000-0000-0000-0000-0000000e2e13',
   mesa: '00000000-0000-0000-0000-0000000e2e14',
   pantallas: '00000000-0000-0000-0000-0000000e2e15',
+  pedidos: '00000000-0000-0000-0000-0000000e2e16',
   plano: '00000000-0000-0000-0000-0000000e2e21',
   cuarentena: '00000000-0000-0000-0000-0000000e2e31',
   recepcion: '00000000-0000-0000-0000-0000000e2e32',
@@ -33,6 +35,7 @@ export function documento(pasilloPlano = 2, nivelesPlano = 3) {
       pieza(IDS.cajones, 1, 3, 6.5, 2, 3, 2, { tipo: 'Cajones', mostrarCajones: true }),
       { ...pieza(IDS.mesa, 1, 4, 9, 2, 0, 0, { tipo: 'Mesa', colorSuperficie: '#1745ac', estanteInferior: false }), alto: 0.9 },
       pieza(IDS.pantallas, 1, 5, 11.5, 2, 4, 1, null),
+      pieza(IDS.pedidos, 1, 6, 14, 6.5, 3, 3, null),
       estanteriaPlano(pasilloPlano, nivelesPlano),
     ],
     zonas: [

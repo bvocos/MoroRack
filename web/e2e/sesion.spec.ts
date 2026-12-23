@@ -13,7 +13,7 @@ test('entra con su contraseña, no con otra, y sale', async ({ page }) => {
 
   await page.fill('#password', passwordDe('armador'))
   await page.getByRole('button', { name: 'Ingresar' }).click()
-  await expect(menu(page)).toHaveText(['Inicio', 'Productos', 'Stock', 'Depósito'])
+  await expect(menu(page)).toHaveText(['Inicio', 'Productos', 'Pedidos', 'Stock', 'Depósito'])
   await page.getByRole('button', { name: 'Salir' }).click()
   await expect(page).toHaveURL(/\/ingresar/)
   await page.goto('/stock')

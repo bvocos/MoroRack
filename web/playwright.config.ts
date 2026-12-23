@@ -7,7 +7,7 @@ const argumentos = process.platform === 'win32'
   : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
 
 /**
- * Pruebas de pantalla contra una API, una base (en postgres-pruebas) y un Dux falsos que arma e2e/preparar.ts. De a una
+ * Pruebas de pantalla contra una API, una base (en postgres-pruebas), un Dux y un Tienda Nube falsos que arma e2e/preparar.ts. De a una
  * por vez: comparten el plano, que es uno solo. E2E_CANAL=msedge usa el Edge instalado en lugar del Chromium de Playwright.
  */
 export default defineConfig({
@@ -30,7 +30,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'computadora', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, channel: process.env.E2E_CANAL || undefined } },
-    { name: 'tablet', testMatch: /dispositivos\.spec\.ts/, use: { viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } },
-    { name: 'celular', testMatch: /dispositivos\.spec\.ts/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true } },
+    { name: 'tablet', testMatch: /dispositivos(-\w+)?\.spec\.ts/, use: { viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } },
+    { name: 'celular', testMatch: /dispositivos(-\w+)?\.spec\.ts/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true } },
   ],
 })

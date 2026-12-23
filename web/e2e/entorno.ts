@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 export const PUERTO_WEB = 5190
 export const PUERTO_API = 5390
 export const PUERTO_DUX = 5391
+export const PUERTO_TN = 5392
 export const BASE = `http://localhost:${PUERTO_WEB}`
 
 /** Lo temporal de una corrida: sesiones, contraseñas y registros. No se sube nunca (está en .gitignore). */

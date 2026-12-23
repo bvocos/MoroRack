@@ -8,6 +8,7 @@ import pg from 'pg'
 import { arrancarDuxFalso, TOKEN_DUX_FALSO } from './duxFalso'
 import { BASE, DIR_ESTADO, PERFILES, PUERTO_API, PUERTO_DUX, PUERTO_WEB, sesionDe, type Perfil } from './entorno'
 import { PLANO } from './plano'
+import { APP_FALSA, arrancarTiendaNubeFalsa, enLaTienda, SECRETO_TN_FALSO, TOKEN_TN_FALSO, URL_TN } from './tiendaNubeFalsa'
 
 /**
  * Antes de las pruebas de pantalla: una base nueva en postgres-pruebas, la API compilada aparte (no choca con otra que
@@ -104,6 +105,7 @@ export default async function preparar() {
 
   const procesos: ChildProcess[] = []
   const dux = await arrancarDuxFalso(PUERTO_DUX)
+  const tienda = await arrancarTiendaNubeFalsa()
   const salidaApi = join(DIR_ESTADO, 'api')
   const compilado = spawnSync('dotnet', ['build', API_PROYECTO, '-c', 'Release', '-o', salidaApi, '--nologo', '-v', 'q'], { stdio: 'inherit' })
   if (compilado.status !== 0) throw new Error('No compiló la API.')
@@ -116,6 +118,8 @@ export default async function preparar() {
       ...process.env, ASPNETCORE_ENVIRONMENT: 'E2E', ASPNETCORE_URLS: `http://localhost:${PUERTO_API}`,
       ConnectionStrings__Default: conexionApi, Admin__PasswordInicial: provisoria, DataProtection__Certificado: certificado(),
       Dux__UrlBase: `http://localhost:${PUERTO_DUX}/WSERP/rest/services/`, Dux__RevisarCadaSegundos: '0',
+      // Tienda Nube falsa; la lectura la disparan las pruebas («Revisar ahora»), no un reloj.
+      TiendaNube__UrlApi: `${URL_TN}/2025-03/`, TiendaNube__UrlAutorizacion: `${URL_TN}/apps/`, TiendaNube__RevisarCadaSegundos: '0',
     },
   }))
   procesos.push(lanzar('web', process.execPath, [join(WEB, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(PUERTO_WEB), '--strictPort'], {
@@ -125,8 +129,9 @@ export default async function preparar() {
   const terminar = async () => {
     for (const p of procesos) p.kill()
     await new Promise<void>(r => dux.close(() => r()))
+    await new Promise<void>(r => tienda.close(() => r()))
     await sql(maestra, `DROP DATABASE IF EXISTS "${base}" WITH (FORCE)`)
-    taparSecretos(Object.values(secretos).concat(provisoria))
+    taparSecretos(Object.values(secretos).concat(provisoria, SECRETO_TN_FALSO, TOKEN_TN_FALSO))
     // Contraseñas, sesiones y certificado de la corrida: no sirven después y no quedan en disco. Quedan los registros.
     for (const archivo of readdirSync(DIR_ESTADO))
       if (/^(secretos\.json|sesion-.*\.json|e2e\.(crt|key|pfx))$/.test(archivo)) rmSync(join(DIR_ESTADO, archivo), { force: true })
@@ -165,6 +170,8 @@ async function cargarDatos(secretos: Record<Perfil, string>, provisoria: string)
 
   const { version } = await admin.pedir('GET', '/api/deposito') as { version: number }
   await admin.pedir('PUT', '/api/deposito', { version, confirmarReimpresion: true, ...PLANO })
+
+  await conectarTiendaNube(admin)
 
   const perfiles: [Perfil, string][] = [['encargado', 'encargado'], ['recepcion', 'recepcion'], ['armador', 'armador'], ['armador2', 'armador'],
     ['embalador', 'embalador'], ['consulta', 'consulta']]
@@ -211,4 +218,38 @@ function taparSecretos(passwords: string[]) {
       writeFileSync(archivo, tapar(readFileSync(archivo, 'utf8')))
     }
   }
+}
+
+/**
+ * La tienda falsa conectada como lo haría un administrador: App ID y secreto, «Conectar» (state + cookie del navegador),
+ * la vuelta de Tienda Nube al callback, el diagnóstico, activar y la primera lectura. Antes, tres pedidos: uno para
+ * armar (con un producto sin emparejar y un kit), uno ya embalado y uno sin pagar; sólo el primero entra.
+ */
+async function conectarTiendaNube(admin: Cliente) {
+  await enLaTienda(
+    { id: 900001, numero: 1, horas: 30, productos: [
+      { sku: 'PEL-3', nombre: 'Pelotas x3', cantidad: 1 },
+      { sku: 'ZZZ-999', nombre: 'Gorra Empire', cantidad: 1, valores: ['Negro'] },
+      { sku: 'KIT-1', nombre: 'Kit de regalo', cantidad: 1, kit: true },
+    ] },
+    { id: 900002, numero: 2, envio: 'unshipped', productos: [{ sku: 'PEL-3', nombre: 'Pelotas x3', cantidad: 2 }] },
+    { id: 900003, numero: 3, pago: 'pending', productos: [{ sku: 'PEL-3', nombre: 'Pelotas x3', cantidad: 1 }] },
+  )
+  await admin.pedir('PUT', '/api/tiendanube/aplicacion', { idAplicacion: APP_FALSA, secreto: SECRETO_TN_FALSO })
+  await autorizarTienda(admin)
+  await admin.pedir('POST', '/api/tiendanube/diagnostico')
+  await admin.pedir('PUT', '/api/tiendanube/activa', { activa: true })
+  await admin.pedir('POST', '/api/tiendanube/revisar')
+}
+
+/** El ida y vuelta del navegador: MoroRack → Tienda Nube → callback, con la cookie que deja «Conectar». */
+async function autorizarTienda(admin: Cliente) {
+  const r = await fetch(`${BASE}/api/tiendanube/conectar`, { method: 'POST', headers: { Cookie: admin.cookie, 'Content-Type': 'application/json' } })
+  if (!r.ok) throw new Error(`conectar: ${r.status}`)
+  const navegador = r.headers.getSetCookie().find(c => c.startsWith('mororack.tiendanube='))!.split(';')[0]!
+  const { url } = await r.json() as { url: string }
+  const ida = await fetch(url, { redirect: 'manual' })
+  const vuelta = await fetch(ida.headers.get('location')!, { redirect: 'manual', headers: { Cookie: `${admin.cookie}; ${navegador}` } })
+  const destino = vuelta.headers.get('location') ?? ''
+  if (!destino.endsWith('conectada=1')) throw new Error(`La tienda falsa no quedó conectada (${destino}).`)
 }

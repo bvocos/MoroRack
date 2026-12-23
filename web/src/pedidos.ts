@@ -1,0 +1,144 @@
+/** Pedidos de Tienda Nube: tipos de la API y lo que no depende de la pantalla. */
+import type { ArticuloStock, FichaUbicacion } from './stock'
+
+export type EstadoPedido = 'PorPreparar' | 'Armando' | 'Armado' | 'Controlado' | 'Despachado'
+export type EstadoLinea = 'Emparejada' | 'SinEmparejar' | 'Kit' | 'NoSeArma'
+
+export const ESTADOS: { valor: EstadoPedido; texto: string }[] = [
+  { valor: 'PorPreparar', texto: 'Por preparar' },
+  { valor: 'Armando', texto: 'Armando' },
+  { valor: 'Armado', texto: 'Armado' },
+  { valor: 'Controlado', texto: 'Controlado' },
+  { valor: 'Despachado', texto: 'Despachado' },
+]
+
+export const textoEstado = (e: EstadoPedido) => ESTADOS.find(x => x.valor === e)?.texto ?? e
+
+export interface FilaPedido {
+  id: string
+  numero: number
+  comprador: string | null
+  pagadoEn: string | null
+  creadoEnTienda: string
+  retiro: boolean
+  estado: EstadoPedido
+  cancelado: boolean
+  salioSinRegistrar: boolean
+  armandoPor: string | null
+  hayQueDevolver: boolean
+  productos: number
+  porResolver: number
+}
+
+export interface ListaPedidos {
+  cuantos: Record<EstadoPedido, number>
+  pedidos: FilaPedido[]
+}
+
+export interface LineaDetalle {
+  id: string
+  sku: string | null
+  nombre: string
+  variante: string | null
+  cantidad: number
+  vigente: boolean
+  estado: EstadoLinea
+  como: 'Codigo' | 'Variante' | 'Elegido' | null
+  motivo: string | null
+  controlado: number
+  idVariante: number | null
+  requerido: number
+  retirado: number
+  falta: number
+  sobra: number
+  articulo: ArticuloStock | null
+  ubicaciones: { ubicacion: FichaUbicacion; cantidad: number }[]
+}
+
+export interface DetallePedido {
+  id: string
+  numero: number
+  comprador: string | null
+  creadoEnTienda: string
+  pagadoEn: string | null
+  retiro: boolean
+  estado: EstadoPedido
+  cancelado: boolean
+  salioSinRegistrar: boolean
+  estadoTienda: string | null
+  pagoTienda: string | null
+  envioTienda: string | null
+  armandoPor: string | null
+  tomadoPorMi: boolean
+  armadoPor: string | null
+  armadoEn: string | null
+  armadoPorMi: boolean
+  controladoPor: string | null
+  controladoEn: string | null
+  controloQuienArmo: boolean
+  despachadoPor: string | null
+  despachadoEn: string | null
+  hayQueDevolver: boolean
+  completo: boolean
+  lineas: LineaDetalle[]
+}
+
+/** «hace 3 h», desde que se pagó (o se creó, si no hay fecha de pago). */
+export function antiguedad(p: Pick<FilaPedido, 'pagadoEn' | 'creadoEnTienda'>, ahora = Date.now()): string {
+  const minutos = Math.max(0, Math.floor((ahora - new Date(p.pagadoEn ?? p.creadoEnTienda).getTime()) / 60000))
+  if (minutos < 60) return `${minutos} min`
+  const horas = Math.floor(minutos / 60)
+  if (horas < 24) return `${horas} h`
+  const dias = Math.floor(horas / 24)
+  return `${dias} ${dias === 1 ? 'día' : 'días'}`
+}
+
+/** Las marcas que se ven en la lista, en orden de urgencia. */
+export function marcas(p: FilaPedido): { texto: string; tipo: 'danger' | 'warn' | 'info' }[] {
+  const m: { texto: string; tipo: 'danger' | 'warn' | 'info' }[] = []
+  if (p.cancelado) m.push({ texto: 'Cancelado', tipo: 'danger' })
+  if (p.hayQueDevolver) m.push({ texto: 'Hay que devolver', tipo: 'danger' })
+  if (p.salioSinRegistrar) m.push({ texto: 'Salió sin registrar', tipo: 'danger' })
+  if (p.porResolver) m.push({ texto: p.porResolver === 1 ? '1 producto por resolver' : `${p.porResolver} productos por resolver`, tipo: 'warn' })
+  if (p.armandoPor && p.estado === 'Armando') m.push({ texto: `Lo arma ${p.armandoPor}`, tipo: 'info' })
+  return m
+}
+
+/** Qué se puede hacer con el pedido ahora, según el estado y quién mira. */
+export type Accion = 'tomar' | 'armar' | 'controlar' | 'despachar' | 'registrarSalida' | 'nada'
+
+export function accion(p: DetallePedido, puede: (permiso: string) => boolean): Accion {
+  if (p.cancelado) return 'nada'
+  if (p.salioSinRegistrar) return puede('pedidos.armar') ? 'registrarSalida' : 'nada'
+  switch (p.estado) {
+    case 'PorPreparar':
+    case 'Armando':
+      if (!puede('pedidos.armar')) return 'nada'
+      return p.tomadoPorMi ? 'armar' : 'tomar'
+    case 'Armado': return puede('pedidos.controlar') ? 'controlar' : 'nada'
+    case 'Controlado': return puede('pedidos.despachar') ? 'despachar' : 'nada'
+    default: return 'nada'
+  }
+}
+
+/** Las líneas que hay que mirar: las vigentes y las que ya no están pero tienen algo retirado. */
+export const lineasVisibles = (p: DetallePedido) => p.lineas.filter(l => l.vigente || l.retirado !== 0)
+
+export const porResolver = (l: LineaDetalle) => l.vigente && (l.estado === 'SinEmparejar' || l.estado === 'Kit')
+
+/** Los códigos de las ubicaciones con saldo de lo que falta sacar, para el 3D. */
+export function ubicacionesPendientes(p: DetallePedido): string[] {
+  const codigos = new Set<string>()
+  for (const l of p.lineas) if (l.falta > 0) for (const u of l.ubicaciones) codigos.add(u.ubicacion.codigo)
+  return [...codigos].sort()
+}
+
+/** El texto que explica por qué un pedido cambió de lado o qué pasó, con el motivo de la API. */
+export const MENSAJES_ERROR_CALLBACK: Record<string, string> = {
+  sesion: 'Volviste de Tienda Nube sin una sesión de administrador. Ingresá y probá de nuevo.',
+  estado: 'La autorización venció, ya se usó o se inició desde otra sesión. Tocá «Conectar» de nuevo.',
+  aplicacion: 'Falta el App ID o el Client Secret.',
+  canje: 'Tienda Nube no aceptó el código. Revisá el App ID y el Client Secret y probá de nuevo.',
+  alcances: 'La aplicación no tiene los permisos «read_orders» y «read_products». Agregalos en el portal de socios.',
+  otraTienda: 'Se autorizó otra tienda distinta de la que ya tiene pedidos leídos. No se cambió nada.',
+}
