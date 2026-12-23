@@ -57,6 +57,12 @@ export interface Ubicacion {
   impresaEn: string | null
 }
 
+/**
+ * Lo deja el editor mientras tiene cambios sin guardar (en localStorage, así lo ven las otras pestañas): las etiquetas
+ * salen de lo guardado y no se imprimen mientras tanto.
+ */
+export const CAMBIOS_SIN_GUARDAR = 'mororack.deposito.sinGuardar'
+
 export const GRILLA = 0.1
 
 export const SECTORES_SUGERIDOS: { nombre: string; color: string }[] = [

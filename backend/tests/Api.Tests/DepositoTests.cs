@@ -112,7 +112,7 @@ public sealed class FormatoImagenTests
 
 public sealed class ContornoTests
 {
-    /// <summary>El depósito de Empire: entrantes por el patio (lado derecho, arriba) y por la escalera (lado izquierdo).</summary>
+    /// <summary>El depósito de Empire: entrantes por la escalera (lado derecho, arriba) y por el patio (lado izquierdo).</summary>
     internal static readonly Punto[] Empire =
     [
         new(0, 0), new(6.90, 0), new(6.90, 2.00), new(5.95, 2.25), new(5.95, 5.95), new(6.90, 5.95), new(6.90, 17.05),

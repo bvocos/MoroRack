@@ -59,15 +59,57 @@ Conexión, sincronización y búsqueda, también con la pistola. El detalle est�
 
 - **549 artículos con stock no tienen código de barras**, pero en ese número hay servicios e insumos (`ENVIO`, bolsas `INSU`), que no se guardan en un estante. La fase 4 necesita poder marcar un artículo como «no se guarda en el depósito», y la sincronización no puede pisar esa marca.
 - **29 tienen stock negativo y 27 tienen decimales** (el césped se vende por metro). La fase 4 no puede suponer cantidades enteras ni positivas.
-- **Antes de publicar:** decidir si se cifran las claves de Data Protection que se guardan en PostgreSQL. Hoy la API avisa al arrancar que quedan sin cifrar.
+- **Antes de publicar:** cifrar las claves de Data Protection que se guardan en PostgreSQL (se resuelve al preparar la publicación).
 
-### Fase 3. Plano, ubicaciones y 3D (próxima)
+### Fase 3. Plano, ubicaciones y 3D (hecha)
 
-Subir el croquis, fijar la escala con una medida conocida, dibujar sectores y estanterías, generar los códigos `P-E-N` y ver el depósito en 3D (girar, acercar, tocar una ubicación). Etiquetas con código de barras en PDF. **Necesita:** el croquis con al menos una medida real.
+Croquis con escala, contorno real, sectores, estanterías y zonas en un editor 2D con deshacer; ubicaciones `P-E-N-C` generadas al guardar; vista 3D; etiquetas Code 128 impresas desde el navegador. El detalle está en el README. Respecto de lo planeado:
 
-### Fase 4. Stock por ubicación
+- **Las etiquetas no van en PDF:** se imprimen desde el navegador, con las medidas en milímetros. No hace falta QuestPDF ni nada del lado del servidor, y sirve igual para la impresora térmica y para hojas A4.
+- **El contorno se sumó al ver el depósito real** (22/12/2026): tiene entrantes por el patio (a la izquierda, entre la sala de arriba y la nave) y por la escalera (a la derecha, arriba). El equipo carga el contorno y las estanterías desde la pantalla.
+- **Fluidez del 3D:** con 2.000 ubicaciones, 60 cuadros por segundo en una notebook (Core i7-1260P, Iris Xe) y 56 simulando un celular con el procesador 4 veces más lento. Falta probarlo en un celular real.
+
+Lo que deja para la fase 4:
+
+- **Una ubicación con mercadería no puede quedar inactiva sin aviso.** Hoy el guardado del plano avisa si cambia una etiqueta pegada; con stock, tiene que avisar también (o frenar) si se quita o se renumera una ubicación que tiene algo guardado.
+- **Las ubicaciones se referencian por Id**, nunca por código: el código puede cambiar al renumerar.
+
+### Fase 4. Stock por ubicación (próxima)
 
 Asignar ubicación fija por SKU; guardar, mover y retirar escaneando ubicación y producto. Buscar un producto y verlo resaltado en el 3D. Listas de «sin ubicar» y «sobrantes» contra Dux. **Necesita:** probar la pistola y saber qué productos tienen código de barras.
+
+#### Prompt propuesto para la fase 4
+
+```
+Seguimos con MoroRack: fase 4, stock por ubicación. Leé CLAUDE.md, README.md y docs/plan.md. Respondeme siempre en español.
+
+REGLAS
+- No me pidas contraseñas ni tokens por el chat, ni los escribas en archivos o registros.
+- Dux y Tienda Nube sólo se leen. No borres bases ni volúmenes. Mi base local tiene datos reales: las pruebas van sólo contra postgres-pruebas.
+- Rama fase-4-stock desde develop, con su PR y la CI en verde. No la unas sin mi aviso.
+- No adelantes la fase 5: todavía no hay pedidos.
+- Hay dos paradas. En cada una mostrame lo hecho, decime cómo probarlo y esperá.
+
+1. MODELO
+   - Movimiento: quién, cuándo, artículo (Id), cantidad (con decimales; el césped va por metro), desde y hacia (ubicación por Id, o «afuera»), motivo. El saldo de una ubicación es la suma de sus movimientos. Nada se edita ni se borra: un error se corrige con otro movimiento.
+   - Ubicación fija por artículo (opcional) y la regla de un solo artículo por gaveta, con permiso para saltearla y registro.
+   - Marca «no se guarda en el depósito» en el artículo (servicios, envíos, insumos), que la sincronización con Dux no pise.
+   - El guardado del plano no puede dejar inactiva ni renumerar una ubicación con stock sin avisar cuáles y cuánto tienen.
+2. PANTALLAS DE TRABAJO (computadora, tablet y celular, manejables sólo con la pistola)
+   - Guardar: escanear ubicación, después productos; cada lectura suma uno, y se puede escribir la cantidad.
+   - Mover y retirar, igual. Deshacer el último movimiento propio dentro de unos minutos.
+   - Consultar: escanear una ubicación y ver qué tiene; escanear un producto y ver dónde está, resaltado en el 3D.
+>>> PARADA 1
+3. CONTRA DUX
+   - «Sin ubicar»: Dux tiene más que lo ubicado. «Sobrante»: Dux tiene menos. Ignorar lo marcado como «no se guarda». Contemplar stock negativo y decimales.
+   - Aclarar en pantalla que hasta la fase 5 los pedidos pagados sin despachar aparecen como sobrante.
+4. PRUEBAS Y CAPTURAS
+   - Backend: permisos, saldo por suma de movimientos, decimales, no se borra nada, un artículo por gaveta, aviso al quitar una ubicación con stock, la marca que la sincronización no pisa.
+   - Web: lecturas de la pistola (código y Enter), cantidades con coma.
+   - Capturas en computadora, tablet y celular.
+>>> PARADA 2
+5. CIERRE: README y plan.md al día, con el prompt de la fase 5. PR listo, sin unir.
+```
 
 ### Fase 5. Pedidos de Tienda Nube
 
@@ -83,7 +125,7 @@ Clasificación ABC, lista diaria de ubicaciones a contar, registro de diferencia
 
 ### Ideas para después
 
-Ventas del local y de Mercado Libre, avisos de reposición, app instalable en el celular, impresora térmica de etiquetas, más de un depósito.
+Ventas del local y de Mercado Libre, avisos de reposición, app instalable en el celular, más de un depósito.
 
 ## Respuestas del equipo (22/12/2026)
 

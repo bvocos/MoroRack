@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { AxiosError } from 'axios'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
@@ -19,7 +19,7 @@ import { enderezar, MAXIMO_BYTES, MAXIMO_ORIGINAL } from '@/deposito/imagen'
 import { area, errorContorno, escribirPuntos, formaDelPlano, largosDeParedes, leerPuntos, limites, MINIMO_PUNTOS, partirLado, redondear } from '@/deposito/contorno'
 import {
   ajustar, avisos as calcularAvisos, calibrar, codigoEstanteria, codigoUbicacion, copia, fila, normalizarGiro, nuevoId, numeroLibre,
-  SECTORES_SUGERIDOS, ubicacionesDe, ZONAS, type Croquis, type Documento, type Estanteria, type Punto, type Sector, type TipoZona, type Zona,
+  CAMBIOS_SIN_GUARDAR, SECTORES_SUGERIDOS, ubicacionesDe, ZONAS, type Croquis, type Documento, type Estanteria, type Punto, type Sector, type TipoZona, type Zona,
 } from '@/deposito/modelo'
 
 const toast = useToast()
@@ -51,6 +51,17 @@ const puedeEditar = computed(() => sesion.puede('deposito.editar'))
 const editable = computed(() => puedeEditar.value && !esCelular.value)
 
 const sinGuardar = computed(() => doc.value !== null && JSON.stringify(doc.value) !== guardado.value)
+// Que la pantalla de etiquetas (en esta u otra pestaña) sepa que hay cambios sin guardar.
+const marcarSinGuardar = (si: boolean) => (si ? localStorage.setItem(CAMBIOS_SIN_GUARDAR, String(Date.now())) : localStorage.removeItem(CAMBIOS_SIN_GUARDAR))
+watch(sinGuardar, marcarSinGuardar, { immediate: true })
+const alOcultarPagina = () => marcarSinGuardar(false)
+
+const router = useRouter()
+const puedeEtiquetas = computed(() => sesion.puede('deposito.etiquetas'))
+function irAEtiquetas() {
+  if (sinGuardar.value) { toast.add({ severity: 'warn', summary: 'Guardá el plano antes de imprimir', detail: 'Las etiquetas salen de lo guardado.', life: 5000 }); return }
+  void router.push('/deposito/etiquetas')
+}
 const listaAvisos = computed(() => (doc.value ? calcularAvisos(doc.value) : []))
 /** Lo que impide guardar: códigos repetidos o un contorno imposible. */
 const repetidos = computed(() => listaAvisos.value.filter((a) => a.tipo === 'repetido' || a.tipo === 'contorno'))
@@ -532,11 +543,14 @@ onMounted(() => {
   window.addEventListener('keydown', teclado)
   window.addEventListener('beforeunload', avisarAlCerrar)
   window.addEventListener('resize', alCambiarTamano)
+  window.addEventListener('pagehide', alOcultarPagina)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', teclado)
   window.removeEventListener('beforeunload', avisarAlCerrar)
   window.removeEventListener('resize', alCambiarTamano)
+  window.removeEventListener('pagehide', alOcultarPagina)
+  marcarSinGuardar(false)
 })
 
 const fmt = (n: number) => n.toLocaleString('es-AR', { maximumFractionDigits: 3 })
@@ -559,6 +573,7 @@ const rangoCodigos = (e: Estanteria) => {
         </p>
       </div>
       <div class="acciones-encabezado">
+        <Button v-if="puedeEtiquetas && !cargando && version > 0" label="Etiquetas" icon="pi pi-print" severity="secondary" size="small" @click="irAEtiquetas" />
         <Button v-if="enDesarrollo && editable && !cargando" label="Plano de ejemplo" icon="pi pi-star" severity="secondary" size="small" text @click="cargarEjemplo" />
       </div>
     </div>

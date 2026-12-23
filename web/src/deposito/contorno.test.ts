@@ -25,27 +25,27 @@ describe('contorno', () => {
   it('el contorno cóncavo de Empire es válido y define ancho y largo', () => {
     expect(errorContorno(empire)).toBeNull()
     expect(limites(empire)).toEqual({ ancho: 8.7, largo: 20.1 })
-    // 6,9 × 20,1 + el saliente (1,8 × 3,05) − la escalera (5 × 2,55) − el patio (0,95 × 3,95 y el triángulo de la diagonal).
+    // 6,9 × 20,1 + el saliente (1,8 × 3,05) − el patio (5 × 2,55) − la escalera (0,95 × 3,95 menos el triángulo de la diagonal).
     expect(Math.abs(area(empire))).toBeCloseTo(6.9 * 20.1 + 1.8 * 3.05 - 5 * 2.55 - (0.95 * 3.95 - (0.95 * 0.25) / 2), 3)
     expect(largosDeParedes(empire)[2]).toBeCloseTo(Math.hypot(0.95, 0.25))
   })
 
-  it('una estantería con las cuatro esquinas adentro que atraviesa la escalera queda fuera', () => {
-    // Vertical, de y = 2,8 a 6,8: una punta en la sala de arriba y la otra en la nave; el medio cruza la escalera.
+  it('una estantería con las cuatro esquinas adentro que atraviesa el patio queda fuera', () => {
+    // Vertical, de y = 2,8 a 6,8: una punta en la sala de arriba y la otra en la nave; el medio cruza el patio.
     const cruzando = estante(2, 4.8, 90, 4)
     expect(esquinas(cruzando).every((p) => p.y < 3.55 || p.y > 6.1)).toBe(true)
     expect(fueraDelPlano(cruzando, plano)).toBe(true)
     expect(superficieFuera(esquinas(cruzando), empire)).toBeCloseTo(0.5 * 2.55, 3)
-    // Lo mismo por el patio de la derecha.
+    // Lo mismo por la escalera, a la derecha.
     expect(fueraDelPlano(estante(6.4, 4, 90, 3), plano)).toBe(true)
   })
 
   it('apoyada en la pared, o en la esquina de un entrante, no cuenta como afuera', () => {
     expect(fueraDelPlano(estante(6.65, 10, 90), plano)).toBe(false) // contra la pared derecha
     expect(fueraDelPlano(estante(0.75, 0.25, 0), plano)).toBe(false) // en la esquina de arriba
-    expect(fueraDelPlano(estante(2.5, 6.35, 0), plano)).toBe(false) // contra la escalera, del lado de la nave
-    expect(fueraDelPlano(estante(5.25, 4.8, 90), plano)).toBe(false) // en el paso angosto, contra la pared de la escalera
-    expect(fueraDelPlano(estante(5.245, 4.8, 90), plano)).toBe(true) // medio centímetro más y pisa la escalera
+    expect(fueraDelPlano(estante(2.5, 6.35, 0), plano)).toBe(false) // contra el patio, del lado de la nave
+    expect(fueraDelPlano(estante(5.25, 4.8, 90), plano)).toBe(false) // en el paso angosto, contra la pared del patio
+    expect(fueraDelPlano(estante(5.245, 4.8, 90), plano)).toBe(true) // medio centímetro más y pisa el patio
   })
 
   it('rechaza lados que se cruzan y avisa cuáles', () => {
@@ -79,7 +79,7 @@ describe('contorno', () => {
     const d = planoEjemplo(() => `id-${n++}`)
     expect(d.plano.contorno).toEqual(leerPuntos(CONTORNO_EMPIRE).puntos)
     expect(avisos(d)).toEqual([])
-    // Y si una estantería se corre hacia el patio, aparece el aviso.
+    // Y si una estantería se corre hacia la escalera, aparece el aviso.
     const corrida = d.estanterias.find((e: Estanteria) => e.pasillo === 1 && e.numero === 4)!
     corrida.y = 2.5
     corrida.x = 5.6
