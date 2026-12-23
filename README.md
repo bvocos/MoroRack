@@ -122,4 +122,6 @@ Guardá el PFX en un lugar seguro, aparte de la base. **Si se pierde o se cambia
 
 En Development no hace falta certificado: las claves se guardan sin cifrar, como hasta ahora.
 
+La API confía en los encabezados del proxy: el esquema sale de `X-Forwarded-Proto` y la IP del cliente de `X-Real-IP`, que escribe el borde de Railway. `X-Forwarded-For` no se usa: ahí la última IP es la de un proxy interno compartido, y el límite de intentos de entrada (30 cada 5 minutos) es por IP.
+
 Las contraseñas de `docker-compose.yml` y de la CI son sólo para bases locales y descartables. La CI arranca la imagen con un certificado generado en el momento.
