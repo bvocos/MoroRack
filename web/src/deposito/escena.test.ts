@@ -98,7 +98,7 @@ describe('el depósito en 3D', () => {
     for (const [x1, y1, x2, y2] of tramos) {
       for (const t of [0.1, 0.5, 0.9]) expect(adentro({ x: x1! + (x2! - x1!) * t, y: y1! + (y2! - y1!) * t }, forma)).toBe(true)
     }
-    // La línea y = 5 cruza la escalera: sólo queda el tramo del paso angosto.
+    // La línea y = 5 cruza el patio: sólo queda el tramo del paso angosto.
     expect(tramos.filter((s) => s[1] === 5 && s[3] === 5)).toEqual([[5, 5, 5.95, 5]])
   })
 

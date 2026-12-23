@@ -2,8 +2,8 @@ import { leerPuntos } from './contorno'
 import { SECTORES_SUGERIDOS, ZONAS, type Documento, type Estanteria, type Punto, type TipoZona } from './modelo'
 
 /**
- * El contorno del depósito de Empire, tal como se midió: entrantes por el patio (a la derecha, arriba) y por la escalera
- * (a la izquierda, entre la sala de arriba y la nave).
+ * El contorno del depósito de Empire, tal como se midió: entrantes por el patio (a la izquierda, entre la sala de arriba
+ * y la nave) y por la escalera (a la derecha, arriba).
  */
 export const CONTORNO_EMPIRE = `0; 0
 6,90; 0

@@ -2,7 +2,7 @@
 
 Sistema de depósito de Empire: dónde está cada producto, qué pedidos faltan preparar y cómo se mueve la mercadería. Lee los productos y el stock de Dux y los pedidos de Tienda Nube.
 
-**Estado:** fase 2 (usuarios, permisos, auditoría y productos desde Dux). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
+**Estado:** fase 3 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones y etiquetas). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
 
 ## Arquitectura
 
@@ -60,6 +60,26 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 - **La pistola:** en Productos, el campo de búsqueda queda enfocado. Un código exacto muestra sólo ese producto, aunque no tenga stock, y la lectura siguiente reemplaza a la anterior.
 
 `DuxCliente` y `TraductorDux` vienen de TiendaEmpire. Si Dux cambia su formato, se corrige en `TraductorDux` y conviene llevar el arreglo a los dos proyectos.
+
+## Plano del depósito
+
+- **Un plano por sistema**, en metros: X hacia la derecha, Y hacia abajo. Cada pieza (sector, estantería, zona) se ubica por su centro y su giro, en grados y en el sentido de las agujas del reloj. El frente de una estantería es la línea gruesa del 2D.
+- **Contorno:** si el depósito no es un rectángulo, se cargan sus puntos en orden (a mano o pegando «x; y», uno por línea, con coma o punto decimal). El ancho y el largo salen del contorno. El aviso «fuera del plano» mira la superficie, no las esquinas: una estantería que cruza un entrante queda afuera aunque sus cuatro esquinas estén adentro.
+- **Croquis:** PNG, JPG o WebP de hasta 10 MB. El navegador endereza las fotos de celular y les saca los datos de la cámara antes de subirlas; la API rechaza un JPG que todavía venga girado. La escala se fija marcando dos puntos de una medida conocida.
+- **Se guarda entero y de una vez**, con versión: si otra persona guardó mientras tanto, no se pisa nada (409). Deshacer y rehacer funcionan en el navegador hasta guardar.
+- **Ubicaciones:** se generan al guardar. `P02-E03-N02` (pasillo, estantería, nivel; el 1 es el de abajo) y `-C01` si el nivel tiene varias posiciones; cada zona tiene su propio código. Una ubicación conserva su Id aunque cambie el código, y nunca se borra: si deja de existir, queda inactiva. Antes de cambiar un código que ya tiene etiqueta pegada, el guardado avisa cuáles hay que reimprimir.
+- **Vista 3D:** el mismo documento que el 2D, guardado o no. Three.js se baja sólo al abrirla. Escribir o escanear un código lleva la cámara hasta esa ubicación. Sin WebGL muestra el 2D con un aviso.
+- **En el celular el plano sólo se mira.** Se dibuja desde una computadora o una tablet.
+- **Permisos:** `deposito.ver` (todos los perfiles), `deposito.editar` (Encargado) y `deposito.etiquetas` (Encargado y Recepción).
+
+### Etiquetas
+
+- Se imprimen **desde el navegador**, con lo guardado: si el editor tiene cambios sin guardar (en cualquier pestaña), no deja imprimir.
+- **Code 128** (juego B) y el código en letra grande. Barras negras sobre blanco, con zona de silencio de 10 módulos a cada lado y medidas en milímetros, sin escalar. La barra más fina (módulo) es la más grande que entre en la etiqueta: 0,5, 0,375, 0,33 o 0,25 mm. Si con 0,25 mm no entra, avisa en lugar de achicarla.
+- **Rollo térmico** de medida configurable (100 × 50 mm de entrada) o **hoja A4** con varias (70 × 37 mm, 3 × 8, de entrada).
+- Al imprimir hay que elegir **escala 100 %** y márgenes «ninguno».
+- Se eligen por pasillo, estantería, zona o sólo las pendientes. La etiqueta de prueba lleva el código más largo posible (`P99-E99-N20-C99`) y nunca se marca.
+- **«Salieron bien»** marca sólo las tildadas. Se manda el Id y el código de cada una: si el código cambió entre imprimir y confirmar, esa no se marca y se avisa. Queda un registro de auditoría por tanda.
 
 ## Migraciones
 
