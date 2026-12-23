@@ -69,6 +69,14 @@ Croquis con escala, contorno real, sectores, estanterías y zonas en un editor 2
 - **El contorno se sumó al ver el depósito real** (22/12/2026): tiene entrantes por el patio (a la izquierda, entre la sala de arriba y la nave) y por la escalera (a la derecha, arriba). El equipo carga el contorno y las estanterías desde la pantalla.
 - **Fluidez del 3D:** con 2.000 ubicaciones, 60 cuadros por segundo en una notebook (Core i7-1260P, Iris Xe) y 56 simulando un celular con el procesador 4 veces más lento. Falta probarlo en un celular real.
 
+**Mobiliario modular, planos PDF y perímetro (PR #8, José Moro, 23/12/2026).** Se sumó después de cerrar la fase, sobre la misma colección de estanterías:
+
+- **Cuatro tipos de mueble:** rack metálico (una ubicación por nivel y posición), mueble modular (una por nicho), mueble para cajones (una por nicho, con o sin cajón dibujado) y mesa de despacho, que **no tiene ubicaciones** aunque tenga estante. El tipo de un mueble guardado no se puede cambiar: así una conversión involuntaria no desactiva ubicaciones. Detalle en [mobiliario.md](mobiliario.md).
+- **Medidas útiles y distribución interna:** ancho y alto útil por nivel, y excepciones por nivel y posición, separadas de las medidas exteriores. La **calculadora de capacidad es orientativa**: cuenta cajas que entran, sin apilar, y no registra existencias. Detalle en [racks-modulares.md](racks-modulares.md).
+- **Perímetro y choques:** los muebles no pueden salir de las paredes ni invadir las **exclusiones** (huecos del plano, como un patio interior). El arrastre en 2D y en 3D frena contra la pared y tiene imán. La API valida el plano entero con `Perimetro.cs`. Detalle en [perimetro.md](perimetro.md).
+- **Plano en PDF:** se puede importar un PDF, tomar su contorno y ponerlo a escala.
+- **Base:** cuatro migraciones que sólo agregan columnas opcionales (`MedidasUtiles`, `DistribucionInternaRack`, `TiposMobiliario` y `ExclusionesPlano`). No cambian muebles, ubicaciones ni datos.
+
 Lo que deja para la fase 4:
 
 - **Una ubicación con mercadería no puede quedar inactiva sin aviso.** Hoy el guardado del plano avisa si cambia una etiqueta pegada; con stock, tiene que avisar también (o frenar) si se quita o se renumera una ubicación que tiene algo guardado.
