@@ -19,6 +19,7 @@ public sealed class Plano : Entidad
     /// Con contorno, el ancho y el largo salen de sus puntos.
     /// </summary>
     public string? Contorno { get; set; }
+    public string? Exclusiones { get; set; }
     /// <summary>Sube con cada guardado del plano. Quien guarda con una versión vieja recibe 409 y no pisa nada.</summary>
     public int Version { get; set; }
 
@@ -80,6 +81,11 @@ public sealed class Estanteria : Entidad
     public double Ancho { get; set; }
     public double Profundidad { get; set; }
     public double Alto { get; set; }
+    // Espacio libre de un nivel en cm. Sin medición se usan las dimensiones nominales.
+    public double? AnchoUtilCm { get; set; }
+    public double? AlturaUtilCm { get; set; }
+    public string? DistribucionInterna { get; set; }
+    public string? ConfiguracionMueble { get; set; }
     public int Niveles { get; set; }
     public int PosicionesPorNivel { get; set; } = 1;
     public Guid? SectorId { get; set; }

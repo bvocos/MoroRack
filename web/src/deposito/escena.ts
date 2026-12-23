@@ -1,3 +1,5 @@
+import { almacena, conCajones, ficha } from './mobiliario'
+import { distribuir } from './modulosRack'
 import { codigoEstanteria, codigoUbicacion, type Documento, type Estanteria, type Punto } from './modelo'
 
 /**
@@ -46,47 +48,54 @@ export interface Ubicacion3D extends Caja {
   posicion: number
 }
 
-/** Alto de cada nivel: el 1 es el de abajo y apoya en el piso. */
-export const altoDeNivel = (e: Estanteria) => e.alto / e.niveles
+// La tabla ocupa parte del espacio dibujado, nunca modifica el dato medido.
+const grosor = (h: number) => Math.min(TABLA, h * 0.08)
 
-/** Las ubicaciones de una estantería como cajas, de abajo hacia arriba y de izquierda a derecha mirando el frente. */
-export function ubicaciones3D(e: Estanteria): Ubicacion3D[] {
-  const lista: Ubicacion3D[] = []
-  const nivelAlto = altoDeNivel(e)
-  const anchoPosicion = (e.ancho - PARANTE) / e.posicionesPorNivel
-  for (let nivel = 1; nivel <= e.niveles; nivel++)
-    for (let posicion = 1; posicion <= e.posicionesPorNivel; posicion++) {
-      // Corridas hacia el frente: así se ve de qué lado se toman.
-      const dx = -e.ancho / 2 + PARANTE / 2 + (posicion - 0.5) * anchoPosicion
-      const dy = e.profundidad * 0.08
-      const centro = aPlano(e, dx, dy)
-      const alto = Math.max(nivelAlto * 0.62, 0.05)
-      lista.push({
-        codigo: codigoUbicacion(e, nivel, posicion), estanteriaId: e.id, nivel, posicion,
-        x: centro.x, y: centro.y, z: (nivel - 1) * nivelAlto + TABLA + alto / 2,
-        ancho: Math.max(anchoPosicion * 0.86, 0.04), profundidad: e.profundidad * 0.74, alto, rotacion: e.rotacion,
-      })
-    }
-  return lista
+export function nivelesDibujados(e: Estanteria) {
+  const { niveles } = distribuir(e)
+  const usado = niveles.reduce((s, n) => s + n.altoDibujo, 0)
+  const reserva = Math.min(2 * TABLA, Math.max(0, e.alto - usado) / niveles.length)
+  return niveles.map((n, i) => ({ ...n, z: n.z + i * reserva, altoDibujo: n.altoDibujo + reserva }))
 }
 
-/** Tablas (una por nivel y la de arriba), cuatro parantes y el fondo, que marca el lado de atrás. */
-export function estructuraDe(e: Estanteria): { tablas: Caja[]; parantes: Caja[]; fondo: Caja; frente: Caja } {
-  const nivelAlto = altoDeNivel(e)
-  const tablas = Array.from({ length: e.niveles + 1 }, (_, i) => ({
-    x: e.x, y: e.y, z: Math.min(i * nivelAlto, e.alto - TABLA / 2) + TABLA / 2, ancho: e.ancho, profundidad: e.profundidad, alto: TABLA, rotacion: e.rotacion,
+export function ubicaciones3D(e: Estanteria): Ubicacion3D[] {
+  if (!almacena(e)) return []
+  const nicho = ficha(e).estructura === 'nichos'
+  const vacio = nicho && !conCajones(e)
+  const fondo = vacio ? Math.min(.008, e.profundidad * .02) : e.profundidad * (nicho ? .86 : .74)
+  return nivelesDibujados(e).flatMap(n => n.espacios.map((p, i) => {
+    const centro = aPlano(e, p.x, vacio ? (fondo - e.profundidad) / 2 : e.profundidad * (nicho ? .04 : .08))
+    const alto = Math.min(p.altoDibujo, n.altoDibujo - 2 * grosor(n.altoDibujo)) * (nicho && !vacio ? .85 : 1)
+    return {
+      codigo: codigoUbicacion(e, n.nivel, i + 1), estanteriaId: e.id, nivel: n.nivel, posicion: i + 1,
+      ...centro, z: n.z + grosor(n.altoDibujo) + alto / 2,
+      ancho: p.anchoDibujo * (vacio ? .99 : .86), profundidad: fondo, alto, rotacion: e.rotacion,
+    }
   }))
-  const parantes = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
-    const p = aPlano(e, sx! * (e.ancho / 2 - PARANTE / 2), sy! * (e.profundidad / 2 - PARANTE / 2))
-    return { x: p.x, y: p.y, z: e.alto / 2, ancho: PARANTE, profundidad: PARANTE, alto: e.alto, rotacion: e.rotacion }
+}
+
+export function estructuraDe(e: Estanteria): { tablas: Caja[]; parantes: Caja[]; fondo: Caja; frente: Caja } {
+  const niveles = nivelesDibujados(e)
+  const tabla = (z: number, alto: number) => ({
+    x: e.x, y: e.y, z: z + alto / 2, ancho: e.ancho, profundidad: e.profundidad, alto, rotacion: e.rotacion,
   })
-  const atras = aPlano(e, 0, -e.profundidad / 2 + 0.01)
-  const adelante = aPlano(e, 0, e.profundidad / 2 + 0.05)
+  const tablas = niveles.map(n => tabla(n.z, grosor(n.altoDibujo)))
+  const tapa = grosor(niveles.at(-1)!.altoDibujo)
+  tablas.push(tabla(e.alto - tapa, tapa))
+  const poste = Math.min(PARANTE, e.ancho / 4, e.profundidad / 4)
+  const parantes = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+    const p = aPlano(e, sx! * (e.ancho / 2 - poste / 2), sy! * (e.profundidad / 2 - poste / 2))
+    return { x: p.x, y: p.y, z: e.alto / 2, ancho: poste, profundidad: poste, alto: e.alto, rotacion: e.rotacion }
+  })
+  const atras = aPlano(e, 0, -e.profundidad / 2 + Math.min(0.01, e.profundidad / 2))
+  const franja = Math.min(0.025, e.profundidad / 8)
+  const altoFrente = Math.min(0.045, e.alto)
+  const adelante = aPlano(e, 0, (e.profundidad - franja) / 2)
   return {
     tablas, parantes,
-    fondo: { x: atras.x, y: atras.y, z: e.alto / 2, ancho: e.ancho, profundidad: 0.02, alto: e.alto, rotacion: e.rotacion },
-    // Una franja en el piso, del lado del frente: la misma línea gruesa del 2D.
-    frente: { x: adelante.x, y: adelante.y, z: 0.006, ancho: e.ancho, profundidad: 0.1, alto: 0.012, rotacion: e.rotacion },
+    fondo: { x: atras.x, y: atras.y, z: e.alto / 2, ancho: e.ancho, profundidad: Math.min(0.02, e.profundidad), alto: e.alto, rotacion: e.rotacion },
+    // La marca del frente también queda dentro de la huella física.
+    frente: { x: adelante.x, y: adelante.y, z: altoFrente / 2, ancho: e.ancho, profundidad: franja, alto: altoFrente, rotacion: e.rotacion },
   }
 }
 
@@ -161,15 +170,15 @@ export function paredesDe(forma: Punto[], alto = ALTO_PARED): Caja[] {
  * Las líneas de la grilla de un metro que caen dentro de la forma (no sobre el patio). Cada tramo es [x1, y1, x2, y2].
  * Las líneas se corren una nada para no pasar justo por un punto del contorno.
  */
-export function grillaDentro(forma: Punto[], paso = 1): number[][] {
+export function grillaDentro(forma: Punto[], paso = 1, huecos: Punto[][] = []): number[][] {
   const tramos: number[][] = []
   const xs = forma.map((p) => p.x)
   const ys = forma.map((p) => p.y)
   const cortes = (valor: number, eje: 'x' | 'y') => {
     const otro = eje === 'x' ? 'y' : 'x'
     const lista: number[] = []
-    for (let i = 0; i < forma.length; i++) {
-      const [a, b] = [forma[i]!, forma[(i + 1) % forma.length]!]
+    for (const anillo of [forma, ...huecos]) for (let i = 0; i < anillo.length; i++) {
+      const [a, b] = [anillo[i]!, anillo[(i + 1) % anillo.length]!]
       if ((a[eje] - valor) * (b[eje] - valor) < 0) lista.push(a[otro] + ((valor - a[eje]) / (b[eje] - a[eje])) * (b[otro] - a[otro]))
     }
     return lista.sort((m, n) => m - n)

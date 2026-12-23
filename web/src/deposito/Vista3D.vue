@@ -2,14 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, HemisphereLight,
-  InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry,
+  InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry, Path, Plane,
   Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import {
-  ALTO_PARED, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, estructuraDe, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
+  ALTO_PARED, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
   vistaDePasillo, type Caja, type Punto3, type Ubicacion3D,
 } from './escena'
+import { frenteCajon, partesDe, type Parte } from './muebles3d'
+import { almacena, conCajones, ficha } from './mobiliario'
 import { formaDelPlano } from './contorno'
 import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
 
@@ -17,8 +19,13 @@ import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
  * El depósito en 3D, armado con el mismo documento que el editor (guardado o no). Usa instancias (pocas llamadas de
  * dibujo aunque haya miles de ubicaciones) y dibuja sólo cuando algo cambia: quieto no gasta batería.
  */
-const props = defineProps<{ documento: Documento; seleccion?: string | null }>()
-const emit = defineEmits<{ seleccionar: [id: string | null] }>()
+import type { PreviaMovimiento } from './movimiento'
+const props = defineProps<{ movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null }>()
+const emit = defineEmits<{
+  arrastreInicio: [id: string]
+  arrastre: [id: string, dx: number, dy: number]
+  arrastreFin: [id: string, movido: boolean]
+  seleccionar: [id: string | null] }>()
 
 const contenedor = ref<HTMLDivElement | null>(null)
 const sinWebGL = ref(false)
@@ -52,7 +59,11 @@ const geometriaCaja = new BoxGeometry(1, 1, 1)
 const blanco = new Color('#ffffff')
 const naranja = new Color('#e8873a')
 const sinSector = new Color('#90a4ae')
-const tablaColor = new Color('#8d8a80')
+let partes: Parte[] = []
+const colorParte = (p: Parte, id?: string | null) => {
+  const color = new Color(p.color)
+  return id === p.id ? color.lerp(tablaElegida, .24) : color
+}
 const tablaElegida = new Color('#d16f21')
 
 // Medición (sólo en desarrollo): cuánto tarda en armarse y cuántas veces dibuja.
@@ -115,7 +126,7 @@ function piso(r: { x: number; y: number; ancho: number; largo: number; rotacion:
 /** La grilla de un metro, sólo dentro del depósito. */
 function grilla(): LineSegments {
   const v: number[] = []
-  for (const [x1, y1, x2, y2] of grillaDentro(forma.value)) v.push(x1!, 0.002, y1!, x2!, 0.002, y2!)
+  for (const [x1, y1, x2, y2] of grillaDentro(forma.value, 1, props.documento.plano.exclusiones ?? [])) v.push(x1!, 0.002, y1!, x2!, 0.002, y2!)
   const g = new BufferGeometry()
   g.setAttribute('position', new Float32BufferAttribute(v, 3))
   return new LineSegments(g, new LineBasicMaterial({ color: '#d8d4c8' }))
@@ -143,12 +154,14 @@ function armar() {
 
   // El piso con la forma real. La figura se arma con Y invertido: al acostarla, el Y del plano queda como Z.
   const figura = new Shape(forma.value.map((p) => new Vector2(p.x, -p.y)))
+  const huecos = d.plano.exclusiones ?? []
+  for (const h of huecos) figura.holes.push(new Path(h.map(p => new Vector2(p.x, -p.y))))
   const suelo = new Mesh(new ShapeGeometry(figura), new MeshLambertMaterial({ color: '#f4f1e8', side: DoubleSide }))
   suelo.rotation.x = -Math.PI / 2
   agregar(suelo)
   agregar(grilla())
   // Bajas y transparentes: marcan la forma sin tapar lo que está contra la pared.
-  paredes = instancias(paredesDe(forma.value, Math.min(ALTO_PARED, d.plano.alto)), new MeshLambertMaterial({ color: '#a39d8c', transparent: true, opacity: 0.45, depthWrite: false }))
+  paredes = instancias([forma.value, ...huecos].flatMap(h => paredesDe(h, Math.min(ALTO_PARED, d.plano.alto))), new MeshLambertMaterial({ color: '#a39d8c', transparent: true, opacity: 0.45, depthWrite: false }))
   paredes.visible = verParedes.value
   paredes.renderOrder = 1
   agregar(paredes)
@@ -160,16 +173,11 @@ function armar() {
     return malla
   })
 
-  const estructuras = d.estanterias.map((e) => ({ e, ...estructuraDe(e) }))
-  const listaTablas = estructuras.flatMap((x) => x.tablas.map((t) => ({ caja: t, id: x.e.id })))
-  tablas = instancias(listaTablas.map((t) => t.caja), new MeshLambertMaterial({ color: '#ffffff' }), listaTablas.map((t) => (t.id === props.seleccion ? tablaElegida : tablaColor)))
-  tablas.userData.estanterias = listaTablas.map((t) => t.id)
-  agregar(tablas)
-  agregar(instancias(estructuras.flatMap((x) => x.parantes), new MeshLambertMaterial({ color: '#4a5550' })))
-  agregar(instancias(estructuras.map((x) => x.fondo), new MeshLambertMaterial({ color: '#c9c4b6', transparent: true, opacity: 0.55 })))
-  agregar(instancias(estructuras.map((x) => x.frente), new MeshBasicMaterial({ color: '#1d2a26' })))
-
   const lista = escena.value.ubicaciones
+  partes = d.estanterias.flatMap(partesDe)
+  for (const u of lista) partes.push(...frenteCajon(estanterias.value.get(u.estanteriaId)!, u))
+  tablas = instancias(partes, new MeshLambertMaterial({ color: '#ffffff' }), partes.map(p => colorParte(p, props.seleccion)))
+  agregar(tablas)
   cajas = instancias(lista, new MeshLambertMaterial({ color: '#ffffff' }), lista.map((u) => colorDe(u)))
   agregar(cajas)
   resaltada = -1
@@ -178,7 +186,10 @@ function armar() {
 }
 
 function colorDe(u: Ubicacion3D): Color {
-  const id = estanterias.value.get(u.estanteriaId)?.sectorId
+  const mueble = estanterias.value.get(u.estanteriaId)!
+  if (conCajones(mueble)) return new Color('#252933')
+  if (ficha(mueble).estructura === 'nichos') return new Color('#e3e2da')
+  const id = mueble.sectorId
   const hex = id ? sectores.value.get(id)?.color : undefined
   return hex ? new Color(hex).lerp(blanco, 0.15) : sinSector
 }
@@ -195,10 +206,16 @@ function resaltar(indice: number) {
 
 function marcarEstanteria(id: string | null | undefined) {
   if (!tablas) return
-  const ids = tablas.userData.estanterias as string[]
-  ids.forEach((e, i) => tablas!.setColorAt(i, e === id ? tablaElegida : tablaColor))
+  partes.forEach((parte, i) => tablas!.setColorAt(i, colorParte(parte, id)))
   if (tablas.instanceColor) tablas.instanceColor.needsUpdate = true
   pedirCuadro()
+}
+
+function mostrarMueble(id: string) {
+  const e = estanterias.value.get(id)
+  if (!e) return
+  elegida.value = { titulo: ficha(e).nombre + ' · ' + codigoEstanteria(e),
+    detalle: [almacena(e) ? e.niveles + ' niveles, ' + e.posicionesPorNivel + ' por nivel' : 'Superficie de trabajo sin ubicaciones'] }
 }
 
 function mostrarUbicacion(u: Ubicacion3D) {
@@ -210,7 +227,8 @@ function mostrarUbicacion(u: Ubicacion3D) {
       `Sector: ${sector ?? 'sin sector'}`,
       `Nivel ${u.nivel} de ${e?.niveles ?? '?'} (el 1 es el de abajo)`,
       ...(e && e.posicionesPorNivel > 1 ? [`Posición ${u.posicion} de ${e.posicionesPorNivel}, desde la izquierda mirando el frente`] : []),
-      `Estantería ${e ? codigoEstanteria(e) : ''}`,
+      e ? ficha(e).nombre + ' · ' + codigoEstanteria(e) : '',
+      ...(e && conCajones(e) ? ['Cajón ilustrativo. No indica stock.'] : []),
     ],
   }
 }
@@ -293,7 +311,7 @@ function buscarCodigo() {
   } else if (encontrado.tipo === 'estanteria') {
     const e = encontrado.estanteria
     resaltar(-1)
-    elegida.value = { titulo: codigoEstanteria(e), detalle: [`${e.niveles} niveles, ${e.posicionesPorNivel} por nivel`] }
+    mostrarMueble(e.id)
     emit('seleccionar', e.id)
     irA({ x: e.x, y: e.y, z: e.alto / 2, rotacion: e.rotacion }, Math.max(3, e.ancho * 1.6))
   } else {
@@ -311,8 +329,78 @@ function buscarCodigo() {
 const rayo = new Raycaster()
 const puntero = new Vector2()
 let apoyo: { x: number; y: number } | null = null
-function alApoyar(e: PointerEvent) { apoyo = { x: e.clientX, y: e.clientY } }
+let arrastre: { id: string; puntero: number; inicio: Vector3; plano: Plane; activo: boolean } | null = null
+function apuntar(e: PointerEvent) {
+  const caja = renderer!.domElement.getBoundingClientRect()
+  puntero.set(((e.clientX - caja.left) / caja.width) * 2 - 1, -((e.clientY - caja.top) / caja.height) * 2 + 1)
+  rayo.setFromCamera(puntero, camara!)
+}
+
+function alApoyar(e: PointerEvent) {
+  if (arrastre) return
+  apoyo = { x: e.clientX, y: e.clientY }
+  if (!props.editable || e.button !== 0 || !renderer || !camara || !controles || e.pointerType === 'touch') return
+  apuntar(e)
+  const hit = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas], false)[0]
+  if (hit?.instanceId == null) return
+  const id = hit.object === tablas ? partes[hit.instanceId]?.id : escena.value.ubicaciones[hit.instanceId]?.estanteriaId
+  if (!id) return
+  cancelAnimationFrame(animacion)
+  controles.enabled = false
+  renderer.domElement.setPointerCapture(e.pointerId)
+  arrastre = { id, puntero: e.pointerId, inicio: hit.point, plano: new Plane(new Vector3(0,1,0), -hit.point.y), activo: false }
+}
+
+function alMover(e: PointerEvent) {
+  const a = arrastre
+  if (!a || e.pointerId !== a.puntero || !apoyo) return
+  if (!a.activo && Math.hypot(e.clientX - apoyo.x, e.clientY - apoyo.y) <= 6) return
+  apuntar(e)
+  const p = rayo.ray.intersectPlane(a.plano, new Vector3())
+  if (!p) return
+  if (!a.activo) {
+    a.activo = true
+    emit('seleccionar', a.id)
+    emit('arrastreInicio', a.id)
+  }
+  emit('arrastre', a.id, p.x - a.inicio.x, p.z - a.inicio.z)
+}
+
+// Guardar los índices una vez por gesto. Las demás instancias no se mueven.
+let instanciasMoviles: { malla: InstancedMesh; i: number; caja: Caja }[] = []
+watch(() => props.movimiento, (p, previo) => {
+  const id = p?.id ?? previo?.id
+  if (!id) return
+  const e = estanterias.value.get(id)
+  if (!e) return
+  if (p && !previo) {
+    partes.forEach((caja,i) => { if (tablas && caja.id === id) instanciasMoviles.push({ malla: tablas, i, caja }) })
+    escena.value.ubicaciones.forEach((caja,i) => { if (cajas && caja.estanteriaId === id) instanciasMoviles.push({ malla: cajas, i, caja }) })
+  }
+  if (p || (previo && (e.x !== previo.x || e.y !== previo.y))) {
+    for (const { malla,i,caja } of instanciasMoviles) {
+      malla.setMatrixAt(i, matriz({ ...caja, x: caja.x + (p ? p.x - e.x : 0), y: caja.y + (p ? p.y - e.y : 0) }))
+      malla.instanceMatrix.needsUpdate = true
+      malla.boundingSphere = null
+    }
+    pedirCuadro()
+  }
+  if (!p) instanciasMoviles = []
+})
 function alSoltar(e: PointerEvent) {
+  if (arrastre) {
+    if (arrastre.puntero !== e.pointerId) return
+    if (e.type === 'pointerup') alMover(e)
+    const a = arrastre
+    arrastre = null
+    if (controles) controles.enabled = true
+    if (a.activo) {
+      emit('arrastreFin', a.id, e.type === 'pointerup')
+      apoyo = null
+      return
+    }
+    if (e.type !== 'pointerup') return
+  }
   if (!apoyo || !renderer || !camara) return
   const movido = Math.hypot(e.clientX - apoyo.x, e.clientY - apoyo.y)
   apoyo = null
@@ -320,12 +408,19 @@ function alSoltar(e: PointerEvent) {
   const caja = renderer.domElement.getBoundingClientRect()
   puntero.set(((e.clientX - caja.left) / caja.width) * 2 - 1, -((e.clientY - caja.top) / caja.height) * 2 + 1)
   rayo.setFromCamera(puntero, camara)
-  const golpe = rayo.intersectObjects([...(cajas ? [cajas] : []), ...zonasMallas], false)[0]
+  const golpe = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas], false)[0]
   if (golpe?.object === cajas && golpe.instanceId !== undefined) {
     const u = escena.value.ubicaciones[golpe.instanceId]!
     resaltar(golpe.instanceId)
     mostrarUbicacion(u)
     emit('seleccionar', u.estanteriaId)
+  } else if (golpe?.object === tablas && golpe.instanceId !== undefined) {
+    const parte = partes[golpe.instanceId]!
+    const u = parte.codigo && escena.value.porCodigo.get(parte.codigo)
+    resaltar(u ? escena.value.ubicaciones.indexOf(u) : -1)
+    if (u) mostrarUbicacion(u)
+    else mostrarMueble(parte.id)
+    emit('seleccionar', parte.id)
   } else if (golpe?.object.userData.zona) {
     const z = props.documento.zonas.find((x) => x.id === golpe.object.userData.zona)
     if (z) { resaltar(-1); mostrarZona(z); emit('seleccionar', z.id) }
@@ -360,6 +455,8 @@ onMounted(() => {
   div.appendChild(renderer.domElement)
   renderer.domElement.addEventListener('pointerdown', alApoyar)
   renderer.domElement.addEventListener('pointerup', alSoltar)
+  renderer.domElement.addEventListener('pointermove', alMover)
+  renderer.domElement.addEventListener('pointercancel', alSoltar)
 
   mundo = new Scene()
   mundo.add(new HemisphereLight('#ffffff', '#b8b2a2', 1.6))
@@ -414,6 +511,8 @@ onBeforeUnmount(() => {
   if (renderer) {
     renderer.domElement.removeEventListener('pointerdown', alApoyar)
     renderer.domElement.removeEventListener('pointerup', alSoltar)
+    renderer.domElement.removeEventListener('pointermove', alMover)
+    renderer.domElement.removeEventListener('pointercancel', alSoltar)
     renderer.dispose()
     renderer.forceContextLoss()
     renderer.domElement.remove()
@@ -447,7 +546,7 @@ onBeforeUnmount(() => {
         <strong>{{ elegida.titulo }}</strong>
         <span v-for="(d, i) in elegida.detalle" :key="i">{{ d }}</span>
       </div>
-      <p class="ayuda">Arrastrá para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
+      <p class="ayuda">Arrastrá el fondo para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
     </template>
     <slot v-else name="sin-webgl" />
   </div>

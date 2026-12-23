@@ -140,11 +140,23 @@ namespace Api.Migrations
                     b.Property<double>("Alto")
                         .HasColumnType("double precision");
 
+                    b.Property<double?>("AlturaUtilCm")
+                        .HasColumnType("double precision");
+
                     b.Property<double>("Ancho")
                         .HasColumnType("double precision");
 
+                    b.Property<double?>("AnchoUtilCm")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("ConfiguracionMueble")
+                        .HasColumnType("citext");
+
                     b.Property<DateTimeOffset>("CreadoEn")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DistribucionInterna")
+                        .HasColumnType("citext");
 
                     b.Property<DateTimeOffset?>("ModificadoEn")
                         .HasColumnType("timestamp with time zone");
@@ -224,6 +236,9 @@ namespace Api.Migrations
 
                     b.Property<double>("CroquisY")
                         .HasColumnType("double precision");
+
+                    b.Property<string>("Exclusiones")
+                        .HasColumnType("citext");
 
                     b.Property<double>("Largo")
                         .HasColumnType("double precision");

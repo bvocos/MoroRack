@@ -40,7 +40,7 @@ const sobre = (a: Punto, b: Punto, p: Punto) =>
   Math.min(a.y, b.y) - TOLERANCIA <= p.y && p.y <= Math.max(a.y, b.y) + TOLERANCIA
 
 /** Si dos segmentos tienen algún punto en común, aunque sea un extremo. */
-function seTocan(a1: Punto, a2: Punto, b1: Punto, b2: Punto): boolean {
+export function seTocan(a1: Punto, a2: Punto, b1: Punto, b2: Punto): boolean {
   const [d1, d2, d3, d4] = [cruz(b1, b2, a1), cruz(b1, b2, a2), cruz(a1, a2, b1), cruz(a1, a2, b2)]
   const lados = (u: number, v: number) => (u > TOLERANCIA && v < -TOLERANCIA) || (u < -TOLERANCIA && v > TOLERANCIA)
   if (lados(d1, d2) && lados(d3, d4)) return true

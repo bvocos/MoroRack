@@ -1,0 +1,84 @@
+﻿import type { Estanteria } from './modelo'
+import { aPlano, estructuraDe, nivelesDibujados, type Caja, type Ubicacion3D } from './escena'
+import { conCajones, ficha } from './mobiliario'
+
+export interface Parte extends Caja { color: string; id: string; codigo?: string }
+const blanco = '#f6f5ef'
+const acero = '#363e46'
+const grafito = '#12161e'
+const tablero = '#d8d9d2'
+
+function parte(e: Estanteria, caja: Caja, color: string): Parte {
+  return { ...caja, id: e.id, color }
+}
+
+function constructor(e: Estanteria) {
+  return (x: number, y: number, z: number, ancho: number, profundidad: number, alto: number, color: string): Parte =>
+    parte(e, { ...aPlano(e, x, y), z, ancho, profundidad, alto, rotacion: e.rotacion }, color)
+}
+
+function rack(e: Estanteria) {
+  const { tablas, parantes, frente } = estructuraDe(e)
+  return [...tablas.map(c => parte(e, c, tablero)), ...parantes.map(c => parte(e, c, '#a2acb2')), parte(e, frente, acero)]
+}
+
+function mesa(e: Estanteria) {
+  if (e.mueble?.tipo !== 'Mesa') throw new Error('Configuración de mesa inválida')
+  const { ancho: a, alto: h, profundidad: p } = e
+  const pieza = constructor(e)
+  const t = Math.min(.04, h / 12, a / 12, p / 12)
+  const partes = [
+    pieza(0, 0, h - t / 2, a, p, t, e.mueble.colorSuperficie),
+    pieza(0, 0, h - t * 1.5, a, p, t, acero),
+    pieza(0, 0, h - t * .03, t * .65, p, t * .06, blanco),
+  ]
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    partes.push(pieza(sx * (a / 2 - t), sy * (p / 2 - t), (h - 2 * t) / 2, t, t, h - 2 * t, acero))
+  }
+  if (e.mueble.estanteInferior) partes.push(pieza(0, 0, h * .19, a - t, p - t, t, tablero))
+  return partes
+}
+
+function nichos(e: Estanteria) {
+  const pieza = constructor(e)
+  const { ancho: a, alto: h, profundidad: p } = e
+  const niveles = nivelesDibujados(e)
+  const t = Math.min(.018, a / (e.posicionesPorNivel * 6), p / 6, h / (e.niveles * 6))
+  const partes = [
+    pieza(0, 0, h - t / 2, a, p, t, blanco),
+    pieza(0, -p / 2 + t / 8, h / 2, a, t / 4, h, '#d8d7cf'),
+  ]
+  for (const sx of [-1, 1]) partes.push(pieza(sx * (a - t) / 2, 0, h / 2, t, p, h, blanco))
+  for (const n of niveles) {
+    const espesor = Math.min(t, n.altoDibujo / 6)
+    partes.push(pieza(0, 0, n.z + espesor / 2, a, p, espesor, blanco))
+    for (const [i, c] of n.espacios.entries()) {
+      const pared = Math.min(t, c.anchoDibujo / 4)
+      if (i > 0) {
+        const x = c.x - c.anchoDibujo / 2
+        partes.push(pieza(x, 0, n.z + n.altoDibujo / 2, pared, p, n.altoDibujo, blanco))
+      }
+      if (c.altoDibujo < n.altoDibujo - espesor)
+        partes.push(pieza(c.x, 0, n.z + c.altoDibujo + espesor / 2, c.anchoDibujo, p, espesor, blanco))
+      partes.push(pieza(c.x, p / 2 - t / 10, n.z + espesor / 2, c.anchoDibujo * .24, t / 5, espesor * .7, acero))
+    }
+  }
+  return partes
+}
+
+const geometria = { metal: rack, mesa, nichos }
+export const partesDe = (e: Estanteria) => geometria[ficha(e).estructura](e)
+
+// El frente acanalado es decorativo. Siempre selecciona la ubicación del nicho.
+export function frenteCajon(e: Estanteria, u: Ubicacion3D): Parte[] {
+  if (!conCajones(e)) return []
+  const relieve = Math.min(.008, e.profundidad * .02)
+  const frente = (x: number, z: number, ancho: number, alto: number, color: string): Parte => ({
+    ...aPlano(u, x * u.ancho, u.profundidad / 2 + relieve / 2), z: u.z + z * u.alto,
+    rotacion: e.rotacion, ancho: ancho * u.ancho, profundidad: relieve, alto: alto * u.alto,
+    id: e.id, codigo: u.codigo, color,
+  })
+  const detalles = [frente(0, .43, 1, .09, acero), frente(0, .27, .34, .1, '#969b99')]
+  for (let i = -2; i <= 2; i++) detalles.push(frente(i * .18, -.13, .085, .48, grafito))
+  return detalles
+}

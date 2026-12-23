@@ -28,6 +28,7 @@ public static partial class CodigosUbicacion
     /// <summary>Todas las de una estantería, de abajo hacia arriba y de izquierda a derecha.</summary>
     public static IEnumerable<UbicacionDeseada> DeEstanteria(Estanteria e)
     {
+        if (Mobiliario.Leer(e.ConfiguracionMueble)?.Almacena == false) yield break;
         for (var nivel = 1; nivel <= e.Niveles; nivel++)
             for (var posicion = 1; posicion <= e.PosicionesPorNivel; posicion++)
                 yield return new UbicacionDeseada(e.Id, null, nivel, posicion, DeEstante(e.Pasillo, e.Numero, nivel, posicion, e.PosicionesPorNivel));

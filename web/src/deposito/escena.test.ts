@@ -8,6 +8,14 @@ import { contornoEmpire, planoEjemplo } from './ejemplo'
 import { adentro } from './contorno'
 import type { Estanteria } from './modelo'
 
+it('dibuja los espacios útiles pequeños sin imponer el tamaño de la caja de ejemplo', () => {
+  const rack = estanteria(0, { anchoUtilCm: 0.02, alturaUtilCm: 0.03 })
+  const cajas = ubicaciones3D(rack)
+  expect(cajas[0]!.alto).toBeCloseTo(0.0003, 8)
+  expect(cajas[1]!.x - cajas[0]!.x).toBeCloseTo(0.0001, 8)
+  expect(cajas[0]!.ancho).toBeLessThan(0.0001)
+})
+
 const estanteria = (rotacion: number, cambios: Partial<Estanteria> = {}): Estanteria => ({
   id: 'e', pasillo: 2, numero: 3, x: 10, y: 6, rotacion, ancho: 2, profundidad: 0.6, alto: 2, niveles: 4, posicionesPorNivel: 2, sectorId: null, ...cambios,
 })
@@ -38,7 +46,8 @@ describe('el frente queda del mismo lado en 2D y en 3D', () => {
       for (const u of ubicaciones3D(e)) expect(hacia(u)).toBeGreaterThan(0)
       const { fondo, frente: franja } = estructuraDe(e)
       expect(hacia(fondo)).toBeLessThan(0)
-      expect(hacia(franja)).toBeGreaterThan(e.profundidad / 2)
+      expect(hacia(franja)).toBeGreaterThan(0)
+      expect(hacia(franja) + franja.profundidad / 2).toBeCloseTo(e.profundidad / 2)
     })
   }
   it('giro 0: el frente mira hacia abajo del plano (+Y), como en el 2D', () => {
