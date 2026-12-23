@@ -16,10 +16,13 @@ builder.Services.AddProblemDetails();
 builder.Services.AddHttpContextAccessor();
 // Todo pide sesión, salvo lo marcado con AllowAnonymous.
 builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
-// Railway termina TLS antes del contenedor: confiar en X-Forwarded-* para ver el esquema real.
+// Railway termina TLS antes del contenedor: confiar en X-Forwarded-Proto para ver el esquema real. La IP del cliente la
+// escribe su borde en X-Real-IP; X-Forwarded-For termina con la de un proxy interno que comparten muchos clientes, y el
+// límite de intentos de entrada es por IP.
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    o.ForwardedForHeaderName = "X-Real-IP";
     o.KnownNetworks.Clear();
     o.KnownProxies.Clear();
 });
