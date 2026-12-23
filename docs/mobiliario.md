@@ -147,6 +147,14 @@ La detección usa la envolvente orientada de cada mueble, descarta los candidato
 
 La lista opcional distribucion.nichos almacena nivel, posicion, x, z, ancho y alto en el JSON existente. Los dos primeros campos forman la clave operativa histórica. N21 a N99 se reservan para altas personalizadas con hasta 99 posiciones por serie. El contador ultimoNicho evita reutilizar claves retiradas. Estos números identifican aberturas y no representan su altura. Se admiten hasta 7821 altas personalizadas acumuladas por mueble. El modo uniforme conserva sus límites originales. No se migran muebles al cargar ni se generan tablas nuevas.
 
+### Editor del plano
+
+Quien tiene permiso de edición puede pasar a Consulta sin perder el borrador. La barra de creación y las propiedades se pliegan por separado. Guardar, deshacer y rehacer siguen accesibles al plegar la barra. Usá / para buscar por código y clic derecho para ver acciones. Ctrl, Cmd o Mayús + clic suma o quita muebles. En 2D, Mayús + arrastrar desde el fondo selecciona las piezas completamente encerradas. M mide entre dos puntos y Esc limpia la herramienta. B bloquea o desbloquea la pieza activa solo en este navegador.
+
+En Organizar selección elegí eje, bordes o centros, distancia entre bordes y cantidad de copias. La distribución uniforme conserva los extremos. Las estaciones se desplazan como una unidad y las colisiones se validan por pieza. Un cambio grupal inválido se revierte completo, incluso en movimiento libre. Ctrl+Z y Ctrl+Y deshacen y rehacen la operación. Las copias reciben nuevos identificadores, sin contenedores removibles, stock ni historial. El imán de muebles es opcional y usa bordes proyectados y centros, con guías en planta.
+
+**Estado de validación del editor.** Sin cambios de esquema ni de API. La cancelación de arrastre 2D descarta la previsualización sin registrar historial. Una baja rechazada conserva la selección. Los casos de regresión están en `edicion.spec.ts` y `contenedores.spec.ts`. Se verificaron 5 flujos en Chrome con base aislada y la compilación web. Queda sin probar la interrupción por segundo toque en dispositivo físico.
+
 ### Capacidad y ocupación
 
 En Depósito → Ocupación, abrí el detalle por sector, mueble, tramo, nivel, nicho y contenedor. La huella y el volumen físico corresponden al exterior de los muebles de almacenamiento. La superficie útil suma bases de apoyo y el volumen útil suma los espacios efectivos. Una cara compartida cuenta una vez. Los contenedores reemplazan al nicho. Las ubicaciones fijas representan el volumen asignado, incluso si están vacías.

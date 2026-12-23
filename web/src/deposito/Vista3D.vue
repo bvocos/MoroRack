@@ -24,12 +24,13 @@ import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
  */
 import type { PreviaMovimiento } from './movimiento'
 /** resaltados: códigos de ubicaciones o zonas a marcar (dónde está un producto); la cámara va a la primera. */
-const props = defineProps<{ ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
+const props = defineProps<{ conjunto?:string[]; fijos?:Set<string>; ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
 const emit = defineEmits<{
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
   arrastreFin: [id: string, movido: boolean]
-  seleccionar: [id: string | null] }>()
+  contexto:[id:string,event:MouseEvent]
+  seleccionar: [id: string | null,sumar?:boolean] }>()
 
 const contenedor = ref<HTMLDivElement | null>(null)
 const sinWebGL = ref(false)
@@ -81,7 +82,7 @@ let lotes: ReturnType<typeof capas>[] = []
 const aplicarAlpha = (id:string,a:number) => lotes.forEach(l=>l.aplicar(id,a))
 const colorParte = (p: Parte, id?: string | null) => {
   const color = new Color(props.ocupacion?.get(p.codigo??p.id)??p.color)
-  return id === p.id ? color.lerp(tablaElegida, .24) : color
+  return id === p.id || props.conjunto?.includes(p.id) ? color.lerp(tablaElegida, .48) : color
 }
 const tablaElegida = new Color('#d16f21')
 
@@ -401,21 +402,31 @@ function impacto() {
 const puntero = new Vector2()
 let apoyo: { x: number; y: number } | null = null
 let arrastre: { id: string; puntero: number; inicio: Vector3; plano: Plane; activo: boolean } | null = null
-function apuntar(e: PointerEvent) {
+function apuntar(e: MouseEvent) {
   const caja = renderer!.domElement.getBoundingClientRect()
   puntero.set(((e.clientX - caja.left) / caja.width) * 2 - 1, -((e.clientY - caja.top) / caja.height) * 2 + 1)
   rayo.setFromCamera(puntero, camara!)
 }
 
+function contexto(e:MouseEvent) {
+  if(!renderer||!camara||e.target!==renderer.domElement) return
+  e.preventDefault()
+  if(!apoyo||Math.hypot(e.clientX-apoyo.x,e.clientY-apoyo.y)>6) return
+  apuntar(e)
+  const hit=impacto()
+  if(hit?.instanceId==null) return
+  const id=hit.object===tablas?partes[hit.instanceId]?.id:escena.value.ubicaciones[hit.instanceId]?.estanteriaId
+  if(id) emit('contexto',id,e)
+}
 function alApoyar(e: PointerEvent) {
   if (arrastre) return
   apoyo = { x: e.clientX, y: e.clientY }
-  if (!props.editable || e.button !== 0 || !renderer || !camara || !controles || e.pointerType === 'touch') return
+  if (e.shiftKey || e.ctrlKey || e.metaKey || !props.editable || e.button !== 0 || !renderer || !camara || !controles || e.pointerType === 'touch') return
   apuntar(e)
   const hit = impacto()
   if (hit?.instanceId == null) return
   const id = hit.object === tablas ? partes[hit.instanceId]?.id : escena.value.ubicaciones[hit.instanceId]?.estanteriaId
-  if (!id) return
+  if (!id || props.fijos?.has(id)) return
   cancelAnimationFrame(animacion)
   controles.enabled = false
   renderer.domElement.setPointerCapture(e.pointerId)
@@ -473,6 +484,7 @@ function alSoltar(e: PointerEvent) {
     if (e.type !== 'pointerup') return
   }
   if (!apoyo || !renderer || !camara) return
+  if(e.button===2) return
   const movido = Math.hypot(e.clientX - apoyo.x, e.clientY - apoyo.y)
   apoyo = null
   if (movido > 6) return
@@ -484,14 +496,14 @@ function alSoltar(e: PointerEvent) {
     const u = escena.value.ubicaciones[golpe.instanceId]!
     resaltar(golpe.instanceId)
     mostrarUbicacion(u)
-    emit('seleccionar', u.estanteriaId)
+    emit('seleccionar', u.estanteriaId,e.ctrlKey||e.metaKey||e.shiftKey)
   } else if (golpe?.object === tablas && golpe.instanceId !== undefined) {
     const parte = partes[golpe.instanceId]!
     const u = parte.codigo && escena.value.porCodigo.get(parte.codigo)
     resaltar(u ? escena.value.ubicaciones.indexOf(u) : -1)
     if (u) mostrarUbicacion(u)
     else mostrarMueble(parte.id)
-    emit('seleccionar', parte.id)
+    emit('seleccionar', parte.id,e.ctrlKey||e.metaKey||e.shiftKey)
   } else if (golpe?.object.userData.zona) {
     const z = props.documento.zonas.find((x) => x.id === golpe.object.userData.zona)
     if (z) { resaltar(-1); mostrarZona(z); emit('seleccionar', z.id) }
@@ -575,6 +587,7 @@ watch(() => props.documento, () => {
     else if (props.seleccion && estanterias.value.has(props.seleccion)) mostrarMueble(props.seleccion)
   }, 60)
 }, { deep: true })
+watch(()=>props.conjunto,()=>marcarEstanteria(props.seleccion))
 watch(() => props.seleccion, (id) => marcarEstanteria(id))
 watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion); aplicarResaltados(false); pedirCuadro() })
 watch(() => props.resaltados, () => aplicarResaltados(true), { deep: true })
@@ -605,7 +618,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="vista3d" :data-resaltadas="pintadas.join(' ')">
+  <div class="vista3d" @contextmenu="contexto" :data-resaltadas="pintadas.join(' ')">
     <div ref="contenedor" class="lienzo3d" :class="{ oculto: sinWebGL }" />
     <template v-if="!sinWebGL">
       <form class="buscador" role="search" @submit.prevent="buscarCodigo">

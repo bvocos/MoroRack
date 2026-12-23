@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { encerrados } from './edicion'
 import ControlesTamano from './ControlesTamano.vue'
 import { anclas, centro as anclaCentral, opuesta, type Ancla, type PreviaTamano } from './redimension'
 import MuebleSvg from './MuebleSvg.vue'
@@ -16,6 +17,8 @@ const props = withDefaults(defineProps<{
   ancla?: Ancla
   ocupacion?:Map<string,string>
   conjunto?: string[]
+  herramienta?: 'rectangulo'|'medir'|null
+  fijos?: Set<string>
   movimiento?: PreviaMovimiento | null
   documento: Documento
   nivelVisible?: number
@@ -34,13 +37,16 @@ const props = withDefaults(defineProps<{
 }>(), { croquis: null, seleccion: null, editable: false, marcados: () => [], modo: 'normal', puntos: () => [], verticeElegido: null, previa: null })
 
 const emit = defineEmits<{
-  seleccionar: [id: string | null]
+  seleccionar: [id: string | null, sumar?:boolean]
+  contexto: [id:string,event:MouseEvent]
+  rectangulo: [ids:string[]]
+  medida: [inicio:Punto,fin:Punto]
   iniciarTamano: [fija: Ancla]
   cambiarTamano: [delta: Punto]
   terminarTamano: [confirmar: boolean]
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
-  arrastreFin: [id: string, movido: boolean]
+  arrastreFin: [id: string, movido: boolean, cancelado?: boolean]
   punto: [p: Punto]
   elegirVertice: [indice: number | null]
   verticeInicio: [indice: number]
@@ -143,14 +149,21 @@ function cancelarTamano() {
 }
 let gesto: { tipo: 'tamano'; inicio: Punto } | { tipo: 'vertice'; indice: number; movido: boolean; inicio: { x: number; y: number } } | { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean } | { tipo: 'pellizco'; distancia: number } | null = null
 
+const dibujo=ref<{a:Punto;b:Punto;id:number;tipo:'medir'|'rectangulo'}>()
+watch(()=>[props.herramienta,props.modo],()=>{dibujo.value=undefined})
+function contexto(e:MouseEvent) {
+  const id=(e.target as Element).closest('.estanteria[data-id]')?.getAttribute('data-id')
+  if(id && props.modo==='normal') {e.preventDefault();emit('contexto',id,e)}
+}
 function apoyar(e: PointerEvent) {
   if (e.button !== 0 && e.pointerType === 'mouse') return
   svg.value?.setPointerCapture(e.pointerId)
   punteros.set(e.pointerId, { x: e.clientX, y: e.clientY })
   if (punteros.size === 2) {
+    dibujo.value=undefined
     cancelarTamano()
     const [a, b] = [...punteros.values()]
-    if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido)
+    if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido, true)
     if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
     gesto = { tipo: 'pellizco', distancia: Math.hypot(a!.x - b!.x, a!.y - b!.y) }
     return
@@ -167,6 +180,15 @@ function apoyar(e: PointerEvent) {
     }
     if (lado !== null && lado !== undefined) { emit('agregarVertice', Number(lado)); gesto = null; return }
   }
+  const suma=e.ctrlKey||e.metaKey||e.shiftKey
+  const sobre=(e.target as Element).closest('.estanteria[data-id]')?.getAttribute('data-id')
+  const tipo=props.herramienta??(suma&&!sobre?'rectangulo':null)
+  if(props.modo==='normal' && tipo) {
+    dibujo.value={a:aMetros(e),b:aMetros(e),id:e.pointerId,tipo}
+    gesto=null
+    return
+  }
+  if(props.modo==='normal' && suma && sobre) { emit('seleccionar',sobre,true); gesto=null; return }
   const control = (e.target as Element).closest('[data-tamano]')
   if (control && props.editable && props.modo === 'normal') {
     gesto = { tipo: 'tamano', inicio: aMetros(e) }
@@ -176,7 +198,7 @@ function apoyar(e: PointerEvent) {
   const id = (e.target as Element).closest('[data-id]')?.getAttribute('data-id')
   if (props.modo === 'normal' && id) {
     emit('seleccionar', id)
-    if (props.editable) {
+    if (props.editable && !props.fijos?.has(id)) {
       gesto = { tipo: 'pieza', id, inicio: aMetros(e), movido: false }
       emit('arrastreInicio', id)
       return
@@ -188,6 +210,7 @@ function apoyar(e: PointerEvent) {
 
 function mover(e: PointerEvent) {
   if (!punteros.has(e.pointerId)) return
+  if(dibujo.value?.id===e.pointerId) {dibujo.value.b=aMetros(e);return}
   punteros.set(e.pointerId, { x: e.clientX, y: e.clientY })
   if (gesto?.tipo === 'pellizco' && punteros.size === 2) {
     const [a, b] = [...punteros.values()]
@@ -218,8 +241,17 @@ function mover(e: PointerEvent) {
 function soltar(e: PointerEvent) {
   if (gesto?.tipo === 'tamano' && e.type === 'pointerup') mover(e)
   if (!punteros.delete(e.pointerId)) return
+  const t=dibujo.value
+  if(t?.id===e.pointerId) {
+    dibujo.value=undefined
+    if(e.type==='pointerup') {
+      if(t.tipo==='medir') emit('medida',t.a,aMetros(e))
+      else emit('rectangulo',encerrados(props.documento.estanterias,t.a,aMetros(e)))
+    }
+    return
+  }
   if (gesto?.tipo === 'tamano') emit('terminarTamano', e.type === 'pointerup')
-  if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido)
+  if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido, e.type !== 'pointerup')
   if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
   // Un toque sin desplazar: en modo escala marca el punto; si no, suelta la selección.
   if (gesto?.tipo === 'vista' && gesto.recorrido < 6) {
@@ -238,7 +270,7 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
   <svg
     ref="svg" class="plano" :class="{ escala: modo === 'escala', contorno: modo === 'contorno', editable }" :viewBox="`${vista.x} ${vista.y} ${vista.w} ${vista.h}`"
     role="img" :aria-label="`Plano de ${plano.nombre}`"
-    @wheel="rueda" @pointerdown="apoyar" @pointermove="mover" @pointerup="soltar" @pointercancel="soltar" @lostpointercapture="soltar"
+    @contextmenu="contexto" :style="{cursor:herramienta?'crosshair':undefined}" @wheel="rueda" @pointerdown="apoyar" @pointermove="mover" @pointerup="soltar" @pointercancel="soltar" @lostpointercapture="soltar"
   >
     <defs>
       <pattern id="grilla-metro" width="1" height="1" patternUnits="userSpaceOnUse">
@@ -270,8 +302,17 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
 
     <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : {...e,...movimiento?.grupo?.get(e.id)})" class="pieza estanteria" :class="{ elegida: e.id === seleccion || conjunto?.includes(e.id), marcada: marcados.has(e.id) }">
       <MuebleSvg :ocupacion="ocupacion?.get(e.id)" :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
+      <g v-if="fijos?.has(e.id)" pointer-events="none" :transform="'translate('+(-e.ancho*.38)+' 0) scale('+trazo*1.25+')'">
+        <title>Bloqueado</title>
+        <rect x="-7" y="-3" width="14" height="11" rx="2" fill="#1d2a26"/>
+        <path d="M-4 -3 v-3 a4 4 0 0 1 8 0 v3" fill="none" stroke="#1d2a26" stroke-width="2"/>
+      </g>
     </g>
-
+    <g v-if="dibujo" pointer-events="none" stroke="#b05a17" :stroke-width="trazo*2">
+      <rect v-if="dibujo.tipo==='rectangulo'" :x="Math.min(dibujo.a.x,dibujo.b.x)" :y="Math.min(dibujo.a.y,dibujo.b.y)"
+        :width="Math.abs(dibujo.a.x-dibujo.b.x)" :height="Math.abs(dibujo.a.y-dibujo.b.y)" fill="#b05a17" fill-opacity=".12" :stroke-dasharray="trazo*6"/>
+      <line v-else :x1="dibujo.a.x" :y1="dibujo.a.y" :x2="dibujo.b.x" :y2="dibujo.b.y"/>
+    </g>
     <g v-if="puntos.length" style="pointer-events: none">
       <line v-if="puntos.length === 2" :x1="puntos[0]!.x" :y1="puntos[0]!.y" :x2="puntos[1]!.x" :y2="puntos[1]!.y" stroke="#b05a17" :stroke-width="trazo * 3" />
       <circle v-for="(p, i) in puntos" :key="i" :cx="p.x" :cy="p.y" :r="trazo * 7" fill="#b05a17" stroke="#fff" :stroke-width="trazo * 2" />
@@ -306,7 +347,7 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
         <text :y="-trazo * 14" text-anchor="middle" :font-size="trazo * 13" font-weight="700" fill="#1d2a26" style="pointer-events: none">{{ i + 1 }}</text>
       </g>
     </g>
-    <ControlesTamano v-if="seleccionada && editable && modo === 'normal' && !movimiento"
+    <ControlesTamano v-if="seleccionada && editable && !fijos?.has(seleccionada.id) && !herramienta && modo === 'normal' && !movimiento"
       :pieza="seleccionada" :pixel="trazo" :fija="tamano?.fija ?? ancla ?? anclaCentral" :previa="tamano" />
   </svg>
 </template>
