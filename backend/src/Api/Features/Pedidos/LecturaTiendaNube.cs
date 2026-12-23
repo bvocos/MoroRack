@@ -51,7 +51,7 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
             if (inicial) revision.CargaInicialEn = inicio;
             // La carga inicial no filtra por fecha: la próxima revisión sigue desde que empezó.
             revision.ModificadosDesde = inicial || ultima is null || ultima > inicio ? inicio : ultima;
-            revision.UltimaRevisionEn = DateTimeOffset.UtcNow;
+            revision.UltimaRevisionEn = revision.UltimaExitosaEn = DateTimeOffset.UtcNow;
             revision.UltimoError = null;
             await db.SaveChangesAsync(ct);
             log.LogInformation("Tienda Nube: {Leidos} pedidos leídos ({Nuevos} nuevos, {Actualizados} actualizados){Inicial}.", crudos.Count, nuevos, actualizados,
@@ -64,6 +64,12 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
             var r = await db.RevisionesTiendaNube.SingleOrDefaultAsync(ct);
             if (r is null) db.RevisionesTiendaNube.Add(r = new RevisionTiendaNube());
             (r.UltimaRevisionEn, r.UltimoError) = (DateTimeOffset.UtcNow, ex.Message);
+            // Bloqueada por la lista de IP: reintentar no sirve hasta que se agregue la IP. Se pausa la lectura.
+            if (ex.Tipo == TipoErrorTiendaNube.IpBloqueada && await db.ConexionesTiendaNube.SingleOrDefaultAsync(ct) is { } c)
+            {
+                c.Activa = false;
+                r.UltimoError += " La lectura quedó en pausa: activala de nuevo cuando esté resuelto.";
+            }
             await db.SaveChangesAsync(ct);
             log.LogWarning("Tienda Nube: falló la revisión de pedidos ({Motivo}).", ex.Message);
             throw;
@@ -140,7 +146,7 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
     /// <summary>Da de alta los webhooks de pedidos que falten. Tienda Nube los exige en https y no acepta localhost.</summary>
     public async Task<int> RegistrarWebhooks(string urlPublica, CancellationToken ct)
     {
-        if (await Conectada(ct) is not { } conexion) return 0;
+        if (await Conectada(ct) is not { Conexion.Modo: ModoConexionTiendaNube.Portal } conexion) return 0;
         var url = $"{urlPublica.TrimEnd('/')}/api/tiendanube/webhooks";
         var existentes = await cliente.Webhooks(conexion.Tienda, conexion.Token, ct);
         var ya = existentes.ValueKind == JsonValueKind.Array

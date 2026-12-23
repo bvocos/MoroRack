@@ -5,11 +5,13 @@ using System.Text.Json;
 
 namespace Api.Features.Pedidos.TiendaNube;
 
-public enum TipoErrorTiendaNube { NoAutorizado, SinPago, NoEncontrado, Rechazado, LimiteAgotado, ErrorServidor, SinConexion, RespuestaInvalida }
+public enum TipoErrorTiendaNube { NoAutorizado, SinPermiso, IpBloqueada, SinPago, NoEncontrado, Rechazado, LimiteAgotado, ErrorServidor, SinConexion, RespuestaInvalida }
 
-public sealed class TiendaNubeException(TipoErrorTiendaNube tipo, string mensaje) : Exception(mensaje)
+public sealed class TiendaNubeException(TipoErrorTiendaNube tipo, string mensaje, string? ip = null) : Exception(mensaje)
 {
     public TipoErrorTiendaNube Tipo { get; } = tipo;
+    /// <summary>Con <see cref="TipoErrorTiendaNube.IpBloqueada"/>: la IP con la que Tienda Nube vio llegar a MoroRack.</summary>
+    public string? Ip { get; } = ip;
 }
 
 /// <summary>Lo que devuelve Tienda Nube al canjear el código de autorización.</summary>
@@ -79,6 +81,13 @@ public sealed class ClienteTiendaNube(HttpClient http, EsperaTiendaNube espera, 
             return new TokenTiendaNube(token, tienda, Texto(datos, "scope") ?? "");
         }
     }
+
+    /// <summary>Los datos de la tienda (no piden ningún permiso): para mostrar su nombre y confirmar que es la correcta.</summary>
+    public Task<JsonElement> Tienda(long tienda, string token, CancellationToken ct) => Pedir(token, $"{tienda}/store", ct);
+
+    /// <summary>Un pedido y un producto, para probar los permisos del token. Si la tienda no tiene ninguno, la lista vuelve vacía.</summary>
+    public Task<JsonElement> UnPedido(long tienda, string token, CancellationToken ct) => Pedir(token, $"{tienda}/orders?per_page=1", ct);
+    public Task<JsonElement> UnProducto(long tienda, string token, CancellationToken ct) => Pedir(token, $"{tienda}/products?per_page=1", ct);
 
     public Task<JsonElement> Pedido(long tienda, string token, long id, CancellationToken ct) =>
         Pedir(token, $"{tienda}/orders/{id}", ct);
@@ -151,7 +160,15 @@ public sealed class ClienteTiendaNube(HttpClient http, EsperaTiendaNube espera, 
                         await espera.Esperar(vaciar ?? TimeSpan.FromSeconds(1), ct);
                         continue;
                     case HttpStatusCode.Unauthorized:
-                        throw new TiendaNubeException(TipoErrorTiendaNube.NoAutorizado, "Tienda Nube rechazó el token: hay que volver a conectar la tienda.");
+                        throw new TiendaNubeException(TipoErrorTiendaNube.NoAutorizado,
+                            "Tienda Nube rechazó el token: es inválido o lo revocaron. Cargá uno nuevo en la pantalla Tienda Nube.");
+                    // La lista de IP permitidas de las aplicaciones del portal de socios: reintentar no sirve hasta que se agregue la IP.
+                    case HttpStatusCode.Forbidden when IpBloqueada(respuesta) is { } ip:
+                        throw new TiendaNubeException(TipoErrorTiendaNube.IpBloqueada,
+                            $"Tienda Nube bloqueó la consulta por la lista de IP permitidas de la aplicación. MoroRack sale con la IP {ip}: " +
+                            "agregala a la lista en el portal de socios o conectá con una aplicación a medida.", ip);
+                    case HttpStatusCode.Forbidden:
+                        throw new TiendaNubeException(TipoErrorTiendaNube.SinPermiso, "Tienda Nube no dio permiso para esa consulta (403).");
                     case HttpStatusCode.PaymentRequired:
                         throw new TiendaNubeException(TipoErrorTiendaNube.SinPago, "Tienda Nube suspendió la tienda o la aplicación por falta de pago.");
                     case HttpStatusCode.NotFound:
@@ -166,6 +183,18 @@ public sealed class ClienteTiendaNube(HttpClient http, EsperaTiendaNube espera, 
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// <c>X-Ip-Allowlist: blocked</c>, con la IP de <c>X-Ip-Allowlist-Client-Ip</c>. La IP va a la pantalla: sólo se aceptan
+    /// los caracteres de una dirección IPv4 o IPv6.
+    /// </summary>
+    public static string? IpBloqueada(HttpResponseMessage respuesta)
+    {
+        if (!respuesta.Headers.TryGetValues("X-Ip-Allowlist", out var estado) || !estado.Any(v => v.Trim().Equals("blocked", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        var ip = respuesta.Headers.TryGetValues("X-Ip-Allowlist-Client-Ip", out var v) ? v.FirstOrDefault()?.Trim() : null;
+        return ip is { Length: > 0 and <= 45 } && ip.All(c => char.IsAsciiHexDigit(c) || c is '.' or ':') ? ip : "desconocida (Tienda Nube no la informó)";
     }
 
     private static string? Texto(JsonElement e, string nombre) =>

@@ -20,6 +20,13 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
     public const string TokenDePrueba = "token-tn-falso-de-pruebas-0000-wxyz";
     public const string IdAplicacion = "9001";
     public const string SecretoDePrueba = "secreto-tn-falso-de-pruebas-1234";
+    public const string NombreTienda = "Empire de pruebas";
+    /// <summary>Tokens de «aplicaciones a medida» inventados: dos de esta tienda, uno sin el permiso de productos y uno de otra tienda.</summary>
+    public const string TokenAMedida = "token-a-medida-falso-0000-aaaa";
+    public const string TokenAMedidaNuevo = "token-a-medida-falso-0000-bbbb";
+    public const string TokenSinProductos = "token-a-medida-falso-0000-cccc";
+    public const string TokenOtraTienda = "token-a-medida-falso-0000-dddd";
+    public const long OtraTienda = 5353;
 
     private readonly object cerrojo = new();
     private readonly List<(Func<PedidoTn, bool> Cuando, Func<HttpResponseMessage> Respuesta, int Veces)> fallas = [];
@@ -31,6 +38,14 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
     /// <summary>Códigos de autorización válidos (de un solo uso, como los reales).</summary>
     public HashSet<string> Codigos { get; } = [];
     public string Alcances { get; set; } = "read_orders,read_products";
+    /// <summary>Los tokens que acepta: de qué tienda son y qué permisos tienen (el de OAuth, los de <see cref="Alcances"/>). Se pueden revocar.</summary>
+    public Dictionary<string, (long Tienda, string? Alcances)> Tokens { get; } = new()
+    {
+        [TokenDePrueba] = (Tienda, null), [TokenAMedida] = (Tienda, "read_orders,read_products"), [TokenAMedidaNuevo] = (Tienda, "read_orders,read_products"),
+        [TokenSinProductos] = (Tienda, "read_orders"), [TokenOtraTienda] = (OtraTienda, "read_orders,read_products"),
+    };
+    /// <summary>Como una aplicación del portal con una lista de IP permitidas que no incluye a MoroRack: 403 a todo.</summary>
+    public string? IpBloqueada { get; set; }
 
     public void Fallar(Func<PedidoTn, bool> cuando, Func<HttpResponseMessage> respuesta, int veces = 1)
     {
@@ -106,15 +121,35 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
         if (string.IsNullOrEmpty(agente)) return Json(HttpStatusCode.BadRequest, new { description = "User-Agent requerido" });
 
         if (url.AbsolutePath == "/apps/authorize/token") return Canjear(cuerpo);
-        if (token != $"Bearer {TokenDePrueba}") return Json(HttpStatusCode.Unauthorized, new { code = 401, message = "Unauthorized" });
+        if (IpBloqueada is { } ip)
+        {
+            var r = Json(HttpStatusCode.Forbidden, new { code = 403, message = "Forbidden" });
+            r.Headers.Add("X-Ip-Allowlist", "blocked");
+            r.Headers.Add("X-Ip-Allowlist-Client-Ip", ip);
+            return r;
+        }
+        (long Tienda, string? Alcances) duenio;
+        lock (cerrojo)
+            if (token is null || !token.StartsWith("Bearer ", StringComparison.Ordinal) || !Tokens.TryGetValue(token[7..], out duenio))
+                return Json(HttpStatusCode.Unauthorized, new { code = 401, message = "Unauthorized" });
+        var alcances = (duenio.Alcances ?? Alcances).Split(',');
 
         var partes = url.AbsolutePath.Trim('/').Split('/');
-        // /2025-03/{tienda}/...
-        if (partes.Length < 3 || partes[0] != "2025-03" || partes[1] != Tienda.ToString(CultureInfo.InvariantCulture)) return Json(HttpStatusCode.NotFound, new { code = 404 });
+        // /2025-03/{tienda}/...: con el token de otra tienda, 401.
+        if (partes.Length < 3 || partes[0] != "2025-03") return Json(HttpStatusCode.NotFound, new { code = 404 });
+        if (partes[1] != duenio.Tienda.ToString(CultureInfo.InvariantCulture)) return Json(HttpStatusCode.Unauthorized, new { code = 401, message = "Unauthorized" });
+        if (partes[2] is "orders" or "products" && !alcances.Contains($"read_{partes[2]}") && !alcances.Contains($"write_{partes[2]}"))
+            return Json(HttpStatusCode.Forbidden, new { code = 403, message = "Forbidden" });
         lock (cerrojo)
         {
             return (partes[2], partes.Length) switch
             {
+                ("store", 3) => Json(HttpStatusCode.OK, new
+                {
+                    id = duenio.Tienda, name = new { es = duenio.Tienda == Tienda ? NombreTienda : "Otra tienda" },
+                    original_domain = "empire-pruebas.mitiendanube.com", email = "duenio@ejemplo.com",
+                }),
+                ("products", 3) => Json(HttpStatusCode.OK, new JsonArray()),
                 ("orders", 3) => Lista(consulta),
                 ("orders", 4) when long.TryParse(partes[3], out var id) => Pedidos.TryGetValue(id, out var p) ? Json(HttpStatusCode.OK, p) : Json(HttpStatusCode.NotFound, new { code = 404 }),
                 ("webhooks", 3) when pedido.Method == HttpMethod.Post => CrearWebhook(cuerpo),

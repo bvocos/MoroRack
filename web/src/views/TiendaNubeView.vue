@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
@@ -18,14 +18,17 @@ interface Diagnostico {
   listos: number; conProblemas: number; envio: number; retiro: number; yaEmbalados: number; anulados: number
 }
 interface Conexion {
+  modo: 'Portal' | 'AMedida'
   idAplicacion: string | null
   secreto: string | null
   token: string | null
   idTienda: number | null
+  nombreTienda: string | null
   alcances: string | null
   conectadaEn: string | null
   activa: boolean
-  revision: { cargaInicialEn: string | null; ultimaRevisionEn: string | null; ultimoError: string | null } | null
+  atrasada: boolean
+  revision: { cargaInicialEn: string | null; ultimaRevisionEn: string | null; ultimaExitosaEn: string | null; ultimoError: string | null } | null
   diagnostico: { fechaHora: string; usuario: string; resultado: Diagnostico; vigente: boolean } | null
   direcciones: Record<'callback' | 'webhooks' | 'privacidadTienda' | 'privacidadClientes' | 'privacidadDatos', string>
   avisosPendientes: number
@@ -54,10 +57,58 @@ const DIRECCIONES: { clave: keyof Conexion['direcciones']; texto: string }[] = [
   { clave: 'privacidadDatos', texto: 'Webhook de privacidad: customers/data_request' },
 ]
 
+/** «aMedida» es la opción principal; «portal» (OAuth) queda como alternativa, y se muestra sola si ya se conectó así. */
+const metodo = ref<'aMedida' | 'portal'>('aMedida')
+const idTienda = ref('')
+const token = ref('')
+const probada = ref<{ idTienda: number; nombre: string; direccion: string | null } | null>(null)
+const cambiandoToken = ref(false)
+const errorToken = ref('')
+const aMedida = computed(() => conexion.value?.modo === 'AMedida' && !!conexion.value.token)
+
 async function actualizar() {
+  const primera = !conexion.value
   conexion.value = (await http.get<Conexion>('/tiendanube')).data
   idAplicacion.value = conexion.value.idAplicacion ?? ''
+  if (primera && conexion.value.modo === 'Portal' && (conexion.value.token || conexion.value.idAplicacion)) metodo.value = 'portal'
 }
+
+// Si cambia el número o el token, hay que volver a probar.
+watch([idTienda, token], () => { probada.value = null })
+
+function datosToken() {
+  return { idTienda: (idTienda.value || String(conexion.value?.idTienda ?? '')).trim(), token: token.value.trim() }
+}
+
+const probarToken = () => hacer('probar', async () => {
+  probada.value = null
+  probada.value = (await http.post<{ idTienda: number; nombre: string; direccion: string | null }>('/tiendanube/token/probar', datosToken())).data
+}, errorToken)
+
+const guardarToken = () => hacer('token', async () => {
+  const { data } = await http.put<{ nombre: string; reemplazo: boolean; activa: boolean }>('/tiendanube/token', datosToken())
+  token.value = ''
+  probada.value = null
+  cambiandoToken.value = false
+  await actualizar()
+  toast.add({ severity: 'success', summary: data.reemplazo ? 'Token reemplazado' : 'Tienda conectada',
+    detail: data.reemplazo ? 'Siguen los pedidos y la lectura como estaban.' : 'Ahora hacé el diagnóstico.', life: 3500 })
+}, errorToken)
+
+function cancelarToken() {
+  token.value = ''
+  probada.value = null
+  errorToken.value = ''
+  cambiandoToken.value = false
+}
+
+/** Más de 15 minutos sin una revisión exitosa. */
+const textoAtraso = computed(() => {
+  const r = conexion.value?.revision
+  return r?.ultimaExitosaEn
+    ? `Pasaron más de 15 minutos sin una revisión exitosa: la última fue el ${verFecha(r.ultimaExitosaEn)}.`
+    : 'Todavía no hubo una revisión exitosa.'
+})
 
 async function hacer(nombre: string, accion: () => Promise<void>, mostrar = error) {
   ocupado.value = nombre
@@ -69,7 +120,10 @@ onMounted(async () => {
   const { conectada, error: motivo } = ruta.query
   if (conectada) vuelta.value = { tipo: 'success', texto: 'La tienda quedó conectada. Ahora hacé el diagnóstico.' }
   else if (typeof motivo === 'string') vuelta.value = { tipo: 'error', texto: MENSAJES_ERROR_CALLBACK[motivo] ?? 'No se pudo conectar la tienda.' }
-  if (conectada || motivo) await router.replace({ query: {} })
+  if (conectada || motivo) {
+    metodo.value = 'portal'
+    await router.replace({ query: {} })
+  }
   await hacer('cargar', actualizar)
 })
 
@@ -106,6 +160,7 @@ const revisar = () => hacer('revisar', async () => {
 
 const desconectar = () => hacer('desconectar', async () => {
   if (!window.confirm('¿Desconectar la tienda? Se borra el token y deja de leer pedidos. Los pedidos ya leídos quedan.')) return
+  cancelarToken()
   await http.delete('/tiendanube/conexion')
   await actualizar()
 })
@@ -129,8 +184,59 @@ const pedidosDe = (json: string) => { try { return (JSON.parse(json) as number[]
   <p v-if="!conexion && !error" class="nota">Cargando…</p>
 
   <template v-if="conexion">
-    <section>
-      <h2>1. Aplicación</h2>
+    <section v-if="metodo === 'aMedida'" data-prueba="a-medida">
+      <h2>1. Aplicación a medida</h2>
+      <template v-if="aMedida && !cambiandoToken">
+        <p class="linea" data-prueba="conectada">
+          Conectada a <strong>{{ conexion.nombreTienda }}</strong> (tienda {{ conexion.idTienda }}) con una aplicación a medida, el {{ verFecha(conexion.conectadaEn) }}.
+          Token terminado en <strong>{{ conexion.token }}</strong>.
+        </p>
+        <div class="acciones">
+          <Button label="Reemplazar el token" severity="secondary" @click="cambiandoToken = true" />
+          <Button label="Desconectar" severity="danger" text :loading="ocupado === 'desconectar'" @click="desconectar" />
+        </div>
+      </template>
+      <template v-else>
+        <p class="ayuda">
+          Se crea desde el administrador de la tienda, como «aplicación a medida», con permiso de lectura de pedidos y de productos
+          (<code>read_orders</code> y <code>read_products</code>). Tienda Nube da el número de tienda y un token de acceso: copialos acá.
+          No hace falta App ID, Client Secret ni direcciones.
+        </p>
+        <p v-if="conexion.token && !aMedida" class="ayuda">Ahora está conectada con una aplicación del portal de socios: el token nuevo la reemplaza, y siguen los pedidos leídos.</p>
+        <form class="formulario" @submit.prevent="probada ? guardarToken() : probarToken()">
+          <div class="campo">
+            <label for="tn-tienda">Número de tienda</label>
+            <InputText id="tn-tienda" v-model="idTienda" inputmode="numeric" autocomplete="off" :placeholder="conexion.idTienda ? String(conexion.idTienda) : undefined"
+              :required="!conexion.idTienda" fluid />
+          </div>
+          <div class="campo">
+            <label for="tn-token">Token de acceso</label>
+            <Password v-model="token" input-id="tn-token" :feedback="false" toggle-mask fluid :input-props="{ autocomplete: 'off', required: true }" />
+            <small>Antes de guardarlo se prueba leyendo la tienda, un pedido y un producto. Se guarda cifrado y no se vuelve a mostrar.</small>
+          </div>
+          <Message v-if="errorToken" severity="error" data-prueba="error-token">{{ errorToken }}</Message>
+          <Message v-if="probada" severity="success" data-prueba="probada">
+            El token funciona y es de <strong>{{ probada.nombre }}</strong> (tienda {{ probada.idTienda }}<template v-if="probada.direccion">, {{ probada.direccion }}</template>).
+            ¿Es la tienda correcta?
+          </Message>
+          <div class="acciones">
+            <Button v-if="!probada" type="submit" label="Probar el token" :loading="ocupado === 'probar'" />
+            <template v-else>
+              <Button type="submit" label="Sí, es esta tienda: guardar" :loading="ocupado === 'token'" />
+              <Button label="No es esta" severity="secondary" text @click="cancelarToken" />
+            </template>
+            <Button v-if="cambiandoToken" label="Cancelar" severity="secondary" text @click="cancelarToken" />
+          </div>
+        </form>
+      </template>
+      <p class="alternativa"><Button label="Usar una aplicación del portal de socios (OAuth)" link @click="metodo = 'portal'" /></p>
+    </section>
+
+    <section v-if="metodo === 'portal'">
+      <h2>1. Aplicación del portal de socios</h2>
+      <Message severity="info" :closable="false">
+        Desde el 20/12/2026 Tienda Nube exige que estas aplicaciones tengan una lista de IP permitidas. Si bloquea a MoroRack, se muestra la IP para agregarla.
+      </Message>
       <p class="ayuda">Se crea en el portal de socios de Tienda Nube con los permisos <code>read_orders</code> y <code>read_products</code>. Ahí se cargan estas direcciones:</p>
       <dl class="direcciones">
         <div v-for="d in DIRECCIONES" :key="d.clave">
@@ -160,17 +266,19 @@ const pedidosDe = (json: string) => { try { return (JSON.parse(json) as number[]
       </form>
     </section>
 
-    <section v-if="conexion.idAplicacion && conexion.secreto">
+    <section v-if="metodo === 'portal' && conexion.idAplicacion && conexion.secreto">
       <h2>2. Tienda</h2>
-      <p v-if="conexion.token" class="linea" data-prueba="conectada">
+      <p v-if="aMedida" class="ayuda">Ahora está conectada con una aplicación a medida. Conectar con el portal de socios la reemplaza.</p>
+      <p v-else-if="conexion.token" class="linea" data-prueba="conectada">
         Conectada a la tienda <strong>{{ conexion.idTienda }}</strong> el {{ verFecha(conexion.conectadaEn) }}, con los permisos {{ conexion.alcances }}.
       </p>
       <p v-else class="ayuda">Te lleva a Tienda Nube para autorizar la aplicación, y vuelve acá.</p>
       <div class="acciones">
-        <Button :label="conexion.token ? 'Volver a conectar' : 'Conectar'" :severity="conexion.token ? 'secondary' : undefined" :loading="ocupado === 'conectar'" @click="conectar" />
-        <Button v-if="conexion.token" label="Desconectar" severity="danger" text :loading="ocupado === 'desconectar'" @click="desconectar" />
+        <Button :label="conexion.token && !aMedida ? 'Volver a conectar' : 'Conectar'" :severity="conexion.token && !aMedida ? 'secondary' : undefined" :loading="ocupado === 'conectar'" @click="conectar" />
+        <Button v-if="conexion.token && !aMedida" label="Desconectar" severity="danger" text :loading="ocupado === 'desconectar'" @click="desconectar" />
       </div>
     </section>
+    <p v-if="metodo === 'portal'" class="alternativa"><Button label="Usar una aplicación a medida (recomendado)" link @click="metodo = 'aMedida'" /></p>
 
     <section v-if="conexion.token">
       <h2>3. Diagnóstico</h2>
@@ -220,10 +328,14 @@ const pedidosDe = (json: string) => { try { return (JSON.parse(json) as number[]
     <section v-if="conexion.token">
       <h2>4. Lectura de pedidos</h2>
       <p v-if="conexion.activa" class="linea" data-prueba="activa">
-        Activa. Revisa cada 5 minutos los pedidos modificados.
-        <template v-if="conexion.revision?.ultimaRevisionEn"> Última revisión: {{ verFecha(conexion.revision.ultimaRevisionEn) }}.</template>
+        Activa. Revisa cada 5 minutos los pedidos modificados{{ aMedida ? ' (con una aplicación a medida no hay webhooks: la revisión es la fuente)' : '' }}.
       </p>
       <p v-else class="ayuda">La primera vez trae los pedidos pagados que todavía no se embalaron. Los ya embalados o despachados no entran.</p>
+      <dl v-if="conexion.revision?.ultimaRevisionEn" class="revisiones" data-prueba="revisiones">
+        <div><dt>Última revisión</dt><dd>{{ verFecha(conexion.revision.ultimaRevisionEn) }}</dd></div>
+        <div><dt>Última exitosa</dt><dd>{{ verFecha(conexion.revision.ultimaExitosaEn) }}</dd></div>
+      </dl>
+      <Message v-if="conexion.atrasada" severity="warn" data-prueba="atrasada">{{ textoAtraso }}</Message>
       <Message v-if="conexion.revision?.ultimoError" severity="warn">{{ conexion.revision.ultimoError }}</Message>
       <Message v-if="conexion.avisosConError" severity="warn">Hay {{ conexion.avisosConError }} avisos de Tienda Nube que no se pudieron procesar todavía.</Message>
       <div class="acciones">
@@ -259,6 +371,11 @@ h3 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
 .direcciones { display: grid; gap: .5rem; margin: 0 0 1rem; }
 .direcciones dt { font-size: .85rem; color: var(--suave); }
 .direcciones dd { margin: 0; display: flex; align-items: center; gap: .25rem; overflow-wrap: anywhere; }
+.alternativa { margin: .75rem 0 0; }
+.alternativa .p-button-link { padding-left: 0; }
+.revisiones { display: flex; flex-wrap: wrap; gap: .25rem 2rem; margin: 0 0 .75rem; }
+.revisiones dt { font-size: .85rem; color: var(--suave); }
+.revisiones dd { margin: 0; font-variant-numeric: tabular-nums; }
 .diagnostico { margin-top: 1rem; }
 .diagnostico dl { display: flex; flex-wrap: wrap; gap: 1rem 2.25rem; margin: 0 0 1rem; }
 .diagnostico dt { color: var(--suave); font-size: .9rem; }

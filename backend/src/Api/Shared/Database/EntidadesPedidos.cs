@@ -1,9 +1,20 @@
 namespace Api.Shared.Database;
 
 /// <summary>Conexión con Tienda Nube: una sola fila. La configura un administrador; el secreto y el token van cifrados.</summary>
+/// <summary>Cómo se conectó la tienda.</summary>
+public enum ModoConexionTiendaNube
+{
+    /// <summary>Una aplicación del portal de socios (OAuth, con App ID y Client Secret, y webhooks).</summary>
+    Portal,
+    /// <summary>Una «aplicación a medida» creada en el administrador de la tienda: un token directo, sin webhooks.</summary>
+    AMedida,
+}
+
 public sealed class ConexionTiendaNube : Entidad
 {
     public static readonly Guid IdUnico = new("7e0d7e0d-0000-0000-0000-000000000001");
+
+    public ModoConexionTiendaNube Modo { get; set; } = ModoConexionTiendaNube.Portal;
 
     /// <summary>El «App ID» de la aplicación en el portal de socios de Tienda Nube.</summary>
     public string? IdAplicacion { get; set; }
@@ -14,6 +25,8 @@ public sealed class ConexionTiendaNube : Entidad
     public string? TokenUltimos4 { get; set; }
     /// <summary>El <c>user_id</c> que devuelve Tienda Nube al conectar: el Id de la tienda.</summary>
     public long? IdTienda { get; set; }
+    /// <summary>El nombre de la tienda, para confirmar que es la correcta.</summary>
+    public string? NombreTienda { get; set; }
     /// <summary>Los permisos que dio la tienda, separados por coma (por ejemplo, «read_orders,read_products»).</summary>
     public string? Alcances { get; set; }
     public DateTimeOffset? ConectadaEn { get; set; }
@@ -36,6 +49,8 @@ public sealed class RevisionTiendaNube
     /// <summary>La fecha de modificación más nueva leída: la próxima revisión pide desde acá (con un margen).</summary>
     public DateTimeOffset? ModificadosDesde { get; set; }
     public DateTimeOffset? UltimaRevisionEn { get; set; }
+    /// <summary>La última revisión que terminó bien: si pasan más de 15 minutos sin una, se avisa.</summary>
+    public DateTimeOffset? UltimaExitosaEn { get; set; }
     public string? UltimoError { get; set; }
 }
 

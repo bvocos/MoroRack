@@ -8,7 +8,7 @@ import pg from 'pg'
 import { arrancarDuxFalso, TOKEN_DUX_FALSO } from './duxFalso'
 import { BASE, DIR_ESTADO, PERFILES, PUERTO_API, PUERTO_DUX, PUERTO_WEB, sesionDe, type Perfil } from './entorno'
 import { PLANO } from './plano'
-import { APP_FALSA, arrancarTiendaNubeFalsa, enLaTienda, SECRETO_TN_FALSO, TOKEN_TN_FALSO, URL_TN } from './tiendaNubeFalsa'
+import { APP_FALSA, arrancarTiendaNubeFalsa, enLaTienda, SECRETO_TN_FALSO, TOKENS_TN_FALSOS, URL_TN } from './tiendaNubeFalsa'
 
 /**
  * Antes de las pruebas de pantalla: una base nueva en postgres-pruebas, la API compilada aparte (no choca con otra que
@@ -131,7 +131,7 @@ export default async function preparar() {
     await new Promise<void>(r => dux.close(() => r()))
     await new Promise<void>(r => tienda.close(() => r()))
     await sql(maestra, `DROP DATABASE IF EXISTS "${base}" WITH (FORCE)`)
-    taparSecretos(Object.values(secretos).concat(provisoria, SECRETO_TN_FALSO, TOKEN_TN_FALSO))
+    taparSecretos(Object.values(secretos).concat(provisoria, SECRETO_TN_FALSO, ...TOKENS_TN_FALSOS))
     // Contraseñas, sesiones y certificado de la corrida: no sirven después y no quedan en disco. Quedan los registros.
     for (const archivo of readdirSync(DIR_ESTADO))
       if (/^(secretos\.json|sesion-.*\.json|e2e\.(crt|key|pfx))$/.test(archivo)) rmSync(join(DIR_ESTADO, archivo), { force: true })

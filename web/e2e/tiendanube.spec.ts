@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
-import { SECRETO_TN_FALSO, TOKEN_TN_FALSO } from './tiendaNubeFalsa'
+import { SECRETO_TN_FALSO, TOKENS_TN_FALSOS } from './tiendaNubeFalsa'
 
 /**
  * La conexión desde la pantalla, contra la tienda falsa. Termina como empezó (conectada y activa): las otras pruebas de
@@ -17,11 +17,20 @@ test('una vuelta de Tienda Nube con un state inválido avisa y no conecta', asyn
 test('desconectar, volver a conectar, diagnosticar y activar, sin mostrar el secreto ni el token', async ({ page }) => {
   page.on('dialog', d => void d.accept())
   await page.goto('/tienda-nube')
-  await expect(page.locator('[data-prueba="conectada"]')).toContainText('4242')
+  await expect(page.getByRole('heading', { name: /^1\. / })).toBeVisible()
+  // OAuth es la alternativa: si quedó conectada con una aplicación a medida, se elige a mano y se reemplaza.
+  if (await page.locator('[data-prueba="a-medida"]').isVisible()) {
+    // Reconectar la misma tienda no apaga la lectura: se pausa, para ver que activar pide el diagnóstico nuevo.
+    await page.getByRole('button', { name: 'Pausar' }).click()
+    await expect(page.getByRole('button', { name: 'Activar' })).toBeVisible()
+    await page.getByRole('button', { name: 'Usar una aplicación del portal de socios (OAuth)' }).click()
+    await expect(page.getByText('Ahora está conectada con una aplicación a medida.')).toBeVisible()
+  } else {
+    await expect(page.locator('[data-prueba="conectada"]')).toContainText('4242')
+    await page.getByRole('button', { name: 'Desconectar' }).click()
+    await expect(page.locator('[data-prueba="conectada"]')).toHaveCount(0)
+  }
   await expect(page.getByText('/api/tiendanube/callback')).toBeVisible()
-
-  await page.getByRole('button', { name: 'Desconectar' }).click()
-  await expect(page.locator('[data-prueba="conectada"]')).toHaveCount(0)
   await page.getByRole('button', { name: 'Conectar', exact: true }).click()
   // Va a la tienda falsa, que autoriza y vuelve al callback.
   await expect(page.locator('[data-prueba="vuelta"]')).toHaveText('La tienda quedó conectada. Ahora hacé el diagnóstico.')
@@ -45,7 +54,7 @@ test('desconectar, volver a conectar, diagnosticar y activar, sin mostrar el sec
 
   const html = await page.content()
   expect(html).not.toContain(SECRETO_TN_FALSO)
-  expect(html).not.toContain(TOKEN_TN_FALSO)
+  for (const t of TOKENS_TN_FALSOS) expect(html).not.toContain(t)
   await expect(page.getByText(`terminado en ${SECRETO_TN_FALSO.slice(-4)}`)).toBeVisible()
 })
 
