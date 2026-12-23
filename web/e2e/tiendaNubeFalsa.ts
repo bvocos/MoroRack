@@ -1,0 +1,134 @@
+import { randomBytes } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { BASE, PUERTO_TN } from './entorno'
+
+/** Datos inventados: no son de ninguna aplicación ni tienda real. */
+export const TIENDA_FALSA = 4242
+export const APP_FALSA = '9001'
+export const SECRETO_TN_FALSO = 'secreto-falso-e2e-0123456789abcdef'
+export const TOKEN_TN_FALSO = 'token-tn-falso-e2e-0000-abcdef'
+export const URL_TN = `http://localhost:${PUERTO_TN}`
+
+export interface ProductoTn { sku: string | null; nombre: string; cantidad: number; variante?: number; valores?: string[]; kit?: boolean }
+export interface PedidoTn {
+  id: number
+  numero: number
+  productos: ProductoTn[]
+  pago?: 'paid' | 'pending' | 'refunded'
+  envio?: 'unpacked' | 'unshipped' | 'shipped'
+  estado?: 'open' | 'closed' | 'cancelled'
+  retiro?: boolean
+  /** Horas desde el pago (para la antigüedad). */
+  horas?: number
+}
+
+/** Tienda Nube escribe la zona sin «:». */
+const fecha = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, '+0000')
+
+/** Un pedido como lo manda Tienda Nube, con datos del comprador que MoroRack no tiene que guardar. */
+function comoTn(p: PedidoTn, modificado: Date) {
+  const pagado = new Date(modificado.getTime() - (p.horas ?? 1) * 3600_000)
+  return {
+    id: p.id, number: p.numero, token: 'tok', store_id: TIENDA_FALSA,
+    contact_name: 'Ana Compradora', contact_email: 'ana@ejemplo.com', contact_phone: '+54 11 5555-0000', note: 'Tocar timbre 3B',
+    customer: { id: 55, name: 'Ana Compradora', email: 'ana@ejemplo.com', phone: '+54 11 5555-0000' },
+    shipping_address: { name: 'Ana Compradora', address: 'Calle Falsa', number: '123', city: 'Rosario' },
+    status: p.estado ?? 'open', payment_status: p.pago ?? 'paid', shipping_status: p.envio ?? 'unpacked',
+    shipping_pickup_type: p.retiro ? 'pickup' : 'ship',
+    created_at: fecha(new Date(pagado.getTime() - 600_000)), updated_at: fecha(modificado),
+    paid_at: (p.pago ?? 'paid') === 'paid' ? fecha(pagado) : null,
+    products: p.productos.map((x, i) => ({
+      id: p.id * 10 + i, product_id: p.id * 100 + i, variant_id: x.variante ?? p.id * 1000 + i, name: x.nombre, sku: x.sku, price: '1000.00',
+      quantity: x.cantidad, variant_values: x.valores ?? [], catalog_kit_id: x.kit ? 77 : null, order_kit_id: null, barcode: null,
+    })),
+  }
+}
+
+const leerCuerpo = (pedido: IncomingMessage) => new Promise<string>((listo) => {
+  let texto = ''
+  pedido.on('data', (parte) => { texto += parte })
+  pedido.on('end', () => listo(texto))
+})
+
+/**
+ * Responde como la API 2025-03 de Tienda Nube: autorizar (redirige al callback de MoroRack), canjear el código, listar
+ * pedidos con filtros y páginas, un pedido y webhooks. Las pruebas cargan y cambian pedidos con POST /__pedidos.
+ */
+export function arrancarTiendaNubeFalsa(): Promise<Server> {
+  const pedidos = new Map<number, ReturnType<typeof comoTn>>()
+  const codigos = new Set<string>()
+  const webhooks: { id: number; event: string; url: string }[] = []
+  const servidor = createServer(async (pedido, respuesta) => {
+    const url = new URL(pedido.url ?? '/', URL_TN)
+    const enviar = (estado: number, cuerpo: unknown, encabezados: Record<string, string> = {}) => {
+      respuesta.writeHead(estado, { 'Content-Type': 'application/json', ...encabezados })
+      respuesta.end(JSON.stringify(cuerpo))
+    }
+    const cuerpo = pedido.method === 'POST' ? await leerCuerpo(pedido) : ''
+
+    // ——— Para las pruebas ———
+    if (url.pathname === '/__pedidos' && pedido.method === 'POST') {
+      for (const p of JSON.parse(cuerpo) as PedidoTn[]) pedidos.set(p.id, comoTn(p, new Date()))
+      return enviar(200, { cargados: pedidos.size })
+    }
+
+    // ——— El navegador del administrador ———
+    const autorizar = /^\/apps\/(\d+)\/authorize$/.exec(url.pathname)
+    if (autorizar) {
+      if (autorizar[1] !== APP_FALSA) return enviar(404, { error: 'app' })
+      const codigo = randomBytes(8).toString('hex')
+      codigos.add(codigo)
+      const vuelta = `${BASE}/api/tiendanube/callback?code=${codigo}&state=${encodeURIComponent(url.searchParams.get('state') ?? '')}`
+      respuesta.writeHead(302, { Location: vuelta })
+      return respuesta.end()
+    }
+
+    if (!pedido.headers['user-agent']) return enviar(400, { description: 'User-Agent requerido' })
+    if (url.pathname === '/apps/authorize/token') {
+      const d = JSON.parse(cuerpo || '{}') as Record<string, string>
+      if (d.client_id !== APP_FALSA || d.client_secret !== SECRETO_TN_FALSO || d.grant_type !== 'authorization_code' || !codigos.delete(d.code ?? ''))
+        return enviar(200, { error: 'invalid_grant', error_description: 'The authorization code has expired' })
+      return enviar(200, { access_token: TOKEN_TN_FALSO, token_type: 'bearer', scope: 'read_orders,read_products', user_id: TIENDA_FALSA })
+    }
+    if (pedido.headers.authorization !== `Bearer ${TOKEN_TN_FALSO}`) return enviar(401, { code: 401, message: 'Unauthorized' })
+
+    const partes = url.pathname.split('/').filter(Boolean)
+    if (partes[0] !== '2025-03' || partes[1] !== String(TIENDA_FALSA)) return enviar(404, { code: 404 })
+    const limite = { 'x-rate-limit-limit': '40', 'x-rate-limit-remaining': '39', 'x-rate-limit-reset': '500' }
+    if (partes[2] === 'orders' && partes.length === 4) {
+      const p = pedidos.get(Number(partes[3]))
+      return p ? enviar(200, p, limite) : enviar(404, { code: 404 })
+    }
+    if (partes[2] === 'orders') {
+      const q = url.searchParams
+      let lista = [...pedidos.values()]
+      for (const [filtro, campo] of [['payment_status', 'payment_status'], ['status', 'status'], ['shipping_status', 'shipping_status']] as const) {
+        const v = q.get(filtro)
+        if (v && v !== 'any') lista = lista.filter(p => p[campo] === v)
+      }
+      const desde = q.get('updated_at_min')
+      if (desde) lista = lista.filter(p => new Date(p.updated_at.replace('+0000', 'Z')) >= new Date(desde))
+      lista.sort((a, b) => b.id - a.id)
+      const porPagina = Math.min(Number(q.get('per_page') ?? 30), 200)
+      const pagina = Number(q.get('page') ?? 1)
+      const lote = lista.slice((pagina - 1) * porPagina, pagina * porPagina)
+      if (!lote.length && pagina > 1) return enviar(404, { code: 404, description: `Last page is ${pagina - 1}` })
+      return enviar(200, lote, { ...limite, 'x-total-count': String(lista.length) })
+    }
+    if (partes[2] === 'webhooks' && pedido.method === 'POST') {
+      const d = JSON.parse(cuerpo || '{}') as { event: string; url: string }
+      const w = { id: webhooks.length + 1, event: d.event, url: d.url }
+      webhooks.push(w)
+      return enviar(201, w)
+    }
+    if (partes[2] === 'webhooks') return enviar(200, webhooks)
+    return enviar(404, { code: 404 })
+  })
+  return new Promise((listo, fallo) => servidor.once('error', fallo).listen(PUERTO_TN, 'localhost', () => listo(servidor)))
+}
+
+/** Carga o cambia pedidos en la tienda falsa (la fecha de modificación queda en «ahora»). */
+export async function enLaTienda(...lista: PedidoTn[]) {
+  const r = await fetch(`${URL_TN}/__pedidos`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lista) })
+  if (!r.ok) throw new Error(`Tienda falsa: ${r.status}`)
+}

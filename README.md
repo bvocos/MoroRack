@@ -2,7 +2,7 @@
 
 Sistema de depósito de Empire: dónde está cada producto, qué pedidos faltan preparar y cómo se mueve la mercadería. Lee los productos y el stock de Dux y los pedidos de Tienda Nube.
 
-**Estado:** fase 4 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones, etiquetas y stock por ubicación). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
+**Estado:** fase 5 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones, etiquetas, stock por ubicación y pedidos de Tienda Nube). Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
 
 ## Arquitectura
 
@@ -91,6 +91,19 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 - **El plano no deja inactiva una ubicación con stock**, aunque se confirme; renumerar con stock pide confirmación y el stock sigue en su lugar.
 - **Permisos:** `stock.ver` (todos), `stock.mover` (Encargado, Recepción, Armador), `stock.mezclar` y `stock.configurar` (Encargado).
 
+## Pedidos de Tienda Nube
+
+MoroRack lee los pedidos pagados; nunca escribe en Tienda Nube. Del comprador guarda sólo el nombre.
+
+- **Conexión** (pantalla **Tienda Nube**, sólo administradores): una aplicación propia del portal de socios con los permisos `read_orders` y `read_products`. Se cargan el App ID y el Client Secret (se guarda cifrado y no se vuelve a mostrar) y se toca **Conectar**: Tienda Nube pide autorizar y vuelve a `/api/tiendanube/callback`. El `state` es de un solo uso, vence en 10 minutos y sólo vale para la misma sesión y el mismo navegador. El token se guarda cifrado, como el de Dux.
+- **Diagnóstico antes de activar:** lee los últimos 200 pedidos pagados y los empareja con Dux sin guardar nada. Dice cuántos quedarían listos, qué SKU no se emparejan solos y cuáles son kits. Para activar la lectura hace falta un diagnóstico posterior a la última conexión.
+- **Lectura:** la primera vez trae los pagados sin embalar (los ya embalados o despachados no entran); después revisa cada 5 minutos lo modificado. Los webhooks de pedidos sólo avisan que hay algo nuevo: la firma se verifica sobre el cuerpo crudo y se responde enseguida. Sin `TiendaNube__UrlPublica` (en local) no hay webhooks y la revisión periódica es la única fuente.
+- **Emparejar:** el SKU contra el código de Dux; si hay varios artículos con ese código, por talle y color («41.5» y «41,5», mayúsculas y acentos dan igual). Lo ambiguo o sin código queda «sin emparejar» y lo resuelve el encargado; lo elegido se recuerda por la variante de Tienda Nube. Los kits se revisan a mano.
+- **Pantallas Pedidos** (computadora, tablet y celular): la lista por estado (por preparar, armando, armado, controlado, despachado) con número, antigüedad, productos y envío o retiro. En el pedido, cada producto con sus ubicaciones con saldo, ordenadas por código, y «Ver en 3D». **Armar:** se toma el pedido (uno a la vez por pedido), se escanea la ubicación y el producto, y cada lectura es un retiro de stock con el pedido; si no coincide, frena. **Controlar:** se vuelve a escanear cada producto; no lo controla quien lo armó, salvo un administrador, y queda registrado.
+- **Casos especiales:** si se cancela o cambia después de sacar mercadería, avisa y pide devolverla a una ubicación. Si Tienda Nube dice embalado o despachado y en MoroRack no se sacó nada, queda «salió sin registrar»: no se descuenta solo, se pregunta de dónde salió.
+- **Comparación con Dux** (desde Pedidos): lo esperado en las ubicaciones es el stock de Dux más lo pagado que falta sacar. «Sin ubicar» y «sobrante», con negativos y decimales; lo que no se guarda no cuenta.
+- **Permisos:** `pedidos.ver` (todos), `pedidos.armar` (Encargado, Armador), `pedidos.controlar` y `pedidos.despachar` (Encargado, Embalador), `pedidos.emparejar` (Encargado).
+
 ## Registro
 
 Fuera de Development, Entity Framework y `HttpClient` escriben sólo advertencias y errores. Cada sincronización con Dux deja una línea con el resultado, los artículos leídos y la duración.
@@ -114,7 +127,7 @@ cd web; npm test
 ```
 
 - **xUnit** (`dotnet test`) y **Vitest** (`npm test`): lo que no se ve en pantalla, como permisos, cerrojos, la base y la lógica de las lecturas.
-- **Playwright** (`npm run test:e2e`, en `web/e2e`): todas las pruebas de pantalla. Arman una base temporal `mororack_e2e_*` en postgres-pruebas (nunca la base de todos los días ni Railway), compilan y levantan una API (puerto 5390), la web (5190) y un Dux falso (5391), y cargan sus propios datos: plano, usuarios por perfil y catálogo. Corren en tamaño computadora, tablet y celular; la pistola se simula escribiendo el código y Enter, también con lecturas muy seguidas. Al terminar borran la base y las contraseñas de la corrida. Si una falla, quedan la traza y la captura en `web/test-results`, con contraseñas y cookies tapadas.
+- **Playwright** (`npm run test:e2e`, en `web/e2e`): todas las pruebas de pantalla. Arman una base temporal `mororack_e2e_*` en postgres-pruebas (nunca la base de todos los días ni Railway), compilan y levantan una API (puerto 5390), la web (5190), un Dux falso (5391) y un Tienda Nube falso (5392), y cargan sus propios datos: plano, usuarios por perfil, catálogo y la tienda conectada con sus pedidos. Corren en tamaño computadora, tablet y celular; la pistola se simula escribiendo el código y Enter, también con lecturas muy seguidas. Al terminar borran la base y las contraseñas de la corrida. Si una falla, quedan la traza y la captura en `web/test-results`, con contraseñas y cookies tapadas.
 
 ```powershell
 cd web
@@ -133,6 +146,9 @@ Variables del servicio (en Railway, pestaña **Variables** del servicio de la ap
 | `DATABASE_URL` o `ConnectionStrings__Default` | La base. En Railway, una referencia a la Postgres del proyecto por la red privada (`${{Postgres.DATABASE_URL}}`). | No arranca. |
 | `DataProtection__Certificado` | Certificado PFX en base64, propio de cada entorno, que cifra las claves de la sesión y del token de Dux guardadas en la base. | Fuera de Development no arranca y el registro nombra la variable. |
 | `DataProtection__CertificadoPassword` | La contraseña del PFX, sólo si tiene. | — |
+| `TiendaNube__UrlPublica` | La dirección pública de la app (`https://…up.railway.app`), para el callback y los webhooks. | El callback usa la dirección del pedido y no se dan de alta webhooks: los pedidos llegan igual, por la revisión cada 5 minutos. |
+| `TiendaNube__UserAgent` | El `User-Agent` que se manda a Tienda Nube (lo piden con un contacto). | `MoroRack (https://github.com/bvocos/MoroRack)`. |
+| `TiendaNube__MinutosEntreRevisiones` | Cada cuánto revisar los pedidos modificados. | 5. |
 | `Admin__PasswordInicial` | Contraseña provisoria del usuario `admin`, sólo para el primer arranque (8 caracteres o más). Se cambia al entrar. | No se crea ningún usuario y el registro lo avisa. |
 
 Para generar el certificado (Git Bash; el PFX no lleva contraseña y se guarda fuera del repositorio):
@@ -143,7 +159,7 @@ openssl pkcs12 -export -inkey dp.key -in dp.crt -out dp.pfx -passout pass:
 base64 -w0 dp.pfx   # esto es lo que va en DataProtection__Certificado
 ```
 
-Guardá el PFX en un lugar seguro, aparte de la base. **Si se pierde o se cambia el certificado**, las claves guardadas ya no se pueden abrir: todos tienen que volver a entrar y un administrador tiene que volver a cargar el token de Dux. Los datos de la base no se pierden. Las claves que existían antes de usar el certificado (sin cifrar) se siguen leyendo; las nuevas se guardan cifradas. El vencimiento del certificado no impide usarlo.
+Guardá el PFX en un lugar seguro, aparte de la base. **Si se pierde o se cambia el certificado**, las claves guardadas ya no se pueden abrir: todos tienen que volver a entrar y un administrador tiene que volver a cargar el token de Dux y el Client Secret de Tienda Nube, y volver a conectar la tienda. Los datos de la base no se pierden. Las claves que existían antes de usar el certificado (sin cifrar) se siguen leyendo; las nuevas se guardan cifradas. El vencimiento del certificado no impide usarlo.
 
 En Development no hace falta certificado: las claves se guardan sin cifrar, como hasta ahora.
 

@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest'
+import { accion, antiguedad, marcas, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
+
+const fila = (cambios: Partial<FilaPedido> = {}): FilaPedido => ({
+  id: '1', numero: 100, comprador: 'Ana', pagadoEn: null, creadoEnTienda: '2026-12-01T10:00:00Z', retiro: false, estado: 'PorPreparar',
+  cancelado: false, salioSinRegistrar: false, armandoPor: null, hayQueDevolver: false, productos: 1, porResolver: 0, ...cambios,
+})
+
+const linea = (cambios: Partial<LineaDetalle> = {}): LineaDetalle => ({
+  id: 'l', sku: 'A', nombre: 'A', variante: null, cantidad: 1, vigente: true, estado: 'Emparejada', como: 'Codigo', motivo: null, controlado: 0,
+  idVariante: null, requerido: 1, retirado: 0, falta: 1, sobra: 0, articulo: null, ubicaciones: [], ...cambios,
+})
+
+const detalle = (cambios: Partial<DetallePedido> = {}): DetallePedido => ({
+  id: '1', numero: 100, comprador: null, creadoEnTienda: '2026-12-01T10:00:00Z', pagadoEn: null, retiro: false, estado: 'PorPreparar', cancelado: false,
+  salioSinRegistrar: false, estadoTienda: 'open', pagoTienda: 'paid', envioTienda: 'unpacked', armandoPor: null, tomadoPorMi: false, armadoPor: null,
+  armadoEn: null, armadoPorMi: false, controladoPor: null, controladoEn: null, controloQuienArmo: false, despachadoPor: null, despachadoEn: null,
+  hayQueDevolver: false, completo: false, lineas: [], ...cambios,
+})
+
+describe('antigüedad', () => {
+  const ahora = new Date('2026-12-01T12:30:00Z').getTime()
+  it('cuenta desde el pago y, si no hay, desde la creación', () => {
+    expect(antiguedad({ pagadoEn: '2026-12-01T12:00:00Z', creadoEnTienda: '2026-11-01T00:00:00Z' }, ahora)).toBe('30 min')
+    expect(antiguedad({ pagadoEn: null, creadoEnTienda: '2026-12-01T09:00:00Z' }, ahora)).toBe('3 h')
+    expect(antiguedad({ pagadoEn: '2026-11-30T12:00:00Z', creadoEnTienda: '' }, ahora)).toBe('1 día')
+    expect(antiguedad({ pagadoEn: '2026-11-28T12:00:00Z', creadoEnTienda: '' }, ahora)).toBe('3 días')
+  })
+  it('un reloj adelantado no da números negativos', () => {
+    expect(antiguedad({ pagadoEn: '2026-12-01T13:00:00Z', creadoEnTienda: '' }, ahora)).toBe('0 min')
+  })
+})
+
+describe('marcas', () => {
+  it('muestra primero lo urgente', () => {
+    const m = marcas(fila({ cancelado: true, hayQueDevolver: true, porResolver: 2, armandoPor: 'Juan', estado: 'Armando' }))
+    expect(m.map(x => x.texto)).toEqual(['Cancelado', 'Hay que devolver', '2 productos por resolver', 'Lo arma Juan'])
+  })
+  it('sin nada raro no hay marcas', () => expect(marcas(fila())).toEqual([]))
+})
+
+describe('acción', () => {
+  const todo = () => true
+  const nada = () => false
+  it('sigue el estado', () => {
+    expect(accion(detalle(), todo)).toBe('tomar')
+    expect(accion(detalle({ estado: 'Armando', tomadoPorMi: true }), todo)).toBe('armar')
+    expect(accion(detalle({ estado: 'Armado' }), todo)).toBe('controlar')
+    expect(accion(detalle({ estado: 'Controlado' }), todo)).toBe('despachar')
+    expect(accion(detalle({ estado: 'Despachado' }), todo)).toBe('nada')
+  })
+  it('sin permiso no hay acción, y un cancelado no se toca', () => {
+    expect(accion(detalle(), nada)).toBe('nada')
+    expect(accion(detalle({ cancelado: true }), todo)).toBe('nada')
+  })
+  it('el que salió sin registrar pide de dónde salió', () => {
+    expect(accion(detalle({ salioSinRegistrar: true, estado: 'PorPreparar' }), todo)).toBe('registrarSalida')
+  })
+})
+
+describe('ubicaciones para el 3D', () => {
+  it('sólo las de lo que falta sacar, sin repetir y ordenadas', () => {
+    const u = (codigo: string) => ({ ubicacion: { id: codigo, codigo, tipo: 'rack' as const, descripcion: '', activa: true, unArticulo: true, estanteriaId: null, zonaId: null }, cantidad: 1 })
+    const p = detalle({ lineas: [
+      linea({ id: 'a', ubicaciones: [u('P01-E02'), u('P01-E01')] }),
+      linea({ id: 'b', falta: 0, ubicaciones: [u('P02-E01')] }),
+      linea({ id: 'c', ubicaciones: [u('P01-E01')] }),
+    ] })
+    expect(ubicacionesPendientes(p)).toEqual(['P01-E01', 'P01-E02'])
+  })
+})

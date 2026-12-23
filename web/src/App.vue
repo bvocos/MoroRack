@@ -12,9 +12,11 @@ const conMenu = computed(() => persona.value !== null && !persona.value.debeCamb
 const menu = computed(() => [
   { a: '/', texto: 'Inicio', visible: true },
   { a: '/productos', texto: 'Productos', visible: sesion.puede('productos.ver') },
+  { a: '/pedidos', texto: 'Pedidos', visible: sesion.puede('pedidos.ver') },
   { a: '/stock', texto: 'Stock', visible: sesion.puede('stock.ver') },
   { a: '/deposito', texto: 'Depósito', visible: sesion.puede('deposito.ver') },
   { a: '/dux', texto: 'Dux', visible: sesion.esAdministrador() },
+  { a: '/tienda-nube', texto: 'Tienda Nube', visible: sesion.esAdministrador() },
   { a: '/usuarios', texto: 'Usuarios', visible: sesion.esAdministrador() },
   { a: '/auditoria', texto: 'Auditoría', visible: sesion.puede('auditoria.ver') },
 ].filter((m) => m.visible))

@@ -1,0 +1,470 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { AxiosError } from 'axios'
+import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
+import InputText from 'primevue/inputtext'
+import Message from 'primevue/message'
+import Tag from 'primevue/tag'
+import { http, mensajeError } from '@/shared/api/httpClient'
+import { sesion } from '@/sesion'
+import type { Documento } from '@/deposito/modelo'
+import {
+  cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, verCantidad,
+  type FichaUbicacion, type Lectura, type ResultadoLectura,
+} from '@/stock'
+import { accion, lineasVisibles, marcas, porResolver, textoEstado, ubicacionesPendientes, type DetallePedido, type LineaDetalle } from '@/pedidos'
+
+const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
+
+const ruta = useRoute()
+const id = computed(() => String(ruta.params.id))
+const pedido = ref<DetallePedido | null>(null)
+const error = ref('')
+const ocupado = ref('')
+const aviso = ref<{ tipo: 'success' | 'info' | 'warn' | 'error'; texto: string } | null>(null)
+const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Argentina/Buenos_Aires' })
+const verFecha = (f: string | null) => (f ? fecha.format(new Date(f)) : '')
+const queHacer = computed(() => (pedido.value ? accion(pedido.value, sesion.puede) : 'nada'))
+const lineas = computed(() => (pedido.value ? lineasVisibles(pedido.value) : []))
+const esAdministrador = computed(() => sesion.esAdministrador())
+const esDeRed = (e: unknown) => e instanceof AxiosError && !e.response
+
+async function cargar() {
+  try {
+    pedido.value = (await http.get<DetallePedido>(`/pedidos/${id.value}`)).data
+    error.value = ''
+  } catch (e) {
+    error.value = mensajeError(e)
+  }
+}
+
+/** Una acción con su botón ocupado. La respuesta trae el pedido actualizado. */
+async function hacer(nombre: string, pedidoApi: () => Promise<{ data: DetallePedido }>, despues?: () => void) {
+  ocupado.value = nombre
+  aviso.value = null
+  try {
+    pedido.value = (await pedidoApi()).data
+    despues?.()
+  } catch (e) {
+    aviso.value = { tipo: e instanceof AxiosError && e.response?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
+    if (e instanceof AxiosError && e.response?.status === 409) void cargar()
+  } finally {
+    ocupado.value = ''
+  }
+}
+
+onMounted(cargar)
+
+// ——— Tomar, soltar, despachar ———
+
+const tomar = () => hacer('tomar', () => http.post(`/pedidos/${id.value}/tomar`), enfocar)
+const soltar = () => hacer('soltar', () => http.post(`/pedidos/${id.value}/soltar`), () => { ubicacion.value = null })
+const despachar = () => hacer('despachar', () => http.post(`/pedidos/${id.value}/despachar`), () => {
+  aviso.value = { tipo: 'success', texto: `El pedido #${pedido.value?.numero} quedó despachado.` }
+})
+
+// ——— Lecturas: armar, registrar de dónde salió y controlar ———
+
+const campo = ref<{ $el: HTMLInputElement } | null>(null)
+const lectura = ref('')
+const ubicacion = ref<FichaUbicacion | null>(null)
+const cantidad = ref(1)
+/** Una lectura que no llegó por un corte: se reintenta con el mismo identificador, que nunca la registra dos veces. */
+const sinRespuesta = ref<{ texto: string; cuerpo: Record<string, unknown>; ruta: string } | null>(null)
+const escaneando = computed(() => queHacer.value === 'armar' || queHacer.value === 'registrarSalida' || queHacer.value === 'controlar')
+const controlando = computed(() => queHacer.value === 'controlar')
+/** Quien lo armó no lo controla, salvo un administrador (y queda registrado). */
+const controlBloqueado = computed(() => controlando.value && pedido.value?.armadoPorMi === true && !esAdministrador.value)
+
+const indicacion = computed(() => {
+  if (controlando.value) return 'Escaneá cada producto del paquete, de a uno.'
+  if (!ubicacion.value) return 'Escaneá la ubicación de donde sacás.'
+  return `Escaneá los productos que sacás de ${ubicacion.value.codigo}.`
+})
+
+function enfocar() {
+  void nextTick(() => campo.value?.$el?.focus())
+}
+
+const cola = new ColaDeLecturas(
+  procesar,
+  () => (sinRespuesta.value ? 'qué hacer con la lectura que no llegó' : null),
+  (texto) => { aviso.value = { tipo: 'warn', texto } },
+)
+
+function leer() {
+  const texto = limpiarLectura(lectura.value)
+  lectura.value = ''
+  void cola.leer(texto)
+}
+
+async function procesar(texto: string): Promise<ResultadoLectura> {
+  const escrita = cantidadEscrita(texto)
+  if (escrita !== null && !controlando.value) {
+    cantidad.value = escrita
+    aviso.value = { tipo: 'info', texto: `El próximo producto va por ${verCantidad(escrita)}.` }
+    return 'bien'
+  }
+  if (controlando.value) return enviar(texto, `/pedidos/${id.value}/controles`, { codigo: texto })
+  try {
+    const { data } = await conReintentos(() => http.get<Lectura>('/stock/lectura', { params: { codigo: texto } }), esDeRed)
+    if (data.tipo === 'ubicacion') {
+      ubicacion.value = data.ubicacion
+      aviso.value = { tipo: 'info', texto: `${data.ubicacion.codigo}: ${data.ubicacion.descripcion}.` }
+      return 'bien'
+    }
+    if (data.tipo !== 'articulo') { aviso.value = { tipo: data.tipo === 'nada' ? 'error' : 'warn', texto: data.mensaje }; return 'mal' }
+  } catch (e) {
+    aviso.value = { tipo: 'error', texto: mensajeError(e) }
+    return 'mal'
+  }
+  if (!ubicacion.value) { aviso.value = { tipo: 'warn', texto: 'Primero escaneá la ubicación de donde sacás.' }; return 'mal' }
+  return enviar(texto, `/pedidos/${id.value}/retiros`, { ubicacionId: ubicacion.value.id, codigo: texto, cantidad: cantidad.value, idLectura: nuevoIdLectura() })
+}
+
+async function enviar(texto: string, rutaApi: string, cuerpo: Record<string, unknown>): Promise<ResultadoLectura> {
+  try {
+    const { data } = await conReintentos(() => http.post(rutaApi, cuerpo), esDeRed)
+    const antes = pedido.value
+    pedido.value = 'pedido' in data ? data.pedido : data
+    cantidad.value = 1
+    aviso.value = { tipo: 'success', texto: resumenLectura(texto, cuerpo, antes) }
+    return 'bien'
+  } catch (e) {
+    if (esDeRed(e)) {
+      sinRespuesta.value = { texto, cuerpo, ruta: rutaApi }
+      aviso.value = { tipo: 'error', texto: `No hay conexión: no se sabe si quedó registrado «${texto}».` }
+      return 'eleccion'
+    }
+    // Frena: el producto no es del pedido, ya está todo, o lo tomó otro.
+    aviso.value = { tipo: e instanceof AxiosError && e.response?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
+    if (e instanceof AxiosError && e.response?.data?.motivo && ['tomado', 'sinTomar', 'estado', 'cancelado', 'cambio'].includes(e.response.data.motivo)) void cargar()
+    return 'mal'
+  }
+}
+
+/** Qué cambió con la lectura, con el SKU y la variante del pedido (no el código de barras escaneado). */
+function resumenLectura(texto: string, cuerpo: Record<string, unknown>, antes: DetallePedido | null): string {
+  const p = pedido.value!
+  const previa = (id: string) => antes?.lineas.find(x => x.id === id)
+  const nombre = (l: LineaDetalle) => `${l.sku ?? l.nombre}${l.variante ? ` (${l.variante})` : ''}`
+  if (!('ubicacionId' in cuerpo)) {
+    if (p.estado === 'Controlado') return `Controlado. ${p.controloQuienArmo ? 'Quedó registrado que lo controló quien lo armó.' : 'Ya se puede despachar.'}`
+    const l = p.lineas.find(x => x.controlado !== (previa(x.id)?.controlado ?? 0))
+    return l ? `${nombre(l)} está bien: ${verCantidad(l.controlado)} de ${verCantidad(l.requerido)}.` : `«${texto}» está bien.`
+  }
+  if (p.estado === 'Despachado' && antes?.salioSinRegistrar) return 'Listo: quedó registrado de dónde salió el pedido.'
+  if (p.estado === 'Armado') return 'Pedido armado. Ahora lo controla otra persona.'
+  const l = p.lineas.find(x => x.retirado !== (previa(x.id)?.retirado ?? 0))
+  return `Sacaste ${verCantidad(Number(cuerpo.cantidad))} × ${l ? nombre(l) : texto} de ${ubicacion.value?.codigo}.`
+}
+
+async function reintentar() {
+  const r = sinRespuesta.value
+  if (!r) return
+  sinRespuesta.value = null
+  await cola.elegir(() => enviar(r.texto, r.ruta, r.cuerpo))
+  enfocar()
+}
+
+function descartar() {
+  sinRespuesta.value = null
+  aviso.value = { tipo: 'info', texto: 'Se descartó la lectura: revisá en la lista si quedó registrada antes de volver a escanear.' }
+  void cargar()
+  enfocar()
+}
+
+// ——— Devolver lo que sobra ———
+
+const devolviendo = ref<LineaDetalle | null>(null)
+const devolucion = ref({ ubicacion: '', cantidad: '', idLectura: '' })
+const errorDevolucion = ref('')
+
+function abrirDevolucion(l: LineaDetalle) {
+  devolviendo.value = l
+  devolucion.value = { ubicacion: '', cantidad: verCantidad(l.sobra), idLectura: nuevoIdLectura() }
+  errorDevolucion.value = ''
+}
+
+async function devolver() {
+  const l = devolviendo.value
+  if (!l) return
+  const n = leerCantidad(devolucion.value.cantidad)
+  if (n === null) { errorDevolucion.value = 'La cantidad no es válida.'; return }
+  ocupado.value = 'devolver'
+  errorDevolucion.value = ''
+  try {
+    const { data } = await http.get<Lectura>('/stock/lectura', { params: { codigo: limpiarLectura(devolucion.value.ubicacion) } })
+    if (data.tipo !== 'ubicacion') { errorDevolucion.value = 'mensaje' in data ? data.mensaje : 'Eso no es una ubicación.'; return }
+    const r = await conReintentos(() => http.post(`/pedidos/${id.value}/devoluciones`, { lineaId: l.id, ubicacionId: data.ubicacion.id, cantidad: n, idLectura: devolucion.value.idLectura }), esDeRed)
+    pedido.value = r.data.pedido
+    aviso.value = { tipo: 'success', texto: `Devolviste ${verCantidad(n)} × ${l.sku ?? l.nombre} a ${data.ubicacion.codigo}.` }
+    devolviendo.value = null
+  } catch (e) {
+    errorDevolucion.value = mensajeError(e)
+  } finally {
+    ocupado.value = ''
+  }
+}
+
+// ——— Elegir el artículo de un producto sin emparejar o de un kit ———
+
+interface Candidato { id: string; codigo: string; nombre: string; talle: string | null; color: string | null; stock: number | null }
+const eligiendo = ref<LineaDetalle | null>(null)
+const buscar = ref('')
+const candidatos = ref<Candidato[]>([])
+const errorEleccion = ref('')
+
+function abrirEleccion(l: LineaDetalle) {
+  eligiendo.value = l
+  buscar.value = l.sku ?? ''
+  candidatos.value = []
+  errorEleccion.value = ''
+  if (buscar.value) void buscarCandidatos()
+}
+
+async function buscarCandidatos() {
+  errorEleccion.value = ''
+  try {
+    candidatos.value = (await http.get<{ articulos: Candidato[] }>('/productos', { params: { buscar: buscar.value.trim() || undefined } })).data.articulos
+  } catch (e) {
+    errorEleccion.value = mensajeError(e)
+  }
+}
+
+async function elegir(cuerpo: { articuloId?: string; noSeArma?: boolean }) {
+  const l = eligiendo.value
+  if (!l) return
+  ocupado.value = 'elegir'
+  errorEleccion.value = ''
+  try {
+    pedido.value = (await http.put<DetallePedido>(`/pedidos/${id.value}/lineas/${l.id}/articulo`, cuerpo)).data
+    eligiendo.value = null
+    aviso.value = { tipo: 'success', texto: l.idVariante ? 'Listo. Se recuerda para los próximos pedidos con esa variante.' : 'Listo.' }
+  } catch (e) {
+    errorEleccion.value = mensajeError(e)
+  } finally {
+    ocupado.value = ''
+  }
+}
+
+// ——— En el 3D ———
+
+const documento = ref<Documento | null>(null)
+const viendo3D = ref(false)
+const resaltados = computed(() => (pedido.value ? ubicacionesPendientes(pedido.value) : []))
+
+async function ver3D() {
+  try {
+    if (!documento.value) {
+      const { data } = await http.get('/deposito')
+      if (!data.plano) { aviso.value = { tipo: 'warn', texto: 'Todavía no hay un plano guardado.' }; return }
+      documento.value = { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas }
+    }
+    viendo3D.value = true
+  } catch (e) {
+    aviso.value = { tipo: 'error', texto: mensajeError(e) }
+  }
+}
+
+// Mientras se arma, el pedido se refresca cada tanto (si lo cambian en la tienda, se ve).
+const sondeo = window.setInterval(() => { if (!ocupado.value && !cola.ocupada && !sinRespuesta.value) void cargar() }, 60000)
+onBeforeUnmount(() => window.clearInterval(sondeo))
+
+const estadoLinea = (l: LineaDetalle) =>
+  l.estado === 'SinEmparejar' ? { texto: 'Sin emparejar', tipo: 'warn' as const }
+  : l.estado === 'Kit' ? { texto: 'Kit: revisar a mano', tipo: 'warn' as const }
+  : l.estado === 'NoSeArma' ? { texto: 'No sale del depósito', tipo: 'secondary' as const }
+  : l.articulo?.noSeGuarda ? { texto: 'No se guarda', tipo: 'secondary' as const }
+  : null
+</script>
+
+<template>
+  <p class="volver"><RouterLink to="/pedidos">← Pedidos</RouterLink></p>
+  <Message v-if="error" severity="error">{{ error }}</Message>
+  <p v-if="!pedido && !error" class="nota">Cargando…</p>
+
+  <template v-if="pedido">
+    <div class="encabezado">
+      <div>
+        <h1>Pedido #{{ pedido.numero }}</h1>
+        <p class="nota">
+          <span data-prueba="estado">{{ textoEstado(pedido.estado) }}</span> · {{ pedido.retiro ? 'Retira en el local' : 'Envío' }}
+          <template v-if="pedido.comprador"> · {{ pedido.comprador }}</template>
+          · pagado {{ verFecha(pedido.pagadoEn ?? pedido.creadoEnTienda) }}
+        </p>
+      </div>
+      <Button label="Ver en 3D" icon="pi pi-box" outlined :disabled="!resaltados.length" @click="ver3D" />
+    </div>
+    <div class="marcas">
+      <Tag v-for="m in marcas({ ...pedido, productos: 0, porResolver: pedido.lineas.filter(porResolver).length })" :key="m.texto" :severity="m.tipo" :value="m.texto" />
+    </div>
+
+    <Message v-if="pedido.cancelado" severity="error">
+      Se canceló en Tienda Nube.<template v-if="pedido.hayQueDevolver"> Lo que ya se sacó tiene que volver a una ubicación: tocá «Devolver» en cada producto.</template>
+    </Message>
+    <Message v-else-if="pedido.hayQueDevolver" severity="warn">El pedido cambió en Tienda Nube después de sacar mercadería: devolvé lo que sobra a una ubicación.</Message>
+    <Message v-if="pedido.salioSinRegistrar" severity="error" data-prueba="sin-registrar">
+      Tienda Nube dice que ya se {{ pedido.envioTienda === 'shipped' || pedido.envioTienda === 'delivered' ? 'despachó' : 'embaló' }}, pero en MoroRack no se sacó nada.
+      Escaneá de qué ubicación salió cada producto. No se descuenta solo.
+    </Message>
+
+    <section v-if="queHacer === 'tomar'" class="panel">
+      <p v-if="pedido.armandoPor" class="ayuda">Lo está armando {{ pedido.armandoPor }}.</p>
+      <div class="acciones">
+        <Button v-if="!pedido.armandoPor" label="Armar este pedido" icon="pi pi-play" :loading="ocupado === 'tomar'" @click="tomar" />
+        <Button v-if="pedido.armandoPor && sesion.puede('pedidos.emparejar')" label="Liberarlo" severity="secondary" :loading="ocupado === 'soltar'" @click="soltar" />
+      </div>
+    </section>
+
+    <section v-if="escaneando" class="panel lector" :class="{ control: controlando }">
+      <p v-if="controlBloqueado" class="ayuda" data-prueba="quien-armo">Lo armaste vos: lo tiene que controlar otra persona.</p>
+      <template v-else>
+        <Message v-if="controlando && pedido.armadoPorMi" severity="warn">Lo armaste vos. Como sos administrador podés controlarlo, y queda registrado.</Message>
+        <div v-if="!controlando" class="lugares">
+          <span class="lugar" :class="{ vacio: !ubicacion }"><small>Sacás de</small><b>{{ ubicacion?.codigo ?? '—' }}</b></span>
+          <span v-if="cantidad !== 1" class="lugar"><small>Próximo</small><b>× {{ verCantidad(cantidad) }}</b></span>
+        </div>
+        <label for="p-lectura" class="indicacion">{{ indicacion }}</label>
+        <InputText id="p-lectura" ref="campo" v-model="lectura" placeholder="Escaneá o escribí y Enter" autocomplete="off" autocapitalize="characters" enterkeyhint="go"
+          fluid :disabled="!!sinRespuesta" @keydown.enter.prevent="leer" />
+        <small v-if="!controlando" class="ayuda">Para sacar varios iguales, escribí «*3» antes del producto.</small>
+      </template>
+      <Message v-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
+      <div v-if="sinRespuesta" class="acciones">
+        <Button label="Reintentar" @click="reintentar" />
+        <Button label="Descartar" severity="secondary" text @click="descartar" />
+      </div>
+      <div v-if="queHacer === 'armar'" class="acciones">
+        <Button label="Dejar de armar" severity="secondary" text :loading="ocupado === 'soltar'" @click="soltar" />
+      </div>
+    </section>
+    <Message v-else-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
+
+    <section v-if="queHacer === 'despachar'" class="panel">
+      <p class="ayuda">Controlado por {{ pedido.controladoPor }}{{ pedido.controloQuienArmo ? ' (lo había armado la misma persona)' : '' }}.</p>
+      <Button label="Despachado" icon="pi pi-send" :loading="ocupado === 'despachar'" @click="despachar" />
+    </section>
+
+    <ul class="lineas">
+      <li v-for="l in lineas" :key="l.id" :class="{ completa: l.falta === 0 && l.requerido > 0, fuera: !l.vigente }" :data-sku="l.sku ?? ''">
+        <div class="producto">
+          <strong>{{ l.sku ?? 'Sin SKU' }}</strong>
+          <span>{{ l.nombre }}</span>
+          <small v-if="l.variante">{{ l.variante }}</small>
+          <small v-if="!l.vigente">Ya no está en el pedido.</small>
+          <span v-if="estadoLinea(l)" class="estado"><Tag :severity="estadoLinea(l)!.tipo" :value="estadoLinea(l)!.texto" /> <small v-if="l.motivo">{{ l.motivo }}</small></span>
+          <span v-if="l.articulo && l.articulo.codigo !== l.sku" class="ayuda">Dux: {{ l.articulo.codigo }} {{ [l.articulo.talle, l.articulo.color].filter(Boolean).join(' ') }}</span>
+        </div>
+        <div class="cantidades">
+          <span><small>Pide</small><b>{{ verCantidad(l.cantidad) }}</b></span>
+          <span v-if="l.requerido > 0 || l.retirado"><small>Sacado</small><b>{{ verCantidad(l.retirado) }}</b></span>
+          <span v-if="pedido.estado === 'Armado' || pedido.estado === 'Controlado'"><small>Controlado</small><b>{{ verCantidad(l.controlado) }}</b></span>
+        </div>
+        <div class="donde">
+          <template v-if="l.articulo && l.requerido > 0 && l.falta > 0">
+            <span v-for="u in l.ubicaciones" :key="u.ubicacion.id" class="ubicacion"><b>{{ u.ubicacion.codigo }}</b> <small>{{ verCantidad(u.cantidad) }}</small></span>
+            <span v-if="!l.ubicaciones.length" class="ubicacion sin">Sin ubicar <small>Dux: {{ l.articulo.stockDux === null ? 's/d' : verCantidad(l.articulo.stockDux) }}</small></span>
+          </template>
+          <Button v-if="porResolver(l) && sesion.puede('pedidos.emparejar') && !pedido.cancelado" label="Elegir artículo" size="small" @click="abrirEleccion(l)" />
+          <Button v-if="l.sobra > 0 && sesion.puede('pedidos.armar')" :label="`Devolver ${verCantidad(l.sobra)}`" size="small" severity="warn" @click="abrirDevolucion(l)" />
+        </div>
+      </li>
+    </ul>
+
+    <p v-if="pedido.armadoPor" class="nota historia">
+      Armado por {{ pedido.armadoPor }} ({{ verFecha(pedido.armadoEn) }})
+      <template v-if="pedido.controladoPor"> · controlado por {{ pedido.controladoPor }} ({{ verFecha(pedido.controladoEn) }})</template>
+      <template v-if="pedido.despachadoPor"> · despachado por {{ pedido.despachadoPor }} ({{ verFecha(pedido.despachadoEn) }})</template>
+    </p>
+  </template>
+
+  <Dialog :visible="!!devolviendo" modal header="Devolver a una ubicación" :style="{ width: '26rem', maxWidth: '96vw' }" @update:visible="devolviendo = null">
+    <form v-if="devolviendo" class="formulario" @submit.prevent="devolver">
+      <p class="ayuda">{{ devolviendo.sku }} {{ devolviendo.variante }}: sobran {{ verCantidad(devolviendo.sobra) }}.</p>
+      <div class="campo">
+        <label for="d-ubicacion">Ubicación</label>
+        <InputText id="d-ubicacion" v-model="devolucion.ubicacion" autocomplete="off" autocapitalize="characters" required fluid autofocus />
+      </div>
+      <div class="campo">
+        <label for="d-cantidad">Cantidad</label>
+        <InputText id="d-cantidad" v-model="devolucion.cantidad" inputmode="decimal" autocomplete="off" required fluid />
+      </div>
+      <Message v-if="errorDevolucion" severity="error">{{ errorDevolucion }}</Message>
+      <div class="acciones"><Button type="submit" label="Devolver" :loading="ocupado === 'devolver'" /></div>
+    </form>
+  </Dialog>
+
+  <Dialog :visible="!!eligiendo" modal header="Elegir el artículo de Dux" :style="{ width: '38rem', maxWidth: '96vw' }" @update:visible="eligiendo = null">
+    <template v-if="eligiendo">
+      <p class="ayuda">{{ eligiendo.sku ?? 'Sin SKU' }} · {{ eligiendo.nombre }}<template v-if="eligiendo.variante"> · {{ eligiendo.variante }}</template></p>
+      <form class="buscar" @submit.prevent="buscarCandidatos">
+        <InputText v-model="buscar" placeholder="Código, nombre, talle o color" aria-label="Buscar artículo" fluid />
+        <Button type="submit" label="Buscar" severity="secondary" />
+      </form>
+      <Message v-if="errorEleccion" severity="error">{{ errorEleccion }}</Message>
+      <ul class="candidatos">
+        <li v-for="c in candidatos" :key="c.id">
+          <button type="button" :disabled="ocupado === 'elegir'" @click="elegir({ articuloId: c.id })">
+            <strong>{{ c.codigo }}</strong> {{ [c.talle, c.color].filter(Boolean).join(' · ') }}
+            <small>{{ c.nombre }} · stock Dux {{ c.stock === null ? 's/d' : verCantidad(c.stock) }}</small>
+          </button>
+        </li>
+      </ul>
+      <p v-if="eligiendo.idVariante" class="ayuda">Lo que elijas se recuerda para esta variante en los próximos pedidos.</p>
+      <div class="acciones"><Button label="No sale del depósito" severity="secondary" text :loading="ocupado === 'elegir'" @click="elegir({ noSeArma: true })" /></div>
+    </template>
+  </Dialog>
+
+  <Dialog v-model:visible="viendo3D" modal :header="resaltados.join(', ')" class="dialogo3d" :style="{ width: '64rem', maxWidth: '98vw' }">
+    <div class="marco3d"><Vista3D v-if="documento && viendo3D" :documento="documento" :resaltados="resaltados" /></div>
+  </Dialog>
+</template>
+
+<style scoped>
+.volver { margin: 0 0 .5rem; }
+.volver a { color: var(--acento); }
+.marcas { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .75rem; }
+.panel { display: grid; gap: .6rem; margin: 1rem 0; padding: 1rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
+.lector :deep(input) { font-size: 1.2rem; padding: .7rem .8rem; }
+.lector.control { border-left: 4px solid #3a7be8; }
+.indicacion { font-weight: 600; }
+.lugares { display: flex; flex-wrap: wrap; gap: .5rem; }
+.lugar { display: grid; padding: .35rem .7rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; line-height: 1.2; }
+.lugar small { color: var(--suave); font-size: .78rem; }
+.lugar b { font-size: 1.15rem; }
+.lugar.vacio { background: #f1efe8; border-left-color: var(--linea); }
+.ayuda { color: var(--suave); margin: 0; }
+.aviso { margin: 0; }
+.acciones { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.lineas { list-style: none; margin: 1rem 0 0; padding: 0; border-top: 1px solid var(--linea); }
+.lineas li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(12rem, 22rem); gap: .5rem 1.25rem; align-items: start; padding: .75rem 0; border-bottom: 1px solid var(--linea); }
+.lineas li.completa .producto strong { text-decoration: line-through; color: var(--suave); }
+.lineas li.fuera { opacity: .75; }
+.producto { display: grid; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
+.producto strong { font-size: 1.1rem; }
+.producto small { color: var(--suave); }
+.estado { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.cantidades { display: flex; gap: 1rem; }
+.cantidades span { display: grid; text-align: right; line-height: 1.2; }
+.cantidades small { color: var(--suave); font-size: .75rem; }
+.cantidades b { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.donde { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; justify-content: end; }
+.ubicacion { padding: .2rem .55rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; white-space: nowrap; }
+.ubicacion small { color: var(--suave); }
+.ubicacion.sin { background: #f1efe8; border-left-color: #b33; }
+.historia { margin-top: 1rem; }
+.buscar { display: flex; gap: .5rem; margin-bottom: .75rem; }
+.candidatos { list-style: none; margin: 0 0 .75rem; padding: 0; max-height: 50vh; overflow: auto; }
+.candidatos button { display: grid; width: 100%; text-align: left; font: inherit; padding: .5rem .6rem; border: 0; border-bottom: 1px solid var(--linea); background: none; cursor: pointer; color: inherit; }
+.candidatos button:hover { background: #fdf4ec; }
+.candidatos small { color: var(--suave); }
+.marco3d { height: min(70vh, 40rem); }
+@media (max-width: 52rem) {
+  .lineas li { grid-template-columns: minmax(0, 1fr) auto; }
+  .donde { grid-column: 1 / -1; justify-content: start; }
+}
+@media (max-width: 40rem) { .marco3d { height: 75vh; } }
+</style>
