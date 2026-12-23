@@ -13,6 +13,7 @@ const router = createRouter({
     { path: '/mi-password', component: () => import('./views/MiPasswordView.vue'), meta: { titulo: 'Cambiar contraseña' } },
     { path: '/', component: () => import('./views/InicioView.vue'), meta: { titulo: 'Inicio' } },
     { path: '/productos', component: () => import('./views/ProductosView.vue'), meta: { titulo: 'Productos', permiso: 'productos.ver' } },
+    { path: '/stock', component: () => import('./views/StockView.vue'), meta: { titulo: 'Stock', permiso: 'stock.ver' } },
     { path: '/deposito', component: () => import('./views/DepositoView.vue'), meta: { titulo: 'Plano del depósito', permiso: 'deposito.ver', ancho: true } },
     { path: '/deposito/etiquetas', component: () => import('./views/EtiquetasView.vue'), meta: { titulo: 'Etiquetas de ubicación', permiso: 'deposito.etiquetas', ancho: true } },
     { path: '/dux', component: () => import('./views/DuxView.vue'), meta: { titulo: 'Conexión con Dux', soloAdministrador: true } },

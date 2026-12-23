@@ -1,0 +1,437 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { AxiosError } from 'axios'
+import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
+import InputText from 'primevue/inputtext'
+import Message from 'primevue/message'
+import SelectButton from 'primevue/selectbutton'
+import Checkbox from 'primevue/checkbox'
+import { http, mensajeError } from '@/shared/api/httpClient'
+import { sesion } from '@/sesion'
+import { hace } from '@/dux'
+import type { Documento } from '@/deposito/modelo'
+import {
+  cantidadEscrita, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, pasoInicial, pedidoDe, variante, verCantidad,
+  type ArticuloStock, type FichaUbicacion, type Lectura, type Modo, type Paso,
+} from '@/stock'
+
+const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
+
+interface Movimiento {
+  id: number
+  fechaHora: string
+  motivo: 'Guardar' | 'Mover' | 'Retirar' | 'Deshacer'
+  cantidad: number
+  articulo: ArticuloStock
+  desde: { id: string; codigo: string } | null
+  hacia: { id: string; codigo: string } | null
+  deshecho: boolean
+  puedeDeshacer: boolean
+  otroArticuloEnLaGaveta: boolean
+}
+type Consulta =
+  | { tipo: 'ubicacion'; ubicacion: FichaUbicacion; contenido: { articulo: ArticuloStock; cantidad: number }[] }
+  | { tipo: 'articulo'; articulo: ArticuloStock; ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; fija: boolean }[]; ubicado: number }
+
+const ruta = useRoute()
+const router = useRouter()
+const puedeMover = computed(() => sesion.puede('stock.mover'))
+const puedeConfigurar = computed(() => sesion.puede('stock.configurar'))
+const modos = computed(() => [
+  ...(puedeMover.value ? [{ valor: 'guardar', texto: 'Guardar' }, { valor: 'mover', texto: 'Mover' }, { valor: 'retirar', texto: 'Retirar' }] : []),
+  { valor: 'consultar', texto: 'Consultar' },
+])
+const inicial = (ruta.query.modo as Modo | undefined) ?? (puedeMover.value ? 'guardar' : 'consultar')
+const paso = ref<Paso>(pasoInicial(modos.value.some(m => m.valor === inicial) ? inicial : 'consultar'))
+const modo = computed({
+  get: () => paso.value.modo,
+  set: (m: Modo) => { if (m) { paso.value = pasoInicial(m); limpiar(); void router.replace({ query: { modo: m } }) } },
+})
+
+const lectura = ref('')
+const cantidadTexto = ref('1')
+const campo = ref<{ $el: HTMLInputElement } | null>(null)
+const ocupado = ref(false)
+const aviso = ref<{ tipo: 'error' | 'warn' | 'success' | 'info'; texto: string } | null>(null)
+const variantes = ref<ArticuloStock[]>([])
+const consulta = ref<Consulta | null>(null)
+const recientes = ref<Movimiento[]>([])
+const mezclar = ref<{ articulo: ArticuloStock; contenido: { articulo: ArticuloStock; cantidad: number }[] } | null>(null)
+
+const cantidad = computed(() => leerCantidad(cantidadTexto.value))
+const textoIndicacion = computed(() => indicacion(paso.value))
+
+function limpiar() {
+  aviso.value = null
+  variantes.value = []
+  consulta.value = null
+  enfocar()
+}
+
+function enfocar() {
+  void nextTick(() => campo.value?.$el.focus())
+}
+
+// ——— Lecturas ———
+
+/**
+ * La pistola puede leer otra vez antes de que termine la anterior: las lecturas hacen cola y se procesan en orden. Si una
+ * sale mal, las que esperaban se descartan (iban con la ubicación o la cantidad de antes) y se avisa cuántas.
+ */
+const cola: string[] = []
+let procesando = false
+
+function leer() {
+  const texto = limpiarLectura(lectura.value)
+  lectura.value = ''
+  if (texto) cola.push(texto)
+  void procesar()
+}
+
+async function procesar() {
+  if (procesando) return
+  procesando = true
+  ocupado.value = true
+  try {
+    while (cola.length) {
+      if (await procesarUna(cola.shift()!)) continue
+      if (cola.length && aviso.value) aviso.value = { ...aviso.value, texto: `${aviso.value.texto} Se descartaron ${cola.length === 1 ? 'la lectura siguiente' : `las ${cola.length} lecturas siguientes`}: volvé a escanearlas.` }
+      cola.length = 0
+    }
+  } finally {
+    procesando = false
+    ocupado.value = false
+    enfocar()
+  }
+}
+
+/** Una lectura; false si salió mal o quedó esperando una elección. */
+async function procesarUna(texto: string): Promise<boolean> {
+  const escrita = cantidadEscrita(texto)
+  if (escrita !== null) {
+    cantidadTexto.value = verCantidad(escrita)
+    aviso.value = { tipo: 'info', texto: `El próximo producto va por ${verCantidad(escrita)}.` }
+    return true
+  }
+  try {
+    const { data } = await http.get<Lectura>('/stock/lectura', { params: { codigo: texto } })
+    variantes.value = []
+    if (data.tipo === 'ubicacion') { await conLugar(data.ubicacion); return true }
+    if (data.tipo === 'articulo') {
+      if (data.articulos.length === 1) return await conArticulo(data.articulos[0]!)
+      variantes.value = data.articulos
+      aviso.value = { tipo: 'info', texto: `${texto} tiene ${data.articulos.length} variantes: elegí cuál.` }
+      return false
+    }
+    aviso.value = { tipo: data.tipo === 'nada' ? 'error' : 'warn', texto: data.mensaje }
+  } catch (e) {
+    aviso.value = { tipo: 'error', texto: mensajeError(e) }
+  }
+  return false
+}
+
+async function conLugar(u: FichaUbicacion) {
+  if (paso.value.modo === 'consultar') return consultarUbicacion(u.id)
+  paso.value = conUbicacion(paso.value, u)
+  aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
+}
+
+async function conArticulo(a: ArticuloStock): Promise<boolean> {
+  variantes.value = []
+  if (paso.value.modo === 'consultar') { await consultarArticulo(a.id); return true }
+  if (falta(paso.value)) { aviso.value = { tipo: 'warn', texto: falta(paso.value)! }; return false }
+  return registrar(a)
+}
+
+async function registrar(a: ArticuloStock, otroArticulo = false): Promise<boolean> {
+  const n = cantidad.value
+  if (n === null) { aviso.value = { tipo: 'error', texto: 'La cantidad no es válida: usá números con coma, hasta tres decimales.' }; return false }
+  const pedido = pedidoDe(paso.value, a.id, n, otroArticulo)
+  if (!pedido) return false
+  try {
+    const { data } = await http.post('/stock/movimientos', pedido)
+    const donde = data.hacia ?? data.desde
+    const verbo = { Guardar: 'Guardaste', Mover: 'Moviste', Retirar: 'Sacaste' }[data.motivo as 'Guardar' | 'Mover' | 'Retirar']
+    aviso.value = { tipo: 'success', texto: `${verbo} ${verCantidad(n)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.` }
+    cantidadTexto.value = '1'
+    void cargarRecientes()
+    return true
+  } catch (e) {
+    const r = e instanceof AxiosError ? e.response : undefined
+    if (r?.status === 409 && r.data?.motivo === 'otroArticulo' && r.data.detalle?.puedeSaltear) mezclar.value = { articulo: a, contenido: r.data.detalle.contenido }
+    else aviso.value = { tipo: r?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
+    return false
+  } finally {
+    enfocar()
+  }
+}
+
+async function mezclarIgual() {
+  const a = mezclar.value?.articulo
+  mezclar.value = null
+  if (a) await registrar(a, true)
+}
+
+// ——— Consultar ———
+
+async function consultarUbicacion(id: string) {
+  const { data } = await http.get(`/stock/ubicaciones/${id}`)
+  consulta.value = { tipo: 'ubicacion', ...data }
+  aviso.value = null
+}
+
+async function consultarArticulo(id: string) {
+  const { data } = await http.get(`/stock/articulos/${id}`)
+  consulta.value = { tipo: 'articulo', ...data }
+  aviso.value = null
+}
+
+/** Ir de una ubicación a uno de sus artículos, o al revés. */
+async function abrir(tipo: 'ubicacion' | 'articulo', id: string) {
+  try {
+    if (tipo === 'ubicacion') await consultarUbicacion(id)
+    else await consultarArticulo(id)
+  } catch (e) {
+    aviso.value = { tipo: 'error', texto: mensajeError(e) }
+  }
+}
+
+// ——— Configuración del artículo ———
+
+const fijaTexto = ref('')
+async function configurar(cambio: { ubicacionFijaId?: string | null; noSeGuarda?: boolean }) {
+  if (consulta.value?.tipo !== 'articulo') return
+  const a = consulta.value.articulo
+  try {
+    await http.put(`/stock/articulos/${a.id}/configuracion`, {
+      ubicacionFijaId: cambio.ubicacionFijaId !== undefined ? cambio.ubicacionFijaId : a.ubicacionFija?.id ?? null,
+      noSeGuarda: cambio.noSeGuarda ?? a.noSeGuarda,
+    })
+    fijaTexto.value = ''
+    await consultarArticulo(a.id)
+  } catch (e) {
+    aviso.value = { tipo: 'warn', texto: mensajeError(e) }
+  }
+}
+
+async function fijarEn() {
+  const texto = limpiarLectura(fijaTexto.value)
+  if (!texto) return
+  try {
+    const { data } = await http.get<Lectura>('/stock/lectura', { params: { codigo: texto } })
+    if (data.tipo !== 'ubicacion') { aviso.value = { tipo: 'warn', texto: 'mensaje' in data ? data.mensaje : `«${texto}» no es una ubicación.` }; return }
+    await configurar({ ubicacionFijaId: data.ubicacion.id })
+  } catch (e) {
+    aviso.value = { tipo: 'error', texto: mensajeError(e) }
+  }
+}
+
+// ——— En el 3D ———
+
+const documento = ref<Documento | null>(null)
+const viendo3D = ref(false)
+const resaltados = computed(() => {
+  const c = consulta.value
+  if (!c) return []
+  if (c.tipo === 'ubicacion') return [c.ubicacion.codigo]
+  return c.ubicaciones.filter(u => u.cantidad > 0 || u.fija).map(u => u.ubicacion.codigo)
+})
+
+async function ver3D() {
+  try {
+    if (!documento.value) {
+      const { data } = await http.get('/deposito')
+      if (!data.plano) { aviso.value = { tipo: 'warn', texto: 'Todavía no hay un plano guardado.' }; return }
+      documento.value = { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas }
+    }
+    viendo3D.value = true
+  } catch (e) {
+    aviso.value = { tipo: 'error', texto: mensajeError(e) }
+  }
+}
+
+// ——— Lo último propio ———
+
+async function cargarRecientes() {
+  if (!puedeMover.value) return
+  try {
+    recientes.value = (await http.get<Movimiento[]>('/stock/movimientos', { params: { mios: true, limite: 8 } })).data
+  } catch { /* Es una ayuda: si falla, el resto sigue. */ }
+}
+
+async function deshacer(m: Movimiento) {
+  try {
+    await http.post(`/stock/movimientos/${m.id}/deshacer`)
+    aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.` }
+    await cargarRecientes()
+    if (consulta.value?.tipo === 'ubicacion') await consultarUbicacion(consulta.value.ubicacion.id)
+  } catch (e) {
+    aviso.value = { tipo: 'warn', texto: mensajeError(e) }
+  } finally {
+    enfocar()
+  }
+}
+
+function resumen(m: Movimiento): string {
+  const que = `${verCantidad(m.cantidad)} × ${nombreCompleto(m.articulo)}`
+  if (m.motivo === 'Guardar') return `guardó ${que} en ${m.hacia?.codigo}`
+  if (m.motivo === 'Retirar') return `sacó ${que} de ${m.desde?.codigo}`
+  if (m.motivo === 'Mover') return `movió ${que} de ${m.desde?.codigo} a ${m.hacia?.codigo}`
+  return `deshizo ${que}`
+}
+
+watch(() => ruta.query.articulo, (id) => { if (typeof id === 'string') { paso.value = pasoInicial('consultar'); void abrir('articulo', id) } }, { immediate: true })
+onMounted(() => { void cargarRecientes(); enfocar() })
+</script>
+
+<template>
+  <h1>Stock</h1>
+  <p class="nota">Lo que hay en cada ubicación del depósito, según lo que se guarda y se saca con la pistola.</p>
+
+  <SelectButton v-model="modo" :options="modos" option-label="texto" option-value="valor" :allow-empty="false" class="modos" aria-label="Qué vas a hacer" />
+
+  <section class="lector" :class="paso.modo">
+    <div v-if="paso.modo !== 'consultar'" class="lugares" aria-live="polite">
+      <span v-if="paso.modo !== 'guardar'" class="lugar" :class="{ vacio: !paso.origen }"><small>Sale de</small><b>{{ paso.origen?.codigo ?? '—' }}</b></span>
+      <span v-if="paso.modo !== 'retirar'" class="lugar" :class="{ vacio: !paso.destino }"><small>{{ paso.modo === 'guardar' ? 'Guardás en' : 'Va a' }}</small><b>{{ paso.destino?.codigo ?? '—' }}</b></span>
+      <Button v-if="paso.origen || paso.destino" label="Cambiar" icon="pi pi-refresh" text size="small" @click="paso = pasoInicial(paso.modo); limpiar()" />
+    </div>
+
+    <form class="campos" @submit.prevent>
+      <div class="campo principal">
+        <label for="s-lectura">{{ textoIndicacion }}</label>
+        <InputText id="s-lectura" ref="campo" v-model="lectura" placeholder="Escaneá o escribí y Enter" autocomplete="off" autocapitalize="characters" enterkeyhint="go" fluid @keydown.enter.prevent="leer" />
+      </div>
+      <div v-if="paso.modo !== 'consultar'" class="campo cantidad">
+        <label for="s-cantidad">Cantidad</label>
+        <InputText id="s-cantidad" v-model="cantidadTexto" inputmode="decimal" autocomplete="off" :invalid="cantidad === null" fluid @keydown.enter.prevent="enfocar" @focus="($event.target as HTMLInputElement).select()" />
+      </div>
+    </form>
+    <small v-if="paso.modo !== 'consultar'" class="ayuda">Cada lectura de un producto suma la cantidad (1 si no la cambiás). También podés escanear y escribir «*3» para que el próximo vaya por 3.</small>
+
+    <Message v-if="aviso" :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
+    <div v-if="variantes.length" class="variantes">
+      <Button v-for="a in variantes" :key="a.id" :label="variante(a) || a.nombre" severity="secondary" outlined @click="conArticulo(a)" />
+    </div>
+  </section>
+
+  <section v-if="consulta?.tipo === 'ubicacion'" class="consulta">
+    <header>
+      <div><h2>{{ consulta.ubicacion.codigo }}</h2><small>{{ consulta.ubicacion.descripcion }}</small></div>
+      <Button label="Ver en 3D" icon="pi pi-box" outlined @click="ver3D" />
+    </header>
+    <p v-if="!consulta.contenido.length" class="nota">Está vacía.</p>
+    <ul v-else class="lista">
+      <li v-for="c in consulta.contenido" :key="c.articulo.id">
+        <button type="button" class="enlace" @click="abrir('articulo', c.articulo.id)">
+          <strong>{{ c.articulo.nombre }}</strong>
+          <small>{{ [c.articulo.codigo, variante(c.articulo)].filter(Boolean).join(' · ') }}</small>
+        </button>
+        <b class="numero">{{ verCantidad(c.cantidad) }}</b>
+      </li>
+    </ul>
+  </section>
+
+  <section v-else-if="consulta?.tipo === 'articulo'" class="consulta">
+    <header>
+      <div>
+        <h2>{{ consulta.articulo.nombre }}</h2>
+        <small>{{ [consulta.articulo.codigo, variante(consulta.articulo)].filter(Boolean).join(' · ') }}</small>
+      </div>
+      <Button label="Ver en 3D" icon="pi pi-box" outlined :disabled="!resaltados.length" @click="ver3D" />
+    </header>
+    <p class="totales">
+      <span>Ubicado: <b>{{ verCantidad(consulta.ubicado) }}</b></span>
+      <span>Dux: <b>{{ consulta.articulo.stockDux === null ? 'sin dato' : verCantidad(consulta.articulo.stockDux) }}</b></span>
+    </p>
+    <Message v-if="consulta.articulo.noSeGuarda" severity="info">Marcado como «no se guarda en el depósito».</Message>
+    <p v-else-if="!consulta.ubicaciones.length" class="nota">No está en ninguna ubicación.</p>
+    <ul v-else class="lista">
+      <li v-for="u in consulta.ubicaciones" :key="u.ubicacion.id" :class="{ fija: u.fija }">
+        <button type="button" class="enlace" @click="abrir('ubicacion', u.ubicacion.id)">
+          <strong>{{ u.ubicacion.codigo }} <span v-if="u.fija" class="etiqueta">fija</span></strong>
+          <small>{{ u.ubicacion.descripcion }}</small>
+        </button>
+        <b class="numero" :class="{ cero: !u.cantidad }">{{ verCantidad(u.cantidad) }}</b>
+      </li>
+    </ul>
+    <div v-if="puedeConfigurar" class="configuracion">
+      <form class="fija" @submit.prevent="fijarEn">
+        <label for="s-fija">Ubicación fija</label>
+        <InputText id="s-fija" v-model="fijaTexto" :placeholder="consulta.articulo.ubicacionFija?.codigo ?? 'Escaneá un nivel, nicho o cajón'" autocomplete="off" autocapitalize="characters" :disabled="consulta.articulo.noSeGuarda" />
+        <Button type="submit" label="Fijar" :disabled="!fijaTexto.trim()" />
+        <Button v-if="consulta.articulo.ubicacionFija" label="Quitar" severity="secondary" text @click="configurar({ ubicacionFijaId: null })" />
+      </form>
+      <label class="tilde"><Checkbox :model-value="consulta.articulo.noSeGuarda" binary @update:model-value="configurar({ noSeGuarda: $event, ubicacionFijaId: $event ? null : undefined })" /> No se guarda en el depósito (servicios, envíos, insumos)</label>
+    </div>
+  </section>
+
+  <section v-if="recientes.length" class="recientes">
+    <h2>Lo último que hiciste</h2>
+    <ul class="lista">
+      <li v-for="m in recientes" :key="m.id" :class="{ deshecho: m.deshecho }">
+        <div><span>{{ resumen(m) }}</span><small>{{ hace(m.fechaHora) }}<template v-if="m.deshecho">, deshecho</template><template v-if="m.otroArticuloEnLaGaveta">, con otro artículo en la gaveta</template></small></div>
+        <Button v-if="m.puedeDeshacer" label="Deshacer" icon="pi pi-undo" text size="small" @click="deshacer(m)" />
+      </li>
+    </ul>
+  </section>
+
+  <Dialog :visible="!!mezclar" modal header="La gaveta ya tiene otro artículo" :style="{ width: '28rem', maxWidth: '94vw' }" @update:visible="mezclar = null; enfocar()">
+    <p>Va un solo artículo por gaveta. Ahora tiene:</p>
+    <ul><li v-for="c in mezclar?.contenido" :key="c.articulo.id">{{ verCantidad(c.cantidad) }} × {{ nombreCompleto(c.articulo) }}</li></ul>
+    <p>Si lo guardás igual, queda registrado a tu nombre.</p>
+    <template #footer>
+      <Button label="No guardar" severity="secondary" text @click="mezclar = null; enfocar()" />
+      <Button label="Guardar igual" severity="warn" @click="mezclarIgual" />
+    </template>
+  </Dialog>
+
+  <Dialog v-model:visible="viendo3D" modal :header="resaltados.join(', ')" class="dialogo3d" :style="{ width: '64rem', maxWidth: '98vw' }" @hide="enfocar">
+    <div class="marco3d"><Vista3D v-if="documento && viendo3D" :documento="documento" :resaltados="resaltados" /></div>
+  </Dialog>
+</template>
+
+<style scoped>
+.modos { margin: 1rem 0; flex-wrap: wrap; }
+.lector { display: grid; gap: .6rem; padding: 1rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
+.lugares { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.lugar { display: grid; padding: .35rem .7rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; line-height: 1.2; }
+.lugar small { color: var(--suave); font-size: .78rem; }
+.lugar b { font-size: 1.15rem; letter-spacing: .02em; }
+.lugar.vacio { background: #f1efe8; border-left-color: var(--linea); }
+.campos { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: end; }
+.principal { flex: 1 1 18rem; }
+.principal :deep(input) { font-size: 1.2rem; padding: .7rem .8rem; }
+.cantidad { flex: 0 0 7rem; }
+.cantidad :deep(input) { font-size: 1.2rem; padding: .7rem .8rem; text-align: right; font-variant-numeric: tabular-nums; }
+.ayuda { color: var(--suave); }
+.aviso { margin: 0; }
+.variantes { display: flex; flex-wrap: wrap; gap: .5rem; }
+.consulta, .recientes { margin-top: 1.5rem; }
+.consulta header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .5rem 1rem; }
+h2 { font-size: 1.25rem; margin: 0; }
+header small { color: var(--suave); }
+.totales { display: flex; gap: 1.5rem; margin: .75rem 0; }
+.lista { list-style: none; margin: .5rem 0 0; padding: 0; border-top: 1px solid var(--linea); }
+.lista li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .6rem 0; border-bottom: 1px solid var(--linea); }
+.lista li > div { display: grid; }
+.lista small { color: var(--suave); }
+.lista li.fija { background: #fdf4ec; }
+.lista li.deshecho span { text-decoration: line-through; color: var(--suave); }
+.enlace { display: grid; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.enlace:hover strong { text-decoration: underline; }
+.numero { font-size: 1.25rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.numero.cero { color: var(--suave); font-weight: 500; }
+.etiqueta { font-size: .72rem; font-weight: 600; text-transform: uppercase; background: #e8873a; color: #fff; padding: .05rem .35rem; border-radius: 4px; vertical-align: middle; }
+.configuracion { display: grid; gap: .75rem; margin-top: 1rem; padding: .9rem 1rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
+.fija { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.fija label { font-weight: 600; }
+.tilde { display: flex; align-items: center; gap: .6rem; cursor: pointer; }
+.marco3d { height: min(70vh, 40rem); }
+@media (max-width: 40rem) {
+  .cantidad { flex: 1 1 100%; }
+  .marco3d { height: 75vh; }
+}
+</style>

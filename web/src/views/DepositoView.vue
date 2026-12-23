@@ -726,6 +726,12 @@ const cajaPegado = computed(() => {
 const guardando = ref(false)
 const conflicto = ref(false)
 const reimprimir = ref<{ anterior: string; nuevo: string | null }[] | null>(null)
+/** Ubicaciones con mercadería: las que cambian de código (se avisa) y las que quedarían inactivas (no se guarda). */
+interface ConStock { codigo: string; nuevo: string | null; articulo: string; nombre: string; talle: string | null; color: string | null; cantidad: number }
+const conStock = ref<ConStock[]>([])
+const fijasPerdidas = ref<{ codigo: string; talle: string | null; color: string | null; ubicacion: string }[]>([])
+const bloqueoStock = ref<ConStock[] | null>(null)
+const verArticulo = (s: { articulo?: string; codigo?: string; talle: string | null; color: string | null }) => [s.articulo ?? s.codigo, s.talle, s.color].filter(Boolean).join(' ')
 async function guardar(confirmarReimpresion = false) {
   if (!doc.value || bloqueos.value.length || pendienteUtil.value || guardando.value) return
   for (const e of doc.value.estanterias) {
@@ -742,7 +748,11 @@ async function guardar(confirmarReimpresion = false) {
     toast.add({ severity: 'success', summary: 'Plano guardado', detail: partes.join(', ') || undefined, life: 4000 })
   } catch (error) {
     const r = error instanceof AxiosError ? error.response : undefined
-    if (r?.status === 409 && r.data?.motivo === 'reimprimir') reimprimir.value = r.data.etiquetas
+    if (r?.status === 409 && r.data?.motivo === 'reimprimir') {
+      reimprimir.value = r.data.etiquetas
+      conStock.value = r.data.stock ?? []
+      fijasPerdidas.value = r.data.fijas ?? []
+    } else if (r?.status === 409 && r.data?.motivo === 'stock') { reimprimir.value = null; bloqueoStock.value = r.data.stock }
     else if (esVersionVieja(error)) conflicto.value = true
     else toast.add({ severity: 'error', summary: 'No se guardó', detail: mensajeError(error), life: 8000 })
   } finally {
@@ -1211,9 +1221,32 @@ const rangoCodigos = (e: Estanteria) => {
       <ul class="reimprimir">
         <li v-for="r in reimprimir" :key="r.anterior"><code>{{ r.anterior }}</code> <span v-if="r.nuevo">pasa a ser <code>{{ r.nuevo }}</code></span><span v-else>quedará inactiva</span></li>
       </ul>
+      <template v-if="conStock.length">
+        <p>Tienen mercadería; el stock sigue en la misma ubicación, con el código nuevo:</p>
+        <ul class="reimprimir">
+          <li v-for="(s, i) in conStock" :key="i"><code>{{ s.codigo }}</code> → <code>{{ s.nuevo }}</code>: {{ s.cantidad.toLocaleString('es-AR') }} × {{ verArticulo(s) }}</li>
+        </ul>
+      </template>
+      <template v-if="fijasPerdidas.length">
+        <p>Estos artículos se quedan sin ubicación fija:</p>
+        <ul class="reimprimir">
+          <li v-for="(f, i) in fijasPerdidas" :key="i">{{ verArticulo(f) }} (era <code>{{ f.ubicacion }}</code>)</li>
+        </ul>
+      </template>
       <template #footer>
         <Button label="No guardar" severity="secondary" text @click="reimprimir = null" />
         <Button label="Guardar igual" severity="warn" :loading="guardando" @click="guardar(true)" />
+      </template>
+    </Dialog>
+
+    <Dialog :visible="bloqueoStock !== null" modal header="Hay mercadería en ubicaciones que se quitan" :style="{ width: '32rem', maxWidth: '94vw' }" @update:visible="bloqueoStock = null">
+      <p>El plano no se guardó: estas ubicaciones quedarían inactivas y tienen stock. Movelo a otra ubicación desde Stock y volvé a guardar.</p>
+      <table class="bloqueo">
+        <thead><tr><th>Ubicación</th><th>Artículo</th><th>Cantidad</th></tr></thead>
+        <tbody><tr v-for="(s, i) in bloqueoStock" :key="i"><td><code>{{ s.codigo }}</code></td><td>{{ verArticulo(s) }} <small>{{ s.nombre }}</small></td><td class="num">{{ s.cantidad.toLocaleString('es-AR') }}</td></tr></tbody>
+      </table>
+      <template #footer>
+        <Button label="Entendido" @click="bloqueoStock = null" />
       </template>
     </Dialog>
   </div>
@@ -1272,6 +1305,10 @@ const rangoCodigos = (e: Estanteria) => {
 @media (max-width: 40rem) { .pegar { grid-template-columns: 1fr; } .previa svg { height: 12rem; } }
 .reimprimir { max-height: 14rem; overflow: auto; padding-left: 1.1rem; }
 .reimprimir code { font-weight: 700; }
+.bloqueo { width: 100%; border-collapse: collapse; font-size: .93rem; }
+.bloqueo th, .bloqueo td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--linea); vertical-align: top; }
+.bloqueo small { display: block; color: var(--suave); }
+.bloqueo .num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Tablet vertical: el panel va abajo. */
 @media (max-width: 64rem) {
   .area.conPanel { grid-template-columns: 1fr; }
