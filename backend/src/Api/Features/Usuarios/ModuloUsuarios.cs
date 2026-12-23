@@ -16,7 +16,7 @@ public sealed class ModuloUsuarios : IModulo
     public void Registrar(IServiceCollection servicios, IConfiguration configuracion)
     {
         servicios.AddScoped<IPasswordHasher<Usuario>, PasswordHasher<Usuario>>();
-        servicios.AddDataProtection().SetApplicationName("MoroRack").PersistKeysToDbContext<AppDbContext>();
+        // Data Protection (las claves de la cookie) se configura en ClavesProteccion: depende del entorno.
         servicios.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>
         {
             o.Cookie.Name = "mororack.sesion";

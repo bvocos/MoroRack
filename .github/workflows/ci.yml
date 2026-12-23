@@ -61,12 +61,29 @@ jobs:
       # La imagen que se publica: aplica las migraciones, sirve la web y deja entrar al administrador inicial.
       - name: Arrancar la imagen y entrar
         run: |
-          docker run -d --name mororack --network host -e PORT=8090 \
-            -e "ConnectionStrings__Default=${TEST_SQL_CONNECTION/Database=postgres/Database=arranque}" \
-            -e Admin__PasswordInicial=Arranque-de-prueba-1 mororack:ci
-          for i in $(seq 30); do curl -fs localhost:8090/api/health && break; sleep 1; done
+          base="${TEST_SQL_CONNECTION/Database=postgres/Database=arranque}"
+          # Sin certificado, fuera de Development, no arranca y dice qué variable falta.
+          if timeout 60 docker run --rm --network host -e PORT=8091 -e "ConnectionStrings__Default=$base" mororack:ci > sin-certificado.log 2>&1; then
+            echo "La imagen arrancó sin certificado"; exit 1
+          fi
+          grep -q DataProtection__Certificado sin-certificado.log
+          # Un certificado descartable, generado acá, como el que se carga en Railway.
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout ci.key -out ci.crt -days 30 -subj "/CN=MoroRack CI" 2>/dev/null
+          openssl pkcs12 -export -inkey ci.key -in ci.crt -out ci.pfx -passout pass:
+          echo "DataProtection__Certificado=$(base64 -w0 ci.pfx)" > ci.env
+          arrancar() {
+            docker run -d --name mororack --network host -e PORT=8090 -e "ConnectionStrings__Default=$base" \
+              -e Admin__PasswordInicial=Arranque-de-prueba-1 --env-file ci.env mororack:ci
+            for i in $(seq 30); do curl -fs localhost:8090/api/health && return; sleep 1; done
+            return 1
+          }
+          arrancar
           curl -fs localhost:8090/productos | grep -q '<div id="app">'
           curl -fs -c cookies -H 'Content-Type: application/json' -d '{"usuario":"admin","password":"Arranque-de-prueba-1"}' localhost:8090/api/sesion/entrar | grep -q '"debeCambiarPassword":true'
+          curl -fs -b cookies localhost:8090/api/sesion | grep -q productos.ver
+          # Reiniciado el contenedor, la sesión sigue abierta.
+          docker rm -f mororack
+          arrancar
           curl -fs -b cookies localhost:8090/api/sesion | grep -q productos.ver
       - name: Registro del contenedor
         if: failure()
