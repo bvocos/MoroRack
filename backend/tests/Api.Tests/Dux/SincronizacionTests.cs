@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Api.Features.Productos.Dux;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Api.Tests.Dux;
 
@@ -11,6 +12,7 @@ public sealed class SincronizacionTests : IAsyncLifetime
 {
     private readonly BasePrueba datos = new();
     private readonly ServidorDuxFalso dux = new();
+    private readonly RegistroCapturado registro = new();
     private ApiPrueba api = null!;
     private HttpClient admin = null!;
 
@@ -22,6 +24,7 @@ public sealed class SincronizacionTests : IAsyncLifetime
         {
             s.AddHttpClient<DuxCliente>().ConfigurePrimaryHttpMessageHandler(() => dux);
             s.AddSingleton<EsperaDux>(new EsperaRegistrada());
+            s.AddSingleton<ILoggerProvider>(registro);
         });
         admin = await api.Sesion("admin");
     }
@@ -104,6 +107,26 @@ public sealed class SincronizacionTests : IAsyncLifetime
         await Sincronizar();
         Assert.Equal(idB, await Id("B"));
         Assert.Equal(0, (await Sincronizar()).GetProperty("cambiados").GetInt32());
+    }
+
+    [Fact]
+    public async Task Cada_sincronizacion_deja_una_sola_linea_con_resultado_leidos_y_duracion()
+    {
+        if (!datos.Disponible) return;
+        for (var i = 0; i < 60; i++) dux.Items.Add(ServidorDuxFalso.Item($"L{i:D2}", 100, 1));
+        await Conectar();
+        dux.Fallar(p => p.Ruta == "v2/items" && p.Offset == 50, _ => ServidorDuxFalso.Error(HttpStatusCode.InternalServerError, "ERROR", "Se cayó"));
+        await Sincronizar();
+
+        var lineas = registro.Lineas.Where(l => l.Categoria == typeof(SincronizadorDux).FullName).ToList();
+        Assert.Equal(2, lineas.Count);
+        Assert.Equal(LogLevel.Information, lineas[0].Nivel);
+        Assert.Matches(@"^Sincronización con Dux \(.+\): exitosa, 60 artículos leídos en \d+[.,]\d s", lineas[0].Mensaje);
+        Assert.Equal(LogLevel.Warning, lineas[1].Nivel);
+        Assert.Matches(@"^Sincronización con Dux \(.+\): fallida, 0 artículos leídos en \d+[.,]\d s\. .*Se cayó", lineas[1].Mensaje);
+        // Fuera de Development, ni las consultas a la base ni cada pedido a Dux van al registro.
+        Assert.DoesNotContain(registro.Lineas, l => l.Nivel < LogLevel.Warning &&
+            (l.Categoria.StartsWith("Microsoft.EntityFrameworkCore") || l.Categoria.StartsWith("System.Net.Http.HttpClient")));
     }
 
     [Fact]

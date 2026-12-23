@@ -170,7 +170,8 @@ public sealed class DuxCliente(HttpClient http, EsperaDux espera, ILogger<DuxCli
                             throw new DuxException(TipoErrorDux.LimiteAgotado,
                                 $"Dux siguió limitando los pedidos después de {ReintentosPorLimite} reintentos.", idSolicitud, error?.Codigo);
                         var esperar = EsperaPorLimite(respuesta, error);
-                        log.LogInformation("Dux pidió esperar {Segundos} s (429) en {Ruta}.", esperar.TotalSeconds, rutaYConsulta);
+                        // Es lo normal al leer muchas páginas: el resumen de la corrida ya dice cuánto tardó.
+                        log.LogDebug("Dux pidió esperar {Segundos} s (429) en {Ruta}.", esperar.TotalSeconds, rutaYConsulta);
                         await espera.Esperar(esperar, ct);
                         continue;
                     case HttpStatusCode.Unauthorized:
