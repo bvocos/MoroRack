@@ -68,7 +68,7 @@ public static class StockEndpoints
         ubicacionFija = a.UbicacionFijaId is { } f ? new { id = f, codigo = codigoFija } : null,
     };
 
-    private static IResult Conflicto(string motivo, string titulo, object? detalle = null)
+    internal static IResult Conflicto(string motivo, string titulo, object? detalle = null)
     {
         var extensiones = new Dictionary<string, object?> { ["motivo"] = motivo };
         if (detalle is not null) extensiones["detalle"] = detalle;
@@ -180,7 +180,7 @@ public static class StockEndpoints
     // ——— Movimientos ———
 
     /// <summary>Los dos cerrojos: el del plano compartido (nadie da de baja una ubicación en el medio) y el del stock, exclusivo.</summary>
-    private static async Task Cerrar(AppDbContext db, CancellationToken ct)
+    internal static async Task Cerrar(AppDbContext db, CancellationToken ct)
     {
         await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock_shared({PlanoEndpoints.CerrojoPlano})", ct);
         await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CerrojoStock})", ct);
@@ -233,17 +233,18 @@ public static class StockEndpoints
         var articulo = await db.Articulos.SingleAsync(a => a.Id == original.ArticuloId, ct);
 
         // Deshacer devuelve la mercadería a donde estaba aunque la gaveta tenga otro artículo: no pide stock.mezclar, pero queda registrado.
-        var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, true, null, ct);
+        var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, true, null, ct,
+            original.LineaPedidoId);
         if (resultado.Error is not null) return resultado.Error;
         await transaccion.CommitAsync(ct);
         return Results.Ok(resultado.Respuesta);
     }
 
-    private sealed record Resultado(IResult? Error, object? Respuesta);
+    internal sealed record Resultado(IResult? Error, object? Respuesta);
 
     /// <summary>Controla las ubicaciones y el saldo, y escribe. Se llama con los cerrojos tomados.</summary>
-    private static async Task<Resultado> Registrar(AppDbContext db, ClaimsPrincipal persona, Articulo articulo, decimal cantidad, Guid? desde, Guid? hacia,
-        MotivoMovimiento motivo, string? nota, long? deshace, bool saltearUnArticulo, Guid? idLectura, CancellationToken ct)
+    internal static async Task<Resultado> Registrar(AppDbContext db, ClaimsPrincipal persona, Articulo articulo, decimal cantidad, Guid? desde, Guid? hacia,
+        MotivoMovimiento motivo, string? nota, long? deshace, bool saltearUnArticulo, Guid? idLectura, CancellationToken ct, Guid? lineaPedido = null)
     {
         var fichas = await Fichas(db, new[] { desde, hacia }.OfType<Guid>(), ct);
         foreach (var id in new[] { desde, hacia }.OfType<Guid>())
@@ -283,7 +284,7 @@ public static class StockEndpoints
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
             ArticuloId = articulo.Id, Cantidad = cantidad, DesdeId = desde, HaciaId = hacia, Motivo = motivo, Nota = nota, DeshaceId = deshace,
-            OtroArticuloEnLaGaveta = otro, IdLectura = idLectura,
+            OtroArticuloEnLaGaveta = otro, IdLectura = idLectura, LineaPedidoId = lineaPedido,
         };
         db.Movimientos.Add(movimiento);
         // Saltear la regla queda también en la auditoría, donde se revisan las excepciones.

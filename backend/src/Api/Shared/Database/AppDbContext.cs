@@ -23,13 +23,21 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Zona> Zonas => Set<Zona>();
     public DbSet<Ubicacion> Ubicaciones => Set<Ubicacion>();
     public DbSet<Movimiento> Movimientos => Set<Movimiento>();
+    public DbSet<ConexionTiendaNube> ConexionesTiendaNube => Set<ConexionTiendaNube>();
+    public DbSet<RevisionTiendaNube> RevisionesTiendaNube => Set<RevisionTiendaNube>();
+    public DbSet<EstadoAutorizacion> EstadosAutorizacion => Set<EstadoAutorizacion>();
+    public DbSet<DiagnosticoTiendaNube> DiagnosticosTiendaNube => Set<DiagnosticoTiendaNube>();
+    public DbSet<AvisoTiendaNube> AvisosTiendaNube => Set<AvisoTiendaNube>();
+    public DbSet<Pedido> Pedidos => Set<Pedido>();
+    public DbSet<LineaPedido> LineasPedido => Set<LineaPedido>();
+    public DbSet<EleccionVariante> EleccionesVariante => Set<EleccionVariante>();
     /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
     // Sin escapar acentos: así se puede buscar «Recepción» en el detalle.
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> SinDetalle =
-        [nameof(Usuario.PasswordHash), nameof(Usuario.SelloSeguridad), nameof(ConexionDux.TokenCifrado), nameof(Entidad.CreadoEn), nameof(Entidad.ModificadoEn), nameof(Entidad.Id)];
+        [nameof(Usuario.PasswordHash), nameof(Usuario.SelloSeguridad), nameof(ConexionDux.TokenCifrado), nameof(ConexionTiendaNube.SecretoCifrado), nameof(Entidad.CreadoEn), nameof(Entidad.ModificadoEn), nameof(Entidad.Id)];
 
     protected override void ConfigureConventions(ModelConfigurationBuilder c)
     {
@@ -82,6 +90,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             m.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.HaciaId).OnDelete(DeleteBehavior.Restrict);
             m.HasOne<Usuario>().WithMany().HasForeignKey(x => x.UsuarioId).OnDelete(DeleteBehavior.Restrict);
             m.HasOne<Movimiento>().WithMany().HasForeignKey(x => x.DeshaceId).OnDelete(DeleteBehavior.Restrict);
+            m.HasIndex(x => x.LineaPedidoId);
+            m.HasOne<LineaPedido>().WithMany().HasForeignKey(x => x.LineaPedidoId).OnDelete(DeleteBehavior.Restrict);
             m.ToTable(t =>
             {
                 t.HasCheckConstraint("CK_Movimientos_CantidadPositiva", "\"Cantidad\" > 0");
@@ -92,6 +102,63 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<ConexionDux>().Property(x => x.TokenCifrado).HasColumnType("text");
         b.Entity<ConexionDux>().Property(x => x.TokenUltimos4).HasColumnType("text");
         b.Entity<SincronizacionDux>().HasIndex(x => x.Inicio);
+        b.Entity<ConexionTiendaNube>(c =>
+        {
+            c.ToTable("ConexionesTiendaNube");
+            foreach (var p in new[] { nameof(ConexionTiendaNube.IdAplicacion), nameof(ConexionTiendaNube.SecretoCifrado), nameof(ConexionTiendaNube.SecretoUltimos4),
+                nameof(ConexionTiendaNube.TokenCifrado), nameof(ConexionTiendaNube.TokenUltimos4), nameof(ConexionTiendaNube.Alcances) })
+                c.Property(p).HasColumnType("text");
+        });
+        b.Entity<RevisionTiendaNube>(r => { r.ToTable("RevisionesTiendaNube"); r.Property(x => x.UltimoError).HasColumnType("text"); });
+        b.Entity<EstadoAutorizacion>(e =>
+        {
+            e.ToTable("EstadosAutorizacion");
+            e.HasIndex(x => x.Huella).IsUnique();
+            e.Property(x => x.Huella).HasColumnType("text");
+            e.Property(x => x.Sello).HasColumnType("text");
+            e.Property(x => x.HuellaNavegador).HasColumnType("text");
+        });
+        b.Entity<DiagnosticoTiendaNube>(d => { d.ToTable("DiagnosticosTiendaNube"); d.Property(x => x.ResultadoJson).HasColumnType("jsonb"); });
+        b.Entity<AvisoTiendaNube>(a =>
+        {
+            a.ToTable("AvisosTiendaNube");
+            a.HasIndex(x => x.ProcesadoEn);
+            a.Property(x => x.Evento).HasColumnType("text").HasMaxLength(100);
+            a.Property(x => x.Error).HasColumnType("text");
+            a.Property(x => x.PedidosJson).HasColumnType("text");
+        });
+        b.Entity<Pedido>(p =>
+        {
+            p.HasIndex(x => x.IdTiendaNube).IsUnique();
+            p.HasIndex(x => x.Estado);
+            p.Property(x => x.Version).IsRowVersion();
+            p.Property(x => x.Comprador).HasColumnType("text").HasMaxLength(200);
+            foreach (var t in new[] { nameof(Pedido.EstadoTienda), nameof(Pedido.PagoTienda), nameof(Pedido.EnvioTienda), nameof(Pedido.ArmandoPor),
+                nameof(Pedido.ArmadoPor), nameof(Pedido.ControladoPor), nameof(Pedido.DespachadoPor) })
+                p.Property(t).HasColumnType("text");
+            p.HasMany(x => x.Lineas).WithOne().HasForeignKey(x => x.PedidoId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<LineaPedido>(l =>
+        {
+            l.ToTable("LineasPedido");
+            l.HasIndex(x => new { x.PedidoId, x.IdTiendaNube }).IsUnique();
+            l.Property(x => x.Cantidad).HasPrecision(14, 3);
+            l.Property(x => x.Controlado).HasPrecision(14, 3);
+            // «text»: el SKU se compara con el código de Dux, que distingue mayúsculas.
+            l.Property(x => x.Sku).HasColumnType("text");
+            l.Property(x => x.Nombre).HasColumnType("text");
+            l.Property(x => x.Variante).HasColumnType("text");
+            l.Property(x => x.Motivo).HasColumnType("text");
+            l.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+        });
+        b.Entity<EleccionVariante>(e =>
+        {
+            e.ToTable("EleccionesVariante");
+            e.HasKey(x => x.IdVariante);
+            e.Property(x => x.IdVariante).ValueGeneratedNever();
+            e.Property(x => x.Usuario).HasColumnType("text");
+            e.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+        });
         b.Entity<Plano>(p =>
         {
             p.Property(x => x.CroquisTipo).HasColumnType("text");

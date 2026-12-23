@@ -1,0 +1,566 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Api.Features.Pedidos;
+using Api.Features.Pedidos.TiendaNube;
+using Api.Shared.Database;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Api.Tests.TiendaNube;
+
+/// <summary>Lo que se esperó por el límite de pedidos, sin esperar de verdad.</summary>
+internal sealed class EsperaSinDemora : EsperaTiendaNube
+{
+    public List<TimeSpan> Esperas { get; } = [];
+    public override Task Esperar(TimeSpan cuanto, CancellationToken ct) { lock (Esperas) Esperas.Add(cuanto); return Task.CompletedTask; }
+}
+
+/// <summary>Pedidos de Tienda Nube contra una base propia por prueba y una Tienda Nube falsa.</summary>
+public sealed class TiendaNubeTests : IAsyncLifetime
+{
+    private const string Provisoria = "Provisoria-123";
+    private static readonly Guid Sector = Guid.Parse("00000000-0000-0000-0000-00000000b001");
+    private static readonly DateTimeOffset Ayer = DateTimeOffset.UtcNow.AddDays(-1);
+
+    private readonly BasePrueba datos = new();
+    private readonly ServidorTiendaNubeFalso tn = new();
+    private readonly EsperaSinDemora espera = new();
+    private ApiPrueba api = null!;
+    private HttpClient admin = null!;
+    private Dictionary<string, Guid> lugares = [];
+    private readonly Dictionary<string, Guid> articulos = [];
+
+    public async Task InitializeAsync()
+    {
+        await datos.InitializeAsync();
+        if (!datos.Disponible) return;
+        api = new ApiPrueba(datos.Conexion, servicios: s =>
+        {
+            s.AddHttpClient<ClienteTiendaNube>().ConfigurePrimaryHttpMessageHandler(() => tn);
+            s.RemoveAll<EsperaTiendaNube>();
+            s.AddSingleton<EsperaTiendaNube>(espera);
+        });
+        admin = await api.Sesion("admin");
+        var version = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("version").GetInt32();
+        var plano = new
+        {
+            version, confirmarReimpresion = true,
+            plano = new { nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5 },
+            sectores = new[] { new { id = Sector, nombre = "Calzado", color = "#2e7d32", x = 5, y = 5, ancho = 6, largo = 4, rotacion = 0 } },
+            estanterias = new[]
+            {
+                new { id = Guid.NewGuid(), pasillo = 1, numero = 1, x = 3.5, y = 2, rotacion = 0, ancho = 1.7, alto = 1.8, profundidad = 0.6, niveles = 4, posicionesPorNivel = 1, sectorId = Sector },
+            },
+            zonas = new[] { new { id = Guid.NewGuid(), tipo = "Recepcion", nombre = "Recepción", codigo = "RECEPCION", x = 15, y = 9, ancho = 2, largo = 2, rotacion = 0 } },
+        };
+        var r = await admin.PutAsJsonAsync("/api/deposito", plano);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        lugares = (await admin.GetFromJsonAsync<JsonElement[]>("/api/deposito/ubicaciones"))!.ToDictionary(u => u.GetProperty("codigo").GetString()!, u => u.GetProperty("id").GetGuid());
+
+        await using var alcance = api.Services.CreateAsyncScope();
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        foreach (var (clave, codigo, talle, color, barras, stock, detalle, noSeGuarda) in new (string, string, string?, string?, string, decimal?, long?, bool)[]
+                 {
+                     ("JO002-41.5", "JO002", "41.5", "Blanco", "7790000004150", 4, 1, false), ("JO002-42", "JO002", "42", "Blanco", "7790000004200", 4, 2, false),
+                     ("JO002-45", "JO002", "45", "Blanco", "7790000004500", 2, 3, false),
+                     ("ULTRA102-Choco", "ULTRA102", null, "Chocolate", "7790000010201", 12, 4, false), ("ULTRA102-Vaini", "ULTRA102", null, "Vainilla", "7790000010202", 8, 5, false),
+                     ("BP1027", "BP1027", null, null, "7790000102700", 3, null, false), ("BP1028", "BP1028", null, null, "7790000102800", 5, null, false),
+                     ("PEL-3", "PEL-3", null, null, "7790000000003", -2, null, false), ("CESPED", "CESPED", null, null, "7790000009999", 25.5m, null, false),
+                     ("ENVIO", "ENVIO", null, null, "ENVIO-1", 0, null, true),
+                 })
+        {
+            var a = new Articulo { Codigo = codigo, IdDetalle = detalle, Nombre = $"Artículo {codigo}", Talle = talle, Color = color, CodigosBarra = [barras], Stock = stock,
+                Busqueda = codigo.ToLowerInvariant(), NoSeGuarda = noSeGuarda };
+            db.Articulos.Add(a);
+            articulos[clave] = a.Id;
+        }
+        await db.SaveChangesAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (!datos.Disponible) return;
+        await api.DisposeAsync();
+        await datos.DisposeAsync();
+    }
+
+    // ——— Ayudas ———
+
+    private static async Task<JsonElement> Cuerpo(HttpResponseMessage r) => JsonDocument.Parse(await r.Content.ReadAsStringAsync()).RootElement.Clone();
+
+    private async Task<T> EnBase<T>(Func<AppDbContext, Task<T>> consulta)
+    {
+        await using var alcance = api.Services.CreateAsyncScope();
+        return await consulta(alcance.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    private async Task<HttpClient> Persona(string usuario, string perfil)
+    {
+        var r = await admin.PostAsJsonAsync("/api/usuarios", new { nombre = usuario, nombreUsuario = usuario, password = Provisoria, perfil, activo = true, ajustes = new { } });
+        Assert.Equal(HttpStatusCode.Created, r.StatusCode);
+        return await api.Sesion(usuario, Provisoria);
+    }
+
+    /// <summary>El administrador en un cliente que no sigue las redirecciones, para ver adónde vuelve el callback.</summary>
+    private async Task<HttpClient> AdminSinRedireccion()
+    {
+        var c = api.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        (await ApiPrueba.Entrar(c, "admin", ApiPrueba.PasswordPropia)).EnsureSuccessStatusCode();
+        return c;
+    }
+
+    private static string Estado(string url) => Uri.UnescapeDataString(new Uri(url).Query.TrimStart('?').Split('&').Single(p => p.StartsWith("state=")).Split('=')[1]);
+
+    private async Task<string> PedirAutorizacion(HttpClient c)
+    {
+        var r = await c.PostAsync("/api/tiendanube/conectar", null);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        return (await Cuerpo(r)).GetProperty("url").GetString()!;
+    }
+
+    private static async Task<string> Volver(HttpClient c, string? code, string? state)
+    {
+        var r = await c.GetAsync($"/api/tiendanube/callback?code={code}&state={Uri.EscapeDataString(state ?? "")}");
+        Assert.Equal(HttpStatusCode.Redirect, r.StatusCode);
+        return r.Headers.Location!.ToString();
+    }
+
+    private async Task Conectar()
+    {
+        (await admin.PutAsJsonAsync("/api/tiendanube/aplicacion", new { idAplicacion = ServidorTiendaNubeFalso.IdAplicacion, secreto = ServidorTiendaNubeFalso.SecretoDePrueba }))
+            .EnsureSuccessStatusCode();
+        var c = await AdminSinRedireccion();
+        tn.Codigos.Add("codigo-bueno");
+        Assert.Equal("/tienda-nube?conectada=1", await Volver(c, "codigo-bueno", Estado(await PedirAutorizacion(c))));
+    }
+
+    private async Task Activar()
+    {
+        await Conectar();
+        (await admin.PostAsync("/api/tiendanube/diagnostico", null)).EnsureSuccessStatusCode();
+        (await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true })).EnsureSuccessStatusCode();
+    }
+
+    private Task<ResumenLectura?> Leer() => api.Services.GetRequiredService<ServicioTiendaNube>().Ciclo(forzarRevision: true, CancellationToken.None);
+
+    private async Task<JsonElement> PedidoPorNumero(HttpClient c, long numero)
+    {
+        var lista = await c.GetFromJsonAsync<JsonElement>("/api/pedidos");
+        var id = lista.GetProperty("pedidos").EnumerateArray().Single(p => p.GetProperty("numero").GetInt64() == numero).GetProperty("id").GetGuid();
+        return await c.GetFromJsonAsync<JsonElement>($"/api/pedidos/{id}");
+    }
+
+    private async Task Guardar(string ubicacion, string articulo, decimal cantidad)
+    {
+        var r = await admin.PostAsJsonAsync("/api/stock/movimientos", new { articuloId = articulos[articulo], cantidad, haciaId = lugares[ubicacion] });
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+    }
+
+    private Task<HttpResponseMessage> Retirar(HttpClient c, Guid pedido, string ubicacion, string codigo, decimal cantidad = 1, Guid? idLectura = null) =>
+        c.PostAsJsonAsync($"/api/pedidos/{pedido}/retiros", new { ubicacionId = lugares[ubicacion], codigo, cantidad, idLectura });
+
+    private static async Task<string?> Motivo(HttpResponseMessage r) =>
+        (await Cuerpo(r)).TryGetProperty("motivo", out var m) ? m.GetString() : null;
+
+    private JsonObject PedidoSimple(long id, DateTimeOffset modificado, string envio = "unpacked", string estado = "open", params JsonObject[] productos) =>
+        tn.Pedido(id, modificado, envio: envio, estado: estado, productos: productos.Length > 0 ? productos
+            : [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla Joma", 1, variante: 5001, valores: ["41,5", "Blanco"]),
+               ServidorTiendaNubeFalso.Producto(2, "BP1027", "Paleta", 1, variante: 5002)]);
+
+    // ——— Conexión ———
+
+    [Fact]
+    public async Task Conecta_con_un_state_de_un_solo_uso_atado_a_la_sesion_y_no_muestra_secretos()
+    {
+        if (!datos.Disponible) return;
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync("/api/tiendanube/aplicacion", new { idAplicacion = "abc", secreto = "x" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsync("/api/tiendanube/conectar", null)).StatusCode);
+        (await admin.PutAsJsonAsync("/api/tiendanube/aplicacion", new { idAplicacion = ServidorTiendaNubeFalso.IdAplicacion, secreto = ServidorTiendaNubeFalso.SecretoDePrueba }))
+            .EnsureSuccessStatusCode();
+        var armador = await Persona("armador1", "armador");
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.GetAsync("/api/tiendanube")).StatusCode);
+
+        var c = await AdminSinRedireccion();
+        var url = await PedirAutorizacion(c);
+        Assert.StartsWith($"https://www.tiendanube.com/apps/{ServidorTiendaNubeFalso.IdAplicacion}/authorize?state=", url);
+        var estado = Estado(url);
+        tn.Codigos.UnionWith(["c1", "c2", "c3"]);
+
+        // Otro state, ninguno, o el bueno desde otro navegador (sin la cookie) no sirven.
+        Assert.Equal("/tienda-nube?error=estado", await Volver(c, "c1", "inventado"));
+        Assert.Equal("/tienda-nube?error=estado", await Volver(c, "c1", null));
+        Assert.Equal("/tienda-nube?error=estado", await Volver(await AdminSinRedireccion(), "c1", estado));
+        // Sin sesión de administrador, tampoco.
+        var anonimo = api.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        Assert.Equal("/tienda-nube?error=sesion", await Volver(anonimo, "c1", estado));
+
+        // Un state nuevo reemplaza la cookie del navegador: vuelve con el último.
+        estado = Estado(await PedirAutorizacion(c));
+        Assert.Equal("/tienda-nube?conectada=1", await Volver(c, "c2", estado));
+        // De un solo uso.
+        Assert.Equal("/tienda-nube?error=estado", await Volver(c, "c3", estado));
+
+        // Vencido.
+        var vencido = Estado(await PedirAutorizacion(c));
+        await EnBase(db => db.EstadosAutorizacion.Where(e => e.UsadoEn == null).ExecuteUpdateAsync(s => s.SetProperty(e => e.VenceEn, DateTimeOffset.UtcNow.AddMinutes(-1))));
+        Assert.Equal("/tienda-nube?error=estado", await Volver(c, "c3", vencido));
+
+        var vista = await admin.GetStringAsync("/api/tiendanube");
+        Assert.DoesNotContain(ServidorTiendaNubeFalso.TokenDePrueba, vista);
+        Assert.DoesNotContain(ServidorTiendaNubeFalso.SecretoDePrueba, vista);
+        var v = JsonDocument.Parse(vista).RootElement;
+        Assert.Equal(ServidorTiendaNubeFalso.TokenDePrueba[^4..], v.GetProperty("token").GetString());
+        Assert.Equal(ServidorTiendaNubeFalso.SecretoDePrueba[^4..], v.GetProperty("secreto").GetString());
+        Assert.Equal(ServidorTiendaNubeFalso.Tienda, v.GetProperty("idTienda").GetInt64());
+        Assert.EndsWith("/api/tiendanube/callback", v.GetProperty("direcciones").GetProperty("callback").GetString());
+
+        var (conexion, auditoria) = await EnBase(async db => (await db.ConexionesTiendaNube.AsNoTracking().SingleAsync(),
+            string.Join("\n", await db.RegistrosAuditoria.Select(r => r.DetalleJson).ToListAsync())));
+        Assert.NotEqual(ServidorTiendaNubeFalso.TokenDePrueba, conexion.TokenCifrado);
+        Assert.DoesNotContain(ServidorTiendaNubeFalso.SecretoDePrueba, conexion.SecretoCifrado);
+        Assert.DoesNotContain(ServidorTiendaNubeFalso.TokenDePrueba, auditoria);
+        Assert.DoesNotContain(ServidorTiendaNubeFalso.SecretoDePrueba, auditoria);
+        Assert.Contains("IdAplicacion", auditoria);
+    }
+
+    [Fact]
+    public async Task Sin_permiso_de_lectura_de_pedidos_no_se_conecta()
+    {
+        if (!datos.Disponible) return;
+        (await admin.PutAsJsonAsync("/api/tiendanube/aplicacion", new { idAplicacion = ServidorTiendaNubeFalso.IdAplicacion, secreto = ServidorTiendaNubeFalso.SecretoDePrueba }))
+            .EnsureSuccessStatusCode();
+        tn.Alcances = "read_products";
+        tn.Codigos.Add("c");
+        var c = await AdminSinRedireccion();
+        Assert.Equal("/tienda-nube?error=alcances", await Volver(c, "c", Estado(await PedirAutorizacion(c))));
+        tn.Alcances = "write_orders,read_products";
+        tn.Codigos.Add("d");
+        Assert.Equal("/tienda-nube?conectada=1", await Volver(c, "d", Estado(await PedirAutorizacion(c))));
+    }
+
+    // ——— Diagnóstico y lectura ———
+
+    [Fact]
+    public async Task El_diagnostico_empareja_sin_guardar_pedidos_y_hace_falta_para_activar()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        tn.Pedido(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla Joma", 1, variante: 5003), ServidorTiendaNubeFalso.Producto(2, "KIT1", "Kit", 1, kit: true)]);
+        tn.Pedido(1003, Ayer, envio: "unshipped", retiro: true, productos:
+            [ServidorTiendaNubeFalso.Producto(1, "ULTRA102", "Grip", 2, valores: ["VAINILLA"]), ServidorTiendaNubeFalso.Producto(2, "ENVIO", "Envío", 1)]);
+        tn.Pedido(1004, Ayer, pago: "pending", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        tn.Pedido(1005, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "bp1028", "Paleta en minúsculas", 1)]);
+        await Conectar();
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true })).StatusCode);
+
+        var r = await admin.PostAsync("/api/tiendanube/diagnostico", null);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        var d = await Cuerpo(r);
+        Assert.Equal(4, d.GetProperty("pedidos").GetInt32());
+        Assert.Equal(7, d.GetProperty("lineas").GetInt32());
+        Assert.Equal(3, d.GetProperty("porCodigo").GetInt32()); // BP1027, ENVIO y bp1028
+        Assert.Equal(2, d.GetProperty("porVariante").GetInt32()); // JO002 41,5 y ULTRA102 Vainilla
+        Assert.Equal(1, d.GetProperty("noSeGuardan").GetInt32());
+        var sin = Assert.Single(d.GetProperty("sinEmparejar").EnumerateArray());
+        Assert.Equal("JO002", sin.GetProperty("sku").GetString());
+        Assert.Equal("KIT1", Assert.Single(d.GetProperty("kits").EnumerateArray()).GetProperty("sku").GetString());
+        Assert.Equal((3, 1, 3, 1, 1), (d.GetProperty("listos").GetInt32(), d.GetProperty("conProblemas").GetInt32(), d.GetProperty("envio").GetInt32(),
+            d.GetProperty("retiro").GetInt32(), d.GetProperty("yaEmbalados").GetInt32()));
+        Assert.DoesNotContain("Ana", d.ToString());
+        Assert.Equal(0, await EnBase(db => db.Pedidos.CountAsync()));
+        // El token va en Authorization: Bearer y cada pedido lleva User-Agent.
+        Assert.All(tn.Recibidos, p => Assert.False(string.IsNullOrEmpty(p.UserAgent)));
+        Assert.Contains(tn.Recibidos, p => p.Ruta.EndsWith("/orders") && p.Token == $"Bearer {ServidorTiendaNubeFalso.TokenDePrueba}" && p.Consulta["per_page"] == "200");
+
+        Assert.True((await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true })).IsSuccessStatusCode);
+    }
+
+    [Fact]
+    public async Task La_carga_inicial_deja_afuera_lo_embalado_y_la_revision_lee_lo_modificado()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        PedidoSimple(1002, Ayer, envio: "unshipped");
+        PedidoSimple(1003, Ayer, envio: "shipped");
+        await Activar();
+        var inicial = await Leer();
+        Assert.True(inicial!.CargaInicial);
+        Assert.Equal(1, inicial.Nuevos);
+        var pedidos = await EnBase(db => db.Pedidos.Include(p => p.Lineas).AsNoTracking().ToListAsync());
+        var p = Assert.Single(pedidos);
+        Assert.Equal((1L, "Ana Compradora", EstadoPedido.PorPreparar), (p.Numero, p.Comprador, p.Estado));
+        Assert.All(p.Lineas, l => Assert.Equal(EstadoLinea.Emparejada, l.Estado));
+        Assert.Equal(articulos["JO002-41.5"], p.Lineas.Single(l => l.Sku == "JO002").ArticuloId);
+
+        // Cambió la cantidad, y entró uno nuevo pagado después de la carga inicial que ya se embaló sin retirar nada.
+        tn.Pedidos[1001]["products"]![0]!["quantity"] = 2;
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        tn.Pedido(1004, DateTimeOffset.UtcNow.AddHours(2), envio: "unshipped", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        var segunda = await Leer();
+        Assert.False(segunda!.CargaInicial);
+        Assert.Equal((1, 1), (segunda.Nuevos, segunda.Actualizados));
+        Assert.Contains(tn.Recibidos, x => x.Consulta.ContainsKey("updated_at_min"));
+        pedidos = await EnBase(db => db.Pedidos.Include(x => x.Lineas).AsNoTracking().OrderBy(x => x.Numero).ToListAsync());
+        Assert.Equal(2, pedidos[0].Lineas.Single(l => l.Sku == "JO002").Cantidad);
+        Assert.True(pedidos[1].SalioSinRegistrar);
+        Assert.Equal(2, pedidos.Count);
+    }
+
+    // ——— Webhooks ———
+
+    private async Task<HttpResponseMessage> Webhook(string ruta, string json, string? secreto = ServidorTiendaNubeFalso.SecretoDePrueba)
+    {
+        var cuerpo = Encoding.UTF8.GetBytes(json);
+        var pedido = new HttpRequestMessage(HttpMethod.Post, ruta) { Content = new ByteArrayContent(cuerpo) };
+        pedido.Content.Headers.ContentType = new("application/json");
+        if (secreto is not null) pedido.Headers.Add(FirmaTiendaNube.Encabezado, FirmaTiendaNube.Calcular(cuerpo, secreto));
+        return await api.CreateClient().SendAsync(pedido);
+    }
+
+    [Fact]
+    public async Task Los_webhooks_firmados_son_solo_un_aviso_aunque_lleguen_repetidos_o_desordenados()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        await Leer();
+        const string aviso = """{"store_id":4242,"event":"order/updated","id":1001}""";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Webhook("/api/tiendanube/webhooks", aviso, secreto: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Webhook("/api/tiendanube/webhooks", aviso, secreto: "otro")).StatusCode);
+        Assert.Equal(0, await EnBase(db => db.AvisosTiendaNube.CountAsync()));
+
+        // Se cancela en Tienda Nube; llega primero el aviso viejo de «pagado» y dos veces el de «cancelado».
+        tn.Pedidos[1001]["status"] = "cancelled";
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        var reloj = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var evento in new[] { "order/cancelled", "order/paid", "order/cancelled" })
+            Assert.Equal(HttpStatusCode.OK, (await Webhook("/api/tiendanube/webhooks", $$"""{"store_id":4242,"event":"{{evento}}","id":1001}""")).StatusCode);
+        Assert.True(reloj.Elapsed < TimeSpan.FromSeconds(3));
+        await api.Services.GetRequiredService<ServicioTiendaNube>().Ciclo(forzarRevision: false, CancellationToken.None);
+        var p = await EnBase(db => db.Pedidos.AsNoTracking().SingleAsync());
+        Assert.True(p.Cancelado);
+        Assert.Equal(3, await EnBase(db => db.AvisosTiendaNube.CountAsync(a => a.ProcesadoEn != null)));
+        // Cancelado sin nada retirado: no aparece en la lista.
+        Assert.Empty((await admin.GetFromJsonAsync<JsonElement>("/api/pedidos")).GetProperty("pedidos").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Los_webhooks_de_privacidad_borran_el_nombre_y_no_guardan_datos_del_cliente()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        PedidoSimple(1002, Ayer);
+        await Activar();
+        await Leer();
+        const string cliente = """{"store_id":4242,"customer":{"id":55,"email":"ana@ejemplo.com","phone":"+54 11 5555-0000","identification":"20123456789"},"orders_to_redact":[1001]}""";
+        Assert.Equal(HttpStatusCode.OK, (await Webhook("/api/tiendanube/privacidad/clientes", cliente)).StatusCode);
+        const string pedidoDeDatos = """{"store_id":4242,"customer":{"id":55,"email":"ana@ejemplo.com"},"orders_requested":[1002],"data_request":{"id":9}}""";
+        Assert.Equal(HttpStatusCode.OK, (await Webhook("/api/tiendanube/privacidad/datos", pedidoDeDatos)).StatusCode);
+        await api.Services.GetRequiredService<ServicioTiendaNube>().Ciclo(forzarRevision: false, CancellationToken.None);
+        var pedidos = await EnBase(db => db.Pedidos.AsNoTracking().OrderBy(p => p.Numero).ToListAsync());
+        Assert.Null(pedidos[0].Comprador);
+        Assert.Equal("Ana Compradora", pedidos[1].Comprador);
+        var avisos = await EnBase(db => db.AvisosTiendaNube.AsNoTracking().ToListAsync());
+        Assert.DoesNotContain(avisos, a => (a.PedidosJson ?? "").Contains('@') || (a.Error ?? "").Contains('@'));
+        Assert.Contains(avisos, a => a.Evento == "customers/data_request" && a.PedidosJson == "[1002]");
+
+        Assert.Equal(HttpStatusCode.OK, (await Webhook("/api/tiendanube/privacidad/tienda", """{"store_id":4242}""")).StatusCode);
+        await api.Services.GetRequiredService<ServicioTiendaNube>().Ciclo(forzarRevision: false, CancellationToken.None);
+        Assert.All(await EnBase(db => db.Pedidos.AsNoTracking().ToListAsync()), p => Assert.Null(p.Comprador));
+        var conexion = await EnBase(db => db.ConexionesTiendaNube.AsNoTracking().SingleAsync());
+        Assert.Equal((null, false), (conexion.TokenCifrado, conexion.Activa));
+    }
+
+    // ——— Armar, controlar y despachar ———
+
+    [Fact]
+    public async Task Arma_uno_por_vez_frena_lo_que_no_coincide_y_controla_otra_persona()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 3);
+        await Guardar("P01-E01-N02", "BP1027", 1);
+        await Guardar("P01-E01-N03", "PEL-3", 5);
+        var armador = await Persona("armador1", "armador");
+        var otro = await Persona("armador2", "armador");
+        var embalador = await Persona("embalador1", "embalador");
+
+        var pedido = await PedidoPorNumero(armador, 1);
+        var id = pedido.GetProperty("id").GetGuid();
+        var jo = pedido.GetProperty("lineas").EnumerateArray().Single(l => l.GetProperty("sku").GetString() == "JO002");
+        Assert.Equal("P01-E01-N01", Assert.Single(jo.GetProperty("ubicaciones").EnumerateArray()).GetProperty("ubicacion").GetProperty("codigo").GetString());
+
+        Assert.Equal("sinTomar", await Motivo(await Retirar(armador, id, "P01-E01-N01", "7790000004150")));
+        Assert.True((await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).IsSuccessStatusCode);
+        var tomado = await otro.PostAsync($"/api/pedidos/{id}/tomar", null);
+        Assert.Equal(HttpStatusCode.Conflict, tomado.StatusCode);
+        Assert.Equal("tomado", await Motivo(tomado));
+
+        Assert.Equal("noCoincide", await Motivo(await Retirar(armador, id, "P01-E01-N03", "7790000000003")));
+        var lectura = Guid.NewGuid();
+        var r = await Retirar(armador, id, "P01-E01-N01", "7790000004150", idLectura: lectura);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        // La misma lectura otra vez (se cortó la red): no se cuenta dos veces.
+        Assert.True((await Cuerpo(await Retirar(armador, id, "P01-E01-N01", "7790000004150", idLectura: lectura))).GetProperty("repetido").GetBoolean());
+        Assert.Equal("noCoincide", await Motivo(await Retirar(armador, id, "P01-E01-N01", "7790000004150")));
+        var fin = await Cuerpo(await Retirar(armador, id, "P01-E01-N02", "7790000102700"));
+        Assert.Equal("Armado", fin.GetProperty("pedido").GetProperty("estado").GetString());
+        var movimientos = await EnBase(db => db.Movimientos.AsNoTracking().Where(m => m.LineaPedidoId != null).ToListAsync());
+        Assert.Equal(2, movimientos.Count);
+        Assert.All(movimientos, m => Assert.Equal((MotivoMovimiento.Retirar, (Guid?)null), (m.Motivo, m.HaciaId)));
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "7790000004150" })).StatusCode);
+        Assert.Equal("noCoincide", await Motivo(await embalador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "7790000000003" })));
+        (await embalador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "7790000004150" })).EnsureSuccessStatusCode();
+        Assert.Equal("noCoincide", await Motivo(await embalador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "7790000004150" })));
+        var controlado = await Cuerpo(await embalador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "BP1027" }));
+        Assert.Equal(("Controlado", "embalador1", false), (controlado.GetProperty("estado").GetString(), controlado.GetProperty("controladoPor").GetString(),
+            controlado.GetProperty("controloQuienArmo").GetBoolean()));
+        var despachado = await Cuerpo(await embalador.PostAsync($"/api/pedidos/{id}/despachar", null));
+        Assert.Equal("Despachado", despachado.GetProperty("estado").GetString());
+    }
+
+    [Fact]
+    public async Task Quien_armo_no_controla_salvo_el_administrador_y_queda_registrado()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "BP1027", 1);
+        await Guardar("P01-E01-N02", "BP1028", 1);
+        var encargado = await Persona("encargado1", "encargado");
+        var uno = (await PedidoPorNumero(encargado, 1)).GetProperty("id").GetGuid();
+        var dos = (await PedidoPorNumero(encargado, 2)).GetProperty("id").GetGuid();
+
+        (await encargado.PostAsync($"/api/pedidos/{uno}/tomar", null)).EnsureSuccessStatusCode();
+        (await Retirar(encargado, uno, "P01-E01-N01", "BP1027")).EnsureSuccessStatusCode();
+        Assert.Equal("quienArmo", await Motivo(await encargado.PostAsJsonAsync($"/api/pedidos/{uno}/controles", new { codigo = "BP1027" })));
+
+        (await admin.PostAsync($"/api/pedidos/{dos}/tomar", null)).EnsureSuccessStatusCode();
+        (await Retirar(admin, dos, "P01-E01-N02", "BP1028")).EnsureSuccessStatusCode();
+        var c = await Cuerpo(await admin.PostAsJsonAsync($"/api/pedidos/{dos}/controles", new { codigo = "BP1028" }));
+        Assert.True(c.GetProperty("controloQuienArmo").GetBoolean());
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == "Controló lo que armó")));
+    }
+
+    // ——— Casos especiales ———
+
+    [Fact]
+    public async Task Si_se_cancela_despues_de_retirar_pide_devolverlo_y_lo_que_sale_sin_registrar_pide_de_donde()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 1);
+        await Guardar("P01-E01-N02", "BP1028", 1);
+        var armador = await Persona("armador1", "armador");
+        var uno = (await PedidoPorNumero(armador, 1)).GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{uno}/tomar", null)).EnsureSuccessStatusCode();
+        (await Retirar(armador, uno, "P01-E01-N01", "7790000004150")).EnsureSuccessStatusCode();
+
+        tn.Pedidos[1001]["status"] = "cancelled";
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        tn.Pedidos[1002]["shipping_status"] = "shipped";
+        tn.Pedidos[1002]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        await Leer();
+
+        var cancelado = await PedidoPorNumero(armador, 1);
+        Assert.True(cancelado.GetProperty("cancelado").GetBoolean());
+        Assert.True(cancelado.GetProperty("hayQueDevolver").GetBoolean());
+        var linea = cancelado.GetProperty("lineas").EnumerateArray().Single(l => l.GetProperty("sku").GetString() == "JO002");
+        Assert.Equal(1, linea.GetProperty("sobra").GetDecimal());
+        Assert.Equal("cancelado", await Motivo(await Retirar(armador, uno, "P01-E01-N01", "7790000004150")));
+        var devuelto = await armador.PostAsJsonAsync($"/api/pedidos/{uno}/devoluciones",
+            new { lineaId = linea.GetProperty("id").GetGuid(), ubicacionId = lugares["RECEPCION"], cantidad = 1 });
+        Assert.True(devuelto.IsSuccessStatusCode, await devuelto.Content.ReadAsStringAsync());
+        Assert.False((await Cuerpo(devuelto)).GetProperty("pedido").GetProperty("hayQueDevolver").GetBoolean());
+
+        // Despachado en Tienda Nube sin retiro acá: no se descuenta solo; se dice de dónde salió (sin tomarlo).
+        var dos = await PedidoPorNumero(armador, 2);
+        Assert.True(dos.GetProperty("salioSinRegistrar").GetBoolean());
+        Assert.Equal(1, await EnBase(db => db.Movimientos.CountAsync(m => m.ArticuloId == articulos["BP1028"])));
+        var salio = await Cuerpo(await Retirar(armador, dos.GetProperty("id").GetGuid(), "P01-E01-N02", "7790000102800"));
+        Assert.Equal(("Despachado", false), (salio.GetProperty("pedido").GetProperty("estado").GetString(), salio.GetProperty("pedido").GetProperty("salioSinRegistrar").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task Elegir_el_articulo_se_recuerda_por_variante()
+    {
+        if (!datos.Disponible) return;
+        tn.Pedido(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla", 1, variante: 777)]);
+        tn.Pedido(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla", 1, variante: 777)]);
+        await Activar();
+        await Leer();
+        var encargado = await Persona("encargado1", "encargado");
+        var armador = await Persona("armador1", "armador");
+        var p = await PedidoPorNumero(encargado, 1);
+        var linea = Assert.Single(p.GetProperty("lineas").EnumerateArray());
+        Assert.Equal("SinEmparejar", linea.GetProperty("estado").GetString());
+        var ruta = $"/api/pedidos/{p.GetProperty("id").GetGuid()}/lineas/{linea.GetProperty("id").GetGuid()}/articulo";
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PutAsJsonAsync(ruta, new { articuloId = articulos["JO002-45"] })).StatusCode);
+        (await encargado.PutAsJsonAsync(ruta, new { articuloId = articulos["JO002-45"] })).EnsureSuccessStatusCode();
+        // El otro pedido abierto con la misma variante, y uno nuevo, quedan emparejados.
+        Assert.Equal(articulos["JO002-45"], (await PedidoPorNumero(encargado, 2)).GetProperty("lineas")[0].GetProperty("articulo").GetProperty("id").GetGuid());
+        tn.Pedido(1003, DateTimeOffset.UtcNow, productos: [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla", 1, variante: 777)]);
+        await Leer();
+        Assert.Equal("Elegido", (await PedidoPorNumero(encargado, 3)).GetProperty("lineas")[0].GetProperty("como").GetString());
+    }
+
+    // ——— Comparación con Dux ———
+
+    [Fact]
+    public async Task La_comparacion_suma_a_Dux_lo_pagado_que_no_salio_del_estante()
+    {
+        if (!datos.Disponible) return;
+        // Dux ya descontó los 2 pagados de JO002 41.5 (tiene 4); en el estante están los 6.
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla", 2, valores: ["41.5"]), ServidorTiendaNubeFalso.Producto(2, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 6);
+        await Guardar("P01-E01-N02", "CESPED", 20);
+        async Task<Dictionary<string, JsonElement>> Filas(string tipo) =>
+            (await admin.GetFromJsonAsync<JsonElement>($"/api/pedidos/comparacion?tipo={tipo}")).GetProperty("filas").EnumerateArray()
+                .ToDictionary(f => $"{f.GetProperty("codigo").GetString()}|{f.GetProperty("talle").GetString()}|{f.GetProperty("color").GetString()}", f => f);
+
+        var sinUbicar = await Filas("sinUbicar");
+        Assert.DoesNotContain("JO002|41.5|Blanco", sinUbicar.Keys);
+        Assert.Equal((3m, 1m, 4m), (sinUbicar["BP1027||"].GetProperty("dux").GetDecimal(), sinUbicar["BP1027||"].GetProperty("pendiente").GetDecimal(),
+            sinUbicar["BP1027||"].GetProperty("diferencia").GetDecimal()));
+        Assert.Equal(5.5m, sinUbicar["CESPED||"].GetProperty("diferencia").GetDecimal());
+        Assert.DoesNotContain("ENVIO||", sinUbicar.Keys);
+        // Dux en negativo: sobra lo que diga.
+        Assert.Equal(-2m, (await Filas("sobrante"))["PEL-3||"].GetProperty("diferencia").GetDecimal());
+
+        // A medio retirar, sólo cuenta lo que falta.
+        var armador = await Persona("armador1", "armador");
+        var id = (await PedidoPorNumero(armador, 1)).GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).EnsureSuccessStatusCode();
+        (await Retirar(armador, id, "P01-E01-N01", "7790000004150")).EnsureSuccessStatusCode();
+        Assert.DoesNotContain("JO002|41.5|Blanco", (await Filas("sinUbicar")).Keys);
+        Assert.DoesNotContain("JO002|41.5|Blanco", (await Filas("sobrante")).Keys);
+    }
+
+    [Fact]
+    public async Task Respeta_el_limite_de_pedidos_de_Tienda_Nube()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        await Conectar();
+        tn.Fallar(p => p.Ruta.EndsWith("/orders"), () => ServidorTiendaNubeFalso.Limite(1500), veces: 2);
+        var r = await admin.PostAsync("/api/tiendanube/diagnostico", null);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        Assert.Equal(1, (await Cuerpo(r)).GetProperty("pedidos").GetInt32());
+        Assert.True(espera.Esperas.Count(e => e == TimeSpan.FromMilliseconds(1500)) >= 2);
+    }
+}

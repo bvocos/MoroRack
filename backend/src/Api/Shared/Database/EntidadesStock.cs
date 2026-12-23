@@ -42,4 +42,6 @@ public sealed class Movimiento
     /// movimiento no se registra dos veces.
     /// </summary>
     public Guid? IdLectura { get; set; }
+    /// <summary>El producto de un pedido por el que se retiró (o se devolvió) la mercadería. Al deshacer, se copia del original.</summary>
+    public Guid? LineaPedidoId { get; set; }
 }
