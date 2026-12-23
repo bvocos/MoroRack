@@ -50,21 +50,51 @@ public static class StockEndpoints
                            join z in db.Zonas.AsNoTracking() on u.ZonaId equals z.Id into zs
                            from z in zs.DefaultIfEmpty()
                            select new { u, mueble = e == null ? null : e.ConfiguracionMueble, zona = z == null ? null : z.Nombre }).ToListAsync(ct);
+        var modulares = filas.Where(f => Mobiliario.Leer(f.mueble)?.Tipo == TipoMueble.Modular)
+            .Select(f => f.u.EstanteriaId).Distinct().ToList();
+        var nichos = new Dictionary<(Guid?, int?, int?), Nicho>();
+        if (modulares.Count > 0)
+        {
+            var interiores = await db.Estanterias.AsNoTracking().Where(e => modulares.Contains(e.Id))
+                .Select(e => new { e.Id, e.DistribucionInterna }).ToListAsync(ct);
+            foreach (var e in interiores)
+                foreach (var n in DistribucionRack.Leer(e.DistribucionInterna)?.Nichos ?? [])
+                    nichos[(e.Id, n.Nivel, n.Posicion)] = n;
+        }
         return filas.ToDictionary(f => f.u.Id, f =>
         {
             var u = f.u;
             if (u.ZonaId is not null) return new FichaUbicacion(u.Id, u.Codigo, "zona", $"Zona {f.zona}", u.Activa, false, null, u.ZonaId);
-            var tipo = Mobiliario.Leer(f.mueble)?.Tipo ?? TipoMueble.Rack;
+            var mueble = Mobiliario.Leer(f.mueble);
+            var tipo = mueble?.Tipo ?? TipoMueble.Rack;
             var nombre = tipo switch { TipoMueble.Modular => "Mueble modular", TipoMueble.Cajones => "Mueble para cajones", _ => "Rack" };
             var lugar = tipo == TipoMueble.Rack ? $"nivel {u.Nivel}" : $"fila {u.Nivel}";
-            if (u.Posicion is > 1 || u.Codigo.Contains("-C")) lugar += tipo == TipoMueble.Cajones ? $", cajón {u.Posicion}" : $", posición {u.Posicion}";
+            if (u.Posicion >= 100) lugar += $", tramo {u.Posicion / 100 + 1}";
+            if (u.Posicion is > 1 || u.Codigo.Contains("-C")) lugar += tipo == TipoMueble.Cajones ? $", cajón {u.Posicion}" : $", posición {u.Posicion % 100}";
+            if (nichos.TryGetValue((u.EstanteriaId, u.Nivel, u.Posicion), out var nicho))
+                lugar = $"nicho a {nicho.X:0.##} cm de la izquierda y {nicho.Z:0.##} cm de la base";
+            if (mueble?.Acceso is { } acceso)
+                lugar += acceso.Cara(u.Nivel, u.Posicion, u.CaraB) switch
+                {
+                    "AB" => $", caras A y B (B por pasillo {acceso.PasilloB})",
+                    "B" => $", cara B, pasillo {acceso.PasilloB}",
+                    _ => ", cara A"
+                };
             return new FichaUbicacion(u.Id, u.Codigo, tipo.ToString().ToLowerInvariant(), $"{nombre}, {lugar}", u.Activa, true, u.EstanteriaId, null);
         });
     }
 
     internal static object Datos(Articulo a, string? codigoFija = null) => new
     {
-        a.Id, a.Codigo, a.Nombre, a.Talle, a.Color, a.CodigosBarra, stockDux = a.Stock, a.Activo, a.NoSeGuarda,
+        a.Id,
+        a.Codigo,
+        a.Nombre,
+        a.Talle,
+        a.Color,
+        a.CodigosBarra,
+        stockDux = a.Stock,
+        a.Activo,
+        a.NoSeGuarda,
         ubicacionFija = a.UbicacionFijaId is { } f ? new { id = f, codigo = codigoFija } : null,
     };
 
@@ -168,7 +198,14 @@ public static class StockEndpoints
         var limiteDeshacer = DateTimeOffset.UtcNow.AddMinutes(-MinutosParaDeshacer);
         return Results.Ok(lista.Select(m => new
         {
-            m.Id, m.FechaHora, m.Usuario, m.Motivo, m.Cantidad, m.Nota, m.DeshaceId, m.OtroArticuloEnLaGaveta,
+            m.Id,
+            m.FechaHora,
+            m.Usuario,
+            m.Motivo,
+            m.Cantidad,
+            m.Nota,
+            m.DeshaceId,
+            m.OtroArticuloEnLaGaveta,
             articulo = Datos(articulos[m.ArticuloId]),
             desde = m.DesdeId is { } d ? new { id = d, codigo = codigos.GetValueOrDefault(d) } : null,
             hacia = m.HaciaId is { } h ? new { id = h, codigo = codigos.GetValueOrDefault(h) } : null,
@@ -291,8 +328,12 @@ public static class StockEndpoints
         if (otro)
             db.RegistrosAuditoria.Add(new RegistroAuditoria
             {
-                FechaHora = movimiento.FechaHora, UsuarioId = movimiento.UsuarioId, Usuario = movimiento.Usuario,
-                Accion = "Otro artículo en la gaveta", Entidad = "Ubicacion", EntidadId = hacia!.Value.ToString(),
+                FechaHora = movimiento.FechaHora,
+                UsuarioId = movimiento.UsuarioId,
+                Usuario = movimiento.Usuario,
+                Accion = "Otro artículo en la gaveta",
+                Entidad = "Ubicacion",
+                EntidadId = hacia!.Value.ToString(),
                 Descripcion = $"{fichas[hacia.Value].Codigo}: {articulo.Codigo}{(motivo == MotivoMovimiento.Deshacer ? " (al deshacer)" : "")}",
                 DetalleJson = JsonSerializer.Serialize(new { articulo = articulo.Codigo, articulo.Talle, articulo.Color, cantidad }, Json),
             });
@@ -306,7 +347,13 @@ public static class StockEndpoints
         var fichas = await Fichas(db, new[] { m.DesdeId, m.HaciaId }.OfType<Guid>(), ct);
         return new
         {
-            m.Id, m.Motivo, m.Cantidad, m.FechaHora, m.OtroArticuloEnLaGaveta, m.IdLectura, repetido,
+            m.Id,
+            m.Motivo,
+            m.Cantidad,
+            m.FechaHora,
+            m.OtroArticuloEnLaGaveta,
+            m.IdLectura,
+            repetido,
             desde = m.DesdeId is { } x ? new { ubicacion = fichas[x], saldo = await Saldos.De(db, x, m.ArticuloId, ct) } : null,
             hacia = m.HaciaId is { } y ? new { ubicacion = fichas[y], saldo = await Saldos.De(db, y, m.ArticuloId, ct) } : null,
         };
@@ -342,8 +389,12 @@ public static class StockEndpoints
         if (cambios.Count > 0)
             db.RegistrosAuditoria.Add(new RegistroAuditoria
             {
-                FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
-                Accion = "Cambio", Entidad = "Articulo", EntidadId = articulo.Id.ToString(),
+                FechaHora = DateTimeOffset.UtcNow,
+                UsuarioId = persona.IdUsuario(),
+                Usuario = persona.FindFirstValue("usuario") ?? "",
+                Accion = "Cambio",
+                Entidad = "Articulo",
+                EntidadId = articulo.Id.ToString(),
                 Descripcion = string.Join(' ', new[] { articulo.Codigo, articulo.Talle, articulo.Color }.Where(x => !string.IsNullOrEmpty(x))),
                 DetalleJson = JsonSerializer.Serialize(cambios, Json),
             });

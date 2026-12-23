@@ -1,4 +1,7 @@
-﻿import { adentro, errorContorno, formaDelPlano, seTocan } from './contorno'
+﻿import { errorAcceso } from './acceso'
+import { adentro, errorContorno, formaDelPlano, seTocan } from './contorno'
+import { penetracion, rectanguloDe, esquinas } from './huellas'
+import type { Estanteria } from './modelo'
 import type { DatosPlano, Documento, Punto } from './modelo'
 
 export type Planta = Pick<DatosPlano, 'ancho' | 'largo' | 'contorno' | 'exclusiones'>
@@ -53,6 +56,7 @@ export function preparar(planta: Perimetro, e: Huella) {
   const x = { x: Math.cos(rad), y: Math.sin(rad) }
   const y = perpendicular(x)
   const bandas = planta.lados.map(pared => ({
+    mueble: false,
     pared,
     ejes: [pared.normal, x, y].map(n => {
       const radio = (Math.abs(producto(n,x))*e.ancho + Math.abs(producto(n,y))*e.profundidad)/2
@@ -70,6 +74,27 @@ export function preparar(planta: Perimetro, e: Huella) {
   }
   return { bandas, valida }
 }
+// Solo muebles raíz apoyados en el piso. Una banda convexa por sólido.
+export function espacioMueble(d: Documento, e: Estanteria) {
+  const s = preparar(perimetro(d.plano),e)
+  const propia = esquinas(rectanguloDe(e))
+  const anterior = d.estanterias.find(a => a.id === e.id)
+  for (const otro of d.estanterias) {
+    if (otro.id === e.id) continue
+    const r = rectanguloDe(otro)
+    const margen = anterior ? penetracion(rectanguloDe(anterior),r) : 0
+    const vertices = esquinas(r)
+    const lados = paredes(vertices)
+    const ejes = [...lados.slice(0,2), ...paredes(propia).slice(0,2)].map(({normal:n}) => {
+      const radio = Math.max(...propia.map(p => producto(diferencia(p,e),n)))
+      const proy = vertices.map(p => producto(p,n))
+      return { n, min: Math.min(...proy)-radio+margen, max: Math.max(...proy)+radio-margen }
+    })
+    s.bandas.push({ mueble:true, pared:lados[0]!, ejes })
+  }
+  return s
+}
+
 export type Espacio = ReturnType<typeof preparar>
 
 export function invalidos<T extends Huella>(plano: Planta, muebles: T[]) {
@@ -77,9 +102,8 @@ export function invalidos<T extends Huella>(plano: Planta, muebles: T[]) {
   return muebles.filter(e => !preparar(planta,e).valida(e))
 }
 
-// Una pieza antigua fuera del plano puede quedar pendiente mientras se
-// corrigen otras. Nunca aceptar una nueva infracción ni guardarla.
-export function errorCambio(antes: Documento, despues: Documento) {
+// El borrador permite maniobrar. Al guardar se compara con la versión persistida.
+export function errorCambio(antes: Documento, despues: Documento, maniobra = false) {
   const p = despues.plano
   const error = (p.contorno && errorContorno(p.contorno)) || errorHuecos(p)
   if (error) return error
@@ -88,10 +112,19 @@ export function errorCambio(antes: Documento, despues: Documento) {
   const anteriores = new Map(antes.estanterias.map(e => [e.id,e]))
   const planta = perimetro(p)
   for (const e of despues.estanterias) {
+    const problema = errorAcceso(e)
+    if (problema) return problema
     const a = anteriores.get(e.id)
     const igual = a && a.x === e.x && a.y === e.y && a.rotacion === e.rotacion &&
       a.ancho === e.ancho && a.profundidad === e.profundidad
-    if (igual && !cambioPlano) continue
+    if (maniobra || (igual && !cambioPlano)) continue
+    if (!igual) for (const b of despues.estanterias) {
+      if (b.id === e.id) continue
+      const previa = anteriores.get(b.id)
+      const tolerada = a && previa ? penetracion(rectanguloDe(a),rectanguloDe(previa)) : 0
+      if (penetracion(rectanguloDe(e),rectanguloDe(b)) > tolerada + EPS)
+        return 'Los muebles se superponen. Revisá la posición o el giro.'
+    }
     if (!preparar(planta,e).valida(e))
       return 'El mueble del pasillo ' + e.pasillo + ', número ' + e.numero + ' saldría del perímetro o invadiría un área excluida.'
   }

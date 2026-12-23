@@ -1,9 +1,16 @@
-﻿import type { Estanteria } from './modelo'
+import type { Nicho } from './nichos'
+import type { Estanteria } from './modelo'
 
 export const largoInicial = 1.91
 export interface MedidasUtiles { anchoUtilCm?: number | null; alturaUtilCm?: number | null }
 export interface Ajuste extends MedidasUtiles { nivel: number; posicion: number }
-export interface Distribucion { largoEspacioM?: number | null; ajustes: Ajuste[] }
+export interface Tramo {
+  largoM?: number | null
+  niveles?: number | null
+  divisiones?: Record<number, number> | null
+  ajustes?: Ajuste[] | null
+}
+export interface Distribucion { nichos?: Nicho[] | null; ultimoNicho?: number; tramos?: Tramo[] | null; largoEspacioM?: number | null; ajustes: Ajuste[] }
 export type Rack = Pick<Estanteria, 'ancho' | 'alto' | 'posicionesPorNivel' | 'niveles' | 'distribucion' | 'anchoUtilCm' | 'alturaUtilCm'>
 
 export function conAjuste(d: Distribucion | null | undefined, cambio: Ajuste): Distribucion {
@@ -26,22 +33,25 @@ function repartir(total: number, valores: (number | null | undefined)[]) {
   return { medidas, dibujo: medidas.map(v => v * factor), excede }
 }
 
-export function distribuir(e: Rack) {
+export function distribuir(e: Rack, tramo?: Tramo) {
   const ajustes = new Map(e.distribucion?.ajustes.map(a => [a.nivel * 100 + a.posicion, a]))
   const paso = e.distribucion?.largoEspacioM
   const avisos: string[] = []
   const ancho = e.ancho * 100
   const alto = e.alto * 100
-  if (paso != null && paso * e.posicionesPorNivel > e.ancho * (1 + 1e-12))
+  if (!tramo && paso != null && paso * e.posicionesPorNivel > e.ancho * (1 + 1e-12))
     avisos.push('El largo por espacio multiplicado por las posiciones supera el largo total.')
   const filas = Array.from({ length: e.niveles }, (_, i) => {
     const nivel = i + 1
     const base = ajustes.get(nivel * 100)
     const porNivel = base?.anchoUtilCm ?? e.anchoUtilCm ?? ancho
     const altura = base?.alturaUtilCm ?? e.alturaUtilCm
-    const celdas = Array.from({ length: e.posicionesPorNivel }, (_, j) => ajustes.get(nivel * 100 + j + 1))
+    const cantidad = tramo?.divisiones?.[nivel] ?? e.posicionesPorNivel
+    if (tramo && paso != null && paso * cantidad > e.ancho * (1+1e-12))
+      avisos.push('El largo por espacio supera el disponible en el nivel ' + nivel)
+    const celdas = Array.from({ length: cantidad }, (_, j) => ajustes.get(nivel * 100 + j + 1))
     const limite = Math.min(ancho, porNivel)
-    const porEspacio = paso == null ? null : Math.min(paso * 100, limite / e.posicionesPorNivel)
+    const porEspacio = paso == null ? null : Math.min(paso * 100, limite / cantidad)
     const anchos = repartir(limite, celdas.map(c => c?.anchoUtilCm ?? porEspacio))
     if (porNivel > ancho * (1 + 1e-12) || anchos.excede)
       avisos.push('Nivel ' + nivel + ': el ancho solicitado supera el disponible.')
@@ -73,3 +83,22 @@ export function distribuir(e: Rack) {
   })
   return { niveles, avisos }
 }
+
+// Índice de tramo desde cero. Las posiciones 1..99 del primer tramo conservan su clave.
+export const posicionFisica = (indice:number, posicion:number) => indice * 100 + posicion
+export function tramosDe(e: Rack) {
+  const lista = e.distribucion?.tramos ?? [{}]
+  const largos = repartir(e.ancho, lista.map(t => t.largoM))
+  let inicio = -e.ancho/2
+  return lista.map((t, indice) => {
+    const ancho = largos.dibujo[indice]!
+    const x = inicio + ancho/2
+    inicio += ancho
+    const niveles = t.niveles ?? e.niveles
+    const ajustes = t.ajustes ?? e.distribucion?.ajustes ?? []
+    const datos = distribuir({ ...e, ancho, niveles, distribucion:{ ...e.distribucion, ajustes } }, e.distribucion?.tramos ? t : undefined)
+    if (!indice && largos.excede) datos.avisos.unshift('Los tramos superan el largo exterior.')
+    return { ...datos, indice, ancho, largo:largos.medidas[indice]!, x, ajustes }
+  })
+}
+export const avisosDe = (e:Rack) => tramosDe(e).flatMap(t => t.avisos.map(a => e.distribucion?.tramos ? 'Tramo '+(t.indice+1)+' · '+a : a))

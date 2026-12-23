@@ -1,4 +1,6 @@
-﻿import type { Estanteria } from './modelo'
+﻿import { divisores } from './nichos'
+import { accesoDe } from './acceso'
+import type { Estanteria } from './modelo'
 import { aPlano, estructuraDe, nivelesDibujados, type Caja, type Ubicacion3D } from './escena'
 import { conCajones, ficha } from './mobiliario'
 
@@ -19,7 +21,16 @@ function constructor(e: Estanteria) {
 
 function rack(e: Estanteria) {
   const { tablas, parantes, frente } = estructuraDe(e)
-  return [...tablas.map(c => parte(e, c, tablero)), ...parantes.map(c => parte(e, c, '#a2acb2')), parte(e, frente, acero)]
+  const estructura = [...tablas.map(c => parte(e, c, tablero)), ...parantes.map(c => parte(e, c, '#a2acb2')), parte(e, frente, acero)]
+  if (e.distribucion?.tramos) {
+    const pieza = constructor(e)
+    for (const n of nivelesDibujados(e)) for (const c of n.espacios.slice(1)) {
+      const grosor = Math.min(frente.profundidad,c.anchoDibujo/8)
+      estructura.push(pieza(c.x-c.anchoDibujo/2,0,n.z+n.altoDibujo/2,grosor,e.profundidad,n.altoDibujo,acero))
+    }
+  }
+  if (accesoDe(e)) estructura.push(parte(e, { ...frente, ...aPlano(e, 0, (frente.profundidad - e.profundidad) / 2) }, '#1656aa'))
+  return estructura
 }
 
 function mesa(e: Estanteria) {
@@ -49,6 +60,15 @@ function nichos(e: Estanteria) {
     pieza(0, -p / 2 + t / 8, h / 2, a, t / 4, h, '#d8d7cf'),
   ]
   for (const sx of [-1, 1]) partes.push(pieza(sx * (a - t) / 2, 0, h / 2, t, p, h, blanco))
+  if (e.distribucion?.nichos) {
+    const lista=e.distribucion.nichos
+    const espesor=Math.min(t,...lista.map(n=>Math.min(n.ancho,n.alto)/600))
+    partes.push(pieza(0,0,espesor/2,a,p,espesor,blanco))
+    for(const s of divisores(lista,a*100,h*100)) {
+      partes.push(pieza(s.x/100-a/2,0,s.z/100,s.ancho/100 || espesor,p,s.alto/100 || espesor,blanco))
+    }
+    return partes
+  }
   for (const n of niveles) {
     const espesor = Math.min(t, n.altoDibujo / 6)
     partes.push(pieza(0, 0, n.z + espesor / 2, a, p, espesor, blanco))

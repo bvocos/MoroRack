@@ -44,7 +44,7 @@ const alCambiarAlmacen = (e: StorageEvent) => { if (e.key === CAMBIOS_SIN_GUARDA
 
 // ——— Qué imprimir ———
 const filtro = reactive<{ alcance: Alcance; valor: string; soloPendientes: boolean }>({ alcance: 'todas', valor: '', soloPendientes: true })
-const pasillos = computed(() => [...new Set(todas.value.filter((e) => e.pasillo !== null).map((e) => e.pasillo!))].sort((a, b) => a - b))
+const pasillos = computed(() => [...new Set(todas.value.flatMap(e => [e.pasillo, e.pasilloB]).filter((p): p is number => p != null))].sort((a, b) => a - b))
 const estanterias = computed(() => [...new Set(todas.value.filter((e) => e.estanteriaId).map(estanteriaDe))].sort())
 const zonas = computed(() => todas.value.filter((e) => e.zonaId))
 watch(() => filtro.alcance, (a) => {

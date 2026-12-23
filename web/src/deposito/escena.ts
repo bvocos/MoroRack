@@ -1,5 +1,6 @@
+import { accesoDe, regionesDe, type Cara } from './acceso'
 import { almacena, conCajones, ficha } from './mobiliario'
-import { distribuir } from './modulosRack'
+import { tramosDe } from './modulosRack'
 import { codigoEstanteria, codigoUbicacion, type Documento, type Estanteria, type Punto } from './modelo'
 
 /**
@@ -42,8 +43,10 @@ export interface Caja {
 }
 
 export interface Ubicacion3D extends Caja {
+  cara?: Cara
   codigo: string
   estanteriaId: string
+  tramo?: number
   nivel: number
   posicion: number
 }
@@ -52,26 +55,38 @@ export interface Ubicacion3D extends Caja {
 const grosor = (h: number) => Math.min(TABLA, h * 0.08)
 
 export function nivelesDibujados(e: Estanteria) {
-  const { niveles } = distribuir(e)
+  return tramosDe(e).flatMap(t => {
+    const niveles = t.niveles
   const usado = niveles.reduce((s, n) => s + n.altoDibujo, 0)
-  const reserva = Math.min(2 * TABLA, Math.max(0, e.alto - usado) / niveles.length)
-  return niveles.map((n, i) => ({ ...n, z: n.z + i * reserva, altoDibujo: n.altoDibujo + reserva }))
+  const reserva = e.distribucion?.tramos ? 0 : Math.min(2 * TABLA, Math.max(0, e.alto - usado) / niveles.length)
+  return niveles.map((n, i) => ({ ...n, indice:t.indice, tramo:t,
+    espacios:n.espacios.map(c=>({...c,x:c.x+t.x})), z: n.z + i * reserva, altoDibujo: n.altoDibujo + reserva }))
+  })
 }
 
 export function ubicaciones3D(e: Estanteria): Ubicacion3D[] {
   if (!almacena(e)) return []
+  if (e.distribucion?.nichos) return e.distribucion.nichos.map(n => {
+    const profundidad = Math.min(.008,e.profundidad*.02)
+    return { ...aPlano(e,(n.x+n.ancho/2)/100-e.ancho/2,(profundidad-e.profundidad)/2),
+      z:(n.z+n.alto/2)/100, ancho:n.ancho*.0099, alto:n.alto*.0099, profundidad,
+      rotacion:e.rotacion, estanteriaId:e.id, nivel:n.nivel, posicion:n.posicion,
+      codigo:codigoUbicacion(e,n.nivel,n.posicion) }
+  })
   const nicho = ficha(e).estructura === 'nichos'
   const vacio = nicho && !conCajones(e)
   const fondo = vacio ? Math.min(.008, e.profundidad * .02) : e.profundidad * (nicho ? .86 : .74)
-  return nivelesDibujados(e).flatMap(n => n.espacios.map((p, i) => {
-    const centro = aPlano(e, p.x, vacio ? (fondo - e.profundidad) / 2 : e.profundidad * (nicho ? .04 : .08))
+  const regiones = regionesDe(e)
+  const doble = accesoDe(e)
+  return nivelesDibujados(e).flatMap(n => n.espacios.flatMap((p, i) => regiones(n.nivel, n.indice*100+i+1).map(r => {
+    const centro = aPlano(e, p.x, doble ? r.centroY : vacio ? (fondo - e.profundidad) / 2 : e.profundidad * (nicho ? .04 : .08))
     const alto = Math.min(p.altoDibujo, n.altoDibujo - 2 * grosor(n.altoDibujo)) * (nicho && !vacio ? .85 : 1)
     return {
-      codigo: codigoUbicacion(e, n.nivel, i + 1), estanteriaId: e.id, nivel: n.nivel, posicion: i + 1,
+      ...(doble ? { cara: r.cara } : {}), codigo: codigoUbicacion(e, n.nivel, n.indice*100+i+1, r.segunda), ...(e.distribucion?.tramos ? {tramo:n.indice+1} : {}), estanteriaId: e.id, nivel: n.nivel, posicion: i + 1,
       ...centro, z: n.z + grosor(n.altoDibujo) + alto / 2,
-      ancho: p.anchoDibujo * (vacio ? .99 : .86), profundidad: fondo, alto, rotacion: e.rotacion,
+      ancho: p.anchoDibujo * (vacio ? .99 : .86), profundidad: doble ? r.cm / 100 * .74 : fondo, alto, rotacion: e.rotacion,
     }
-  }))
+  })))
 }
 
 export function estructuraDe(e: Estanteria): { tablas: Caja[]; parantes: Caja[]; fondo: Caja; frente: Caja } {
@@ -79,7 +94,8 @@ export function estructuraDe(e: Estanteria): { tablas: Caja[]; parantes: Caja[];
   const tabla = (z: number, alto: number) => ({
     x: e.x, y: e.y, z: z + alto / 2, ancho: e.ancho, profundidad: e.profundidad, alto, rotacion: e.rotacion,
   })
-  const tablas = niveles.map(n => tabla(n.z, grosor(n.altoDibujo)))
+  const tablas = niveles.map(n => ({ ...tabla(n.z, grosor(n.altoDibujo)),
+    ...aPlano(e,n.tramo.x,0), ancho:n.tramo.ancho }))
   const tapa = grosor(niveles.at(-1)!.altoDibujo)
   tablas.push(tabla(e.alto - tapa, tapa))
   const poste = Math.min(PARANTE, e.ancho / 4, e.profundidad / 4)
@@ -87,6 +103,10 @@ export function estructuraDe(e: Estanteria): { tablas: Caja[]; parantes: Caja[];
     const p = aPlano(e, sx! * (e.ancho / 2 - poste / 2), sy! * (e.profundidad / 2 - poste / 2))
     return { x: p.x, y: p.y, z: e.alto / 2, ancho: poste, profundidad: poste, alto: e.alto, rotacion: e.rotacion }
   })
+  for (const n of niveles) {
+    if (n.nivel !== 1 || n.indice === 0) continue
+    for (const sy of [-1,1]) parantes.push({ ...parantes[0]!, ...aPlano(e,n.tramo.x-n.tramo.ancho/2,sy*(e.profundidad-poste)/2) })
+  }
   const atras = aPlano(e, 0, -e.profundidad / 2 + Math.min(0.01, e.profundidad / 2))
   const franja = Math.min(0.025, e.profundidad / 8)
   const altoFrente = Math.min(0.045, e.alto)
@@ -108,7 +128,11 @@ export interface Escena {
 export function armarEscena(d: Documento): Escena {
   const ubicaciones = d.estanterias.flatMap(ubicaciones3D)
   const porPasillo = new Map<number, Estanteria[]>()
-  for (const e of d.estanterias) porPasillo.set(e.pasillo, [...(porPasillo.get(e.pasillo) ?? []), e])
+  for (const e of d.estanterias) {
+    porPasillo.set(e.pasillo, [...(porPasillo.get(e.pasillo) ?? []), e])
+    const b = accesoDe(e)?.pasilloB
+    if (b && b !== e.pasillo) porPasillo.set(b, [...(porPasillo.get(b) ?? []), e])
+  }
   return { ubicaciones, porCodigo: new Map(ubicaciones.map((u) => [u.codigo, u])), estanteriasPorPasillo: porPasillo }
 }
 

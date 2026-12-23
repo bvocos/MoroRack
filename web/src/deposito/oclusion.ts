@@ -1,0 +1,111 @@
+﻿import { Box3, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshLambertMaterial, Ray, Vector3, type PerspectiveCamera } from 'three'
+import type { Estanteria } from './modelo'
+
+export function primerVisible<T>(hits:T[],ocultos:Set<string>,identificar:(hit:T)=>string|undefined) {
+  return hits.find(h=>{
+    const id=identificar(h)
+    return !id || !ocultos.has(id)
+  }) ?? hits[0]
+}
+
+export function volumen(e: Estanteria) {
+  const centro = new Vector3(e.x,e.alto/2,e.y)
+  const mitad = new Vector3(e.ancho,e.alto,e.profundidad).multiplyScalar(.5)
+  const caja = new Box3(mitad.clone().negate(),mitad)
+  const local = new Matrix4().makeRotationY(-e.rotacion*Math.PI/180).setPosition(centro).invert()
+  return { id:e.id, centro, radio:mitad.length(), caja, local, alpha:1, ultimo:-Infinity }
+}
+type Volumen = ReturnType<typeof volumen>
+const muestras = [[0,0],[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]] as const
+
+export function oclusion(volumenes:Volumen[]) {
+  const origen = new Vector3(), punto = new Vector3(), fin = new Vector3(), eje = new Vector3()
+  const rayo = new Ray()
+  const ocultos = new Set<string>()
+  let previo = 0
+  function actualizar(c:PerspectiveCamera, objetivo:Vector3, seleccion:string|null|undefined, activa:boolean,
+    ahora:number, aplicar:(id:string,alpha:number)=>void) {
+    const paso = Math.min(40,Math.max(0,ahora-previo))/210
+    previo = ahora
+    const distancia = c.position.distanceTo(objetivo)
+    const radio = distancia*Math.tan(c.fov*Math.PI/360)*.16*Math.min(1,c.aspect)
+    eje.subVectors(objetivo,c.position).normalize()
+    let animar = false
+    for (const v of volumenes) {
+      let tapa = false
+      const delta = punto.subVectors(v.centro,c.position)
+      const avance = delta.dot(eje)
+      if (activa && avance+v.radio>0 && avance-v.radio<distancia &&
+          delta.lengthSq()-avance*avance <= (v.radio+radio*1.5)**2) {
+        origen.copy(c.position).applyMatrix4(v.local)
+        fin.copy(objetivo).applyMatrix4(v.local)
+        tapa = v.caja.containsPoint(origen)
+        if (!tapa && v.id!==seleccion && !v.caja.containsPoint(fin)) {
+          let impactos=0
+          for (const [x,y] of muestras) {
+            fin.set(x*radio,y*radio,0).applyQuaternion(c.quaternion).add(objetivo).applyMatrix4(v.local)
+            rayo.origin.copy(origen)
+            rayo.direction.subVectors(fin,origen).normalize()
+            if (rayo.intersectBox(v.caja,punto) && origen.distanceToSquared(punto)<origen.distanceToSquared(fin)
+                && ((!x&&!y) || ++impactos>=2)) { tapa=true; break }
+          }
+        }
+      }
+      if (!activa) v.ultimo=-Infinity
+      else if (tapa) v.ultimo=ahora
+      const mantener = activa && ahora-v.ultimo<120
+      const meta = mantener ? .13 : 1
+      if (v.alpha!==meta) {
+        v.alpha = !activa ? 1 : v.alpha + Math.sign(meta-v.alpha)*Math.min(paso,Math.abs(meta-v.alpha))
+        aplicar(v.id,v.alpha)
+        if (v.alpha<.55) ocultos.add(v.id)
+        else ocultos.delete(v.id)
+      }
+      if (v.alpha!==meta || (mantener && !tapa)) animar=true
+    }
+    return animar
+  }
+  return { actualizar, ocultos }
+}
+
+// Dos pasadas instanciadas comparten matrices y colores. Solo la opaca escribe profundidad.
+export function capas(m:InstancedMesh, ids:string[]) {
+  m.geometry=m.geometry.clone()
+  const alpha=new InstancedBufferAttribute(new Float32Array(ids.length).fill(1),1)
+  m.geometry.setAttribute('visibilidad',alpha)
+  const indices=new Map<string,number[]>()
+  ids.forEach((id,i)=>{
+    if (!indices.has(id)) indices.set(id,[])
+    indices.get(id)!.push(i)
+  })
+  function configurar(material:MeshLambertMaterial, velo:boolean) {
+    material.customProgramCacheKey=()=>velo?'velo':'solido'
+    material.onBeforeCompile=programa=>{
+      programa.vertexShader='attribute float visibilidad; varying float intensidad;\n'+programa.vertexShader
+        .replace('#include <begin_vertex>','#include <begin_vertex>\n intensidad=visibilidad;')
+      programa.fragmentShader='varying float intensidad;\n'+programa.fragmentShader.replace('#include <opaque_fragment>',
+        (velo?'if(intensidad>=1.0) discard; diffuseColor.a=intensidad;':'if(intensidad<1.0) discard;')+'\n#include <opaque_fragment>')
+    }
+  }
+  configurar(m.material as MeshLambertMaterial,false)
+  const material=new MeshLambertMaterial({transparent:true,depthWrite:false})
+  configurar(material,true)
+  const velo=new InstancedMesh(m.geometry,material,0)
+  velo.instanceMatrix=m.instanceMatrix
+  velo.instanceColor=m.instanceColor
+  velo.count=m.count
+  velo.frustumCulled=false
+  velo.renderOrder=2
+  velo.visible=false
+  const activos=new Set<string>()
+  function aplicar(id:string,a:number) {
+    const grupo=indices.get(id)
+    if (!grupo) return
+    for(const i of grupo) alpha.setX(i,a)
+    alpha.needsUpdate=true
+    if(a<1) activos.add(id)
+    else activos.delete(id)
+    velo.visible=activos.size>0
+  }
+  return {velo,aplicar}
+}

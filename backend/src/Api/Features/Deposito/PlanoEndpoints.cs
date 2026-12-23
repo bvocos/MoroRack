@@ -95,7 +95,7 @@ public static class PlanoEndpoints
 
     private static async Task<IResult> Ubicaciones(AppDbContext db, CancellationToken ct) =>
         Results.Ok(await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo)
-            .Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
+            .Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, u.CaraB, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
             .ToListAsync(ct));
 
     /// <summary>409 con motivo «version»: alguien guardó el plano o cambió el croquis después de que se leyó.</summary>
@@ -145,11 +145,17 @@ public static class PlanoEndpoints
 
         if (estanterias.Count > MaximoEstanterias) Error("estanterias", $"Puede haber hasta {MaximoEstanterias} estanterías.");
         var idsSectores = sectores.Select(s => s.Id).ToHashSet();
+        var adicionales = 0L;
         foreach (var e in estanterias)
         {
             var codigo = CodigosUbicacion.DeEstanteria(Math.Clamp(e.Pasillo, 0, 99), Math.Clamp(e.Numero, 0, 99));
             if (e.Pasillo is < 1 or > CodigosUbicacion.MaximoPasillo || e.Numero is < 1 or > CodigosUbicacion.MaximoNumero)
                 Error("estanterias", $"El pasillo y el número de estantería van de 1 a 99 ({codigo}).");
+            if (e.Mueble?.Acceso is { } acceso)
+            {
+                if (!acceso.Valido(e)) Error("estanterias", $"{codigo}: revisá el pasillo B y la profundidad por nivel y posición.");
+                else adicionales += acceso.Fondos.Count(f => f.Separado());
+            }
             if (e.Mueble is { } mueble && !mueble.Valido()) Error("estanterias", $"{codigo}: configuración de mobiliario inválida.");
             if (e.Mueble?.Almacena == false)
             {
@@ -169,13 +175,15 @@ public static class PlanoEndpoints
                 Error("estanterias", $"{codigo}: el ancho útil debe ser mayor que cero.");
             if (e.AlturaUtilCm is double altura && (!double.IsFinite(altura) || altura <= 0))
                 Error("estanterias", $"{codigo}: la altura útil debe ser mayor que cero.");
-            if (e.Distribucion is { } distribucion && !distribucion.Valida())
+            if (e.Distribucion?.Nichos != null && (!e.Distribucion.Valida() || !e.Distribucion.Compatible(e)))
+                Error("estanterias", $"{codigo}: revisá las medidas, límites, solapamientos y códigos de los nichos.");
+            else if (e.Distribucion is { Nichos: null } distribucion && (!distribucion.Valida() || !distribucion.Compatible(e)))
                 Error("estanterias", $"{codigo}: revisá la distribución interna y sus medidas positivas.");
             if (e.SectorId is { } sector && !idsSectores.Contains(sector)) Error("estanterias", $"{codigo}: el sector no existe.");
         }
         foreach (var repetida in estanterias.GroupBy(e => (e.Pasillo, e.Numero)).Where(g => g.Count() > 1))
             Error("estanterias", $"Hay {repetida.Count()} estanterías con el código {CodigosUbicacion.DeEstanteria(repetida.Key.Pasillo, repetida.Key.Numero)}.");
-        if (estanterias.Sum(e => (long)Math.Max(e.Niveles, 0) * Math.Max(e.PosicionesPorNivel, 0)) > MaximoUbicaciones)
+        if (adicionales + estanterias.Sum(DistribucionRack.Cantidad) > MaximoUbicaciones)
             Error("estanterias", $"Puede haber hasta {MaximoUbicaciones} ubicaciones en total.");
 
         foreach (var z in zonas)
@@ -227,7 +235,11 @@ public static class PlanoEndpoints
         }
 
         var estanterias = await db.Estanterias.ToListAsync(ct);
+        var previos = estanterias.Where(e => e.Activa).ToDictionary(e => e.Id, e => Mobiliario.Leer(e.ConfiguracionMueble)?.Acceso);
         var pedidasEstanterias = (p.Estanterias ?? []).ToDictionary(e => e.Id);
+        var huellas = pedidasEstanterias.Values.Select(e => e with { Rotacion = Giro(e.Rotacion) });
+        if (ColisionesMuebles.Error(huellas, estanterias) is { } choque)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = [choque] });
         foreach (var quitada in estanterias.Where(e => e.Activa && !pedidasEstanterias.ContainsKey(e.Id))) quitada.Activa = false;
         foreach (var e in pedidasEstanterias.Values)
         {
@@ -235,6 +247,19 @@ public static class PlanoEndpoints
             if (estanteria != null && (Mobiliario.Leer(estanteria.ConfiguracionMueble)?.Tipo ?? TipoMueble.Rack) != (e.Mueble?.Tipo ?? TipoMueble.Rack))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["El tipo de un mueble existente no se puede cambiar."] });
             if (estanteria is null) { db.Add(estanteria = new Estanteria { Id = e.Id }); estanterias.Add(estanteria); }
+            var previa = DistribucionRack.Leer(estanteria.DistribucionInterna);
+            if (previa?.Nichos != null && e.Distribucion == null ||
+                (e.Distribucion?.UltimoNicho ?? 0) < (previa?.UltimoNicho ?? 0))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["Recargá la distribución de nichos antes de guardar."] });
+            if (e.Distribucion?.Nichos is { } nuevos)
+            {
+                var claves = previa?.Nichos?.Select(n => (n.Nivel, n.Posicion)).ToHashSet();
+                if (nuevos.Any(n => n.Nivel > 20 && (n.Nivel - 21) * 99 + n.Posicion <= (previa?.UltimoNicho ?? 0)
+                    && claves?.Contains((n.Nivel, n.Posicion)) != true))
+                    return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["No se puede reutilizar el código de un nicho retirado."] });
+            }
+            if (e.Distribucion == null && previa?.Tramos != null)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["Falta la configuración de tramos. Recargá el plano."] });
             estanteria.ConfiguracionMueble = e.Mueble?.Serializar();
             estanteria.Activa = true;
             (estanteria.Pasillo, estanteria.Numero, estanteria.Niveles, estanteria.PosicionesPorNivel, estanteria.SectorId) =
@@ -259,7 +284,18 @@ public static class PlanoEndpoints
 
         var deseadas = estanterias.Where(e => e.Activa).SelectMany(CodigosUbicacion.DeEstanteria)
             .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);
-        var cambios = PlanUbicaciones.Calcular(await db.Ubicaciones.ToListAsync(ct), deseadas);
+        var existentes = await db.Ubicaciones.ToListAsync(ct);
+        var cambios = PlanUbicaciones.Calcular(existentes, deseadas);
+        // Una celda exclusiva puede conservar el código original. No cambiarla de lado con saldo.
+        var sinAcceso = existentes.Where(u =>
+        {
+            if (!u.Activa || u.CaraB || u.EstanteriaId is not Guid id || !pedidasEstanterias.TryGetValue(id, out var pedido)) return false;
+            var antes = previos.GetValueOrDefault(id)?.Cara(u.Nivel, u.Posicion, false) ?? "A";
+            var ahora = pedido.Mueble?.Acceso?.Cara(u.Nivel, u.Posicion, false) ?? "A";
+            return antes != "AB" && ahora != "AB" && antes != ahora;
+        }).Select(u => u.Id).ToList();
+        if (sinAcceso.Count > 0 && (await Saldos.Calcular(db, sinAcceso, ct: ct)).Count > 0)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["Hay mercadería con acceso exclusivo por la otra cara. Movela antes de cambiar de lado."] });
 
         // Stock: con el mismo cerrojo que los movimientos, nadie guarda en una ubicación mientras se da de baja.
         var tocadas = cambios.Modificadas.Where(m => m.Ubicacion.Activa).ToList();
@@ -278,7 +314,9 @@ public static class PlanoEndpoints
             return Results.Problem(statusCode: 409, title: "Este cambio modifica ubicaciones activas.",
                 extensions: new Dictionary<string, object?>
                 {
-                    ["motivo"] = "reimprimir", ["etiquetas"] = cambios.Afectadas.OrderBy(a => a.Anterior, StringComparer.Ordinal).ToList(), ["stock"] = conStock,
+                    ["motivo"] = "reimprimir",
+                    ["etiquetas"] = cambios.Afectadas.OrderBy(a => a.Anterior, StringComparer.Ordinal).ToList(),
+                    ["stock"] = conStock,
                     ["fijas"] = sinFija.Select(a => new { a.Codigo, a.Talle, a.Color, ubicacion = tocadas.First(m => m.Ubicacion.Id == a.UbicacionFijaId).Ubicacion.Codigo }),
                 });
         // Una ubicación que deja de existir no puede seguir siendo la fija de nadie.
@@ -314,15 +352,15 @@ public static class PlanUbicaciones
     /// Compara lo que hay con lo que el plano pide. Lo que ya existe conserva su Id (aunque cambie el código o vuelva a
     /// usarse una que estaba inactiva) y lo que sobra queda inactivo. Avisa las etiquetas pegadas que dejan de servir.
     /// </summary>
-    public static CambiosUbicaciones Calcular(IReadOnlyList<Ubicacion> existentes, IReadOnlyDictionary<(Guid?, Guid?, int?, int?), UbicacionDeseada> deseadas)
+    public static CambiosUbicaciones Calcular(IReadOnlyList<Ubicacion> existentes, IReadOnlyDictionary<(Guid?, Guid?, int?, int?, bool), UbicacionDeseada> deseadas)
     {
         var nuevas = new List<Ubicacion>();
         var modificadas = new List<(Ubicacion, string, bool)>();
         var afectadas = new List<EtiquetaAfectada>();
-        var porClave = existentes.ToDictionary(u => (u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion));
+        var porClave = existentes.ToDictionary(u => (u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, u.CaraB));
         foreach (var u in existentes)
         {
-            var deseada = deseadas.GetValueOrDefault((u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion));
+            var deseada = deseadas.GetValueOrDefault((u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, u.CaraB));
             var codigo = deseada?.Codigo ?? u.Codigo;
             var activa = deseada is not null;
             if (codigo == u.Codigo && activa == u.Activa) continue;
@@ -332,7 +370,7 @@ public static class PlanUbicaciones
                 afectadas.Add(new(u.Codigo, activa ? codigo : null));
         }
         foreach (var d in deseadas.Values.Where(d => !porClave.ContainsKey(d.Clave)))
-            nuevas.Add(new Ubicacion { EstanteriaId = d.EstanteriaId, ZonaId = d.ZonaId, Nivel = d.Nivel, Posicion = d.Posicion, Codigo = d.Codigo });
+            nuevas.Add(new Ubicacion { EstanteriaId = d.EstanteriaId, ZonaId = d.ZonaId, Nivel = d.Nivel, Posicion = d.Posicion, CaraB = d.CaraB, Codigo = d.Codigo });
         return new(nuevas, modificadas, afectadas.OrderBy(a => a.Anterior, StringComparer.Ordinal).ToList());
     }
 }

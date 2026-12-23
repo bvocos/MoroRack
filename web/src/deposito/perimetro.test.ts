@@ -1,6 +1,7 @@
 ﻿import { expect, it } from 'vitest'
-import { errorCambio, errorHuecos, perimetro, preparar } from './perimetro'
+import { espacioMueble, errorCambio, errorHuecos, perimetro, preparar } from './perimetro'
 import { mover, ubicar } from './movimiento'
+import { fila } from './modelo'
 import { planoEjemplo } from './ejemplo'
 import { girarDocumento } from './giro'
 import { grillaDentro } from './escena'
@@ -75,4 +76,27 @@ it('valida exclusiones y rechaza cambios de plano, copias y estados inválidos',
   Object.assign(d.plano,conHueco)
   girarDocumento(d,90)
   expect(d.plano.exclusiones?.[0]?.[0]).toEqual({ x: 6, y: 4 })
+})
+it('barre contra muebles, desliza y permite corregir solapes históricos', () => {
+  let id = 0
+  const d = planoEjemplo(() => String(++id))
+  Object.assign(d.plano, plano, { contorno:null, exclusiones:[] })
+  const a = { ...d.estanterias[0]!, ...e }
+  const b = { ...a, id:'otro', x:5, profundidad:6 }
+  d.estanterias = [a,b]
+  const s = espacioMueble(d,a)
+  expect(mover(s,a,{x:9,y:6},0).punto).toEqual({x:3,y:6})
+  expect(ubicar(espacioMueble(d,{...a,id:'copia'}),a)).toBeTruthy()
+  const base = {...a, x:2, y:2, rotacion:37}
+  const libre = {...d,estanterias:[base]}
+  const enFila = [base,...fila(base,3,0,()=>String(++id))]
+  expect(errorCambio(libre,{...d,estanterias:enFila})).toBeNull()
+  expect(errorCambio(d,{...d,estanterias:[a,b,...fila(a,2,0,()=>String(++id))]})).toBeTruthy()
+  expect(errorCambio(d,{...d,estanterias:[{...a,x:3,rotacion:20},b]})).toBeTruthy()
+  a.x = 3.5
+  const cambio = (x:number) => errorCambio(d,{...d,estanterias:[{...a,x},b]})
+  expect(cambio(3.3)).toBeNull()
+  expect(cambio(3.7)).toBeTruthy()
+  b.rotacion = 45
+  expect(espacioMueble(d,{...a,id:'nuevo'}).valida(b)).toBe(false)
 })

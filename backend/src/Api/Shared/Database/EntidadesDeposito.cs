@@ -126,6 +126,8 @@ public sealed class Ubicacion
     public Guid? ZonaId { get; set; }
     public int? Nivel { get; set; }
     public int? Posicion { get; set; }
+    // Sólo la segunda ubicación independiente. La compartida conserva la clave histórica.
+    public bool CaraB { get; set; }
     public bool Activa { get; set; } = true;
     /// <summary>El código que tiene la etiqueta pegada. Si no coincide con <see cref="Codigo"/>, hay que reimprimirla.</summary>
     public string? CodigoImpreso { get; set; }

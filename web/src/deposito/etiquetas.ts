@@ -2,10 +2,14 @@ import { modulosConSilencio } from './code128'
 
 /** Una ubicación con lo que lleva su etiqueta, como la devuelve GET /api/deposito/etiquetas. */
 export interface Etiqueta {
+  cara?: 'A' | 'B' | 'AB' | null
+  pasilloB?: number | null
   id: string
   codigo: string
   estanteriaId: string | null
   zonaId: string | null
+  nicho?: boolean
+  tramo?: number | null
   nivel: number | null
   posicion: number | null
   pasillo: number | null
@@ -86,7 +90,8 @@ export function filtrar(lista: Etiqueta[], f: Filtro): Etiqueta[] {
   return lista.filter((e) => {
     if (f.soloPendientes && e.impresa) return false
     switch (f.alcance) {
-      case 'pasillo': return e.estanteriaId !== null && String(e.pasillo) === f.valor
+      case 'pasillo': return e.estanteriaId !== null && ((e.cara !== 'B' && String(e.pasillo) === f.valor) ||
+        ((e.cara === 'AB' || e.cara === 'B') && String(e.pasilloB) === f.valor))
       case 'estanteria': return e.estanteriaId !== null && estanteriaDe(e) === f.valor
       case 'zona': return e.zonaId !== null && (f.valor === '' || e.zonaId === f.valor)
       default: return true
@@ -101,8 +106,11 @@ export const estanteriaDe = (e: Pick<Etiqueta, 'pasillo' | 'numero'>) => `P${dos
 export function detalle(e: Etiqueta): string {
   if (e.id === ETIQUETA_PRUEBA.id) return 'PRUEBA: el lector tiene que leer lo de arriba'
   if (e.zonaId) return `Zona ${e.zona ?? ''}`.trim()
-  const partes = [`Pasillo ${e.pasillo}`, `Estantería ${e.numero}`, `Nivel ${e.nivel}`]
-  if ((e.posiciones ?? 1) > 1) partes.push(`Posición ${e.posicion}`)
+  const acceso = e.cara === 'AB' ? `A P${e.pasillo} / B P${e.pasilloB}` :
+    e.cara ? `Cara ${e.cara} P${e.cara === 'B' ? e.pasilloB : e.pasillo}` : `Pasillo ${e.pasillo}`
+  if (e.nicho) return [acceso, 'Mueble '+e.numero, 'Nicho '+e.codigo.split('-').slice(2).join('-')].join(' · ') + (e.sector ? ' — '+e.sector : '')
+  const partes = [acceso, `Estantería ${e.numero}`, ...(e.tramo && e.tramo > 1 ? [`Tramo ${e.tramo}`] : []), `Nivel ${e.nivel}`]
+  if ((e.posiciones ?? 1) > 1 || e.codigo.includes("-C")) partes.push(`Posición ${e.posicion}`)
   return partes.join(' · ') + (e.sector ? ` — ${e.sector}` : '')
 }
 

@@ -8,7 +8,7 @@ public enum TipoMueble { Rack, Modular, Mesa, Cajones }
 
 /// <summary>Sin configuración, una estantería histórica sigue siendo un rack.</summary>
 public sealed record Mobiliario(TipoMueble Tipo, string? ColorSuperficie = null,
-    bool? EstanteInferior = null, bool? MostrarCajones = null)
+    bool? EstanteInferior = null, bool? MostrarCajones = null, AccesoRack? Acceso = null)
 {
     [JsonIgnore]
     public bool Almacena => Tipo switch
@@ -17,7 +17,7 @@ public sealed record Mobiliario(TipoMueble Tipo, string? ColorSuperficie = null,
         _ => false
     };
 
-    public bool Valido() => Tipo switch
+    public bool Valido() => (Acceso is null || Tipo == TipoMueble.Rack) && Tipo switch
     {
         TipoMueble.Mesa => EstanteInferior.HasValue && MostrarCajones is null &&
             ColorSuperficie is not null && Regex.IsMatch(ColorSuperficie, @"\A#[0-9A-Fa-f]{6}\z"),

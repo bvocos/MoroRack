@@ -1,8 +1,9 @@
-﻿import type { Estanteria } from './modelo'
+﻿import type { AccesoRack } from './acceso'
+import type { Estanteria } from './modelo'
 import { largoInicial } from './modulosRack'
 
 export type Configuracion =
-  | { tipo: 'Rack' }
+  | { tipo: 'Rack'; acceso?: AccesoRack | null }
   | { tipo: 'Modular' }
   | { tipo: 'Mesa'; colorSuperficie: string; estanteInferior: boolean }
   | { tipo: 'Cajones'; mostrarCajones: boolean }
@@ -55,7 +56,11 @@ export function crearMueble(tipo: TipoMueble, datos: Pick<Estanteria, 'id' | 'pa
 }
 
 export function copiarMueble(e: Estanteria): Estanteria {
-  return { ...e, mueble: e.mueble && { ...e.mueble }, distribucion: e.distribucion && {
+  const mueble = e.mueble
+  const opciones = mueble?.tipo === 'Rack' && mueble.acceso
+    ? { ...mueble, acceso: { ...mueble.acceso, fondos: mueble.acceso.fondos.map(f => ({ ...f })) } }
+    : mueble && { ...mueble }
+  return { ...e, mueble: opciones, distribucion: e.distribucion && {
     ...e.distribucion, ajustes: e.distribucion.ajustes.map(a => ({ ...a })),
   } }
 }

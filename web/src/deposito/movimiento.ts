@@ -78,7 +78,7 @@ const proyectar = (r: Recta,p: Punto) => avanzar(p,r.n,r.valor-producto(r.n,p))
 // los bordes o vértices de la región de centros admisibles.
 export function ubicar(s: Espacio,p: Punto) {
   if (s.valida(p)) return p
-  const lineas = rectas(s,p,Infinity)
+  const lineas = rectas(s,p,Infinity).sort((a,b) => distancia(proyectar(a,p),p)-distancia(proyectar(b,p),p))
   for (const r of lineas) {
     const q = proyectar(r,p)
     if (contacto(r,q) && s.valida(q)) return q
@@ -91,13 +91,13 @@ export function ubicar(s: Espacio,p: Punto) {
   return null
 }
 
-export function mover(s: Espacio, desde: Punto, destino: Punto, tolerancia = AJUSTE_METROS) {
+export function mover(s: Espacio, desde: Punto, destino: Punto, tolerancia = AJUSTE_METROS, deslizar = true) {
   const guias: Guia[] = []
   // Para recuperar un registro antiguo solo se acepta un destino válido.
   if (!s.valida(desde)) return { punto: s.valida(destino) ? destino : desde, guias }
-  const punto = barrer(s,desde,destino,true)
+  const punto = barrer(s,desde,destino,deslizar)
   if (tolerancia <= 0) return { punto, guias }
-  const cerca = rectas(s,punto,tolerancia + EPS)
+  const cerca = rectas(s,punto,tolerancia + EPS).filter(r => !r.banda.mueble)
   cerca.sort((a,b) => distancia(proyectar(a,punto),punto)-distancia(proyectar(b,punto),punto))
   const accesible = (q: Punto) => s.valida(q) && distancia(barrer(s,punto,q,false),q) < EPS
   for (const r of cerca) {

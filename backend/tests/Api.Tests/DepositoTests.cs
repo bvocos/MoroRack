@@ -13,6 +13,18 @@ namespace Api.Tests;
 public sealed class CodigosUbicacionTests
 {
     [Fact]
+    public void Solape_historico_admite_mejoras_y_rechaza_agravamiento()
+    {
+        var a = new Estanteria { Id = Guid.NewGuid(), X = 2, Y = 2, Ancho = 2, Profundidad = 1 };
+        var b = new Estanteria { Id = Guid.NewGuid(), X = 3.5, Y = 2, Ancho = 2, Profundidad = 1 };
+        DatosEstanteria Pieza(Guid id, double x) => new(id, 1, 1, x, 2, 0, 2, 1, 2, 1, 1, null);
+        string? Error(double x) => ColisionesMuebles.Error([Pieza(a.Id, x), Pieza(b.Id, b.X)], [a, b]);
+        Assert.Null(Error(1.8));
+        Assert.Null(Error(1.5));
+        Assert.NotNull(Error(2.1));
+    }
+
+    [Fact]
     public void El_codigo_lleva_pasillo_estanteria_y_nivel_y_la_posicion_solo_si_hay_mas_de_una()
     {
         Assert.Equal("P02-E03-N02", CodigosUbicacion.DeEstante(2, 3, 2, 1, posicionesPorNivel: 1));
@@ -214,6 +226,35 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.Equal(version, await Version(admin));
         var plano = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("plano");
         Assert.Equal(4, plano.GetProperty("exclusiones")[0].GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Contacto_admitido_pero_la_api_rechaza_ampliar_sobre_otro_mueble()
+    {
+        if (!datos.Disponible) return;
+        await using var api = new ApiPrueba(datos.Conexion);
+        var admin = await api.Sesion("admin");
+        var id = Guid.NewGuid();
+        var otro = Estanteria(Guid.NewGuid(), 1, 2, x: 4);
+        object Pieza(double ancho) => new
+        {
+            id,
+            pasillo = 1,
+            numero = 1,
+            x = 2,
+            y = 2,
+            rotacion = 0,
+            ancho,
+            profundidad = 1,
+            alto = 2,
+            niveles = 2,
+            posicionesPorNivel = 1,
+        };
+        var v = await GuardarBien(admin, Pedido(await Version(admin), [Pieza(2.5), otro], confirmar: true));
+        var r = await Guardar(admin, Pedido(v, [Pieza(2.501), otro], confirmar: true));
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("superponen", await r.Content.ReadAsStringAsync());
+        Assert.Equal(v, await Version(admin));
     }
 
     private static object Estanteria(Guid id, int pasillo, int numero, int niveles = 3, int posiciones = 1, double x = 2) =>

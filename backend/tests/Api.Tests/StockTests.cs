@@ -61,23 +61,158 @@ public sealed class StockTests : IAsyncLifetime
 
     private static object Pieza(Guid id, int numero, int niveles, int posiciones, object? mueble, int pasillo = 1) => new
     {
-        id, pasillo, numero, x = 1 + 2.5 * numero, y = 2, rotacion = 0, ancho = 1.7, alto = 1.2, profundidad = 0.6, niveles, posicionesPorNivel = posiciones,
-        sectorId = SectorTenis, mueble,
+        id,
+        pasillo,
+        numero,
+        x = 1 + 2.5 * numero,
+        y = 2,
+        rotacion = 0,
+        ancho = 1.7,
+        alto = 1.2,
+        profundidad = 0.6,
+        niveles,
+        posicionesPorNivel = posiciones,
+        sectorId = SectorTenis,
+        mueble,
     };
 
-    private static object Plano(int nivelesRack = 3, int pasilloRack = 1, int nivelesCajones = 2, string codigoZona = "CUARENTENA") => new
+    private static object Plano(int nivelesRack = 3, int pasilloRack = 1, int nivelesCajones = 2, string codigoZona = "CUARENTENA", object? rack = null) => new
     {
-        nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5,
+        nombre = "Depósito",
+        ancho = 20,
+        largo = 12,
+        alto = 4,
+        croquisEscala = 0.02,
+        croquisX = 0,
+        croquisY = 0,
+        croquisOpacidad = 0.5,
         sectores = new[] { new { id = SectorTenis, nombre = "Tenis", color = "#2e7d32", x = 5, y = 5, ancho = 6, largo = 4, rotacion = 0 } },
         estanterias = new[]
         {
-            Pieza(Rack, 1, nivelesRack, 1, null, pasilloRack),
+            Pieza(Rack, 1, nivelesRack, 1, rack, pasilloRack),
             Pieza(Modular, 2, 2, 3, new { tipo = "Modular" }),
             Pieza(Cajones, 3, nivelesCajones, 2, new { tipo = "Cajones", mostrarCajones = true }),
             Pieza(Mesa, 4, 0, 0, new { tipo = "Mesa", colorSuperficie = "#1745ac", estanteInferior = false }),
         },
         zonas = new[] { new { id = Zona, tipo = "Cuarentena", nombre = "Cuarentena", codigo = codigoZona, x = 17, y = 9, ancho = 2, largo = 2, rotacion = 0 } },
     };
+
+    [Fact]
+    public async Task Doble_acceso_conserva_claves_saldos_y_etiquetas_y_protege_la_cara_B()
+    {
+        if (!datos.Disponible) return;
+        const string a = "P01-E01-N01", b = "P01-E01-B01";
+        var inicial = lugares[a];
+        var cantidad = lugares.Count;
+        await MoverBien(admin, "PELOTAS", 5, null, a);
+        object Doble(double frente = 0, double reverso = 0)
+        {
+            var fondos = new List<object>();
+            if (frente != 0 || reverso != 0)
+                fondos.Add(new { nivel = 1, posicion = 1, frenteCm = frente, reversoCm = reverso });
+            return Plano(rack: new { tipo = "Rack", acceso = new { pasilloB = 2, fondos } });
+        }
+        version = await GuardarBien(Doble(), false);
+        await using var alcance = api.Services.CreateAsyncScope();
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        var registros = await db.RegistrosAuditoria.Where(r => r.EntidadId == Rack.ToString() && r.Accion == "Cambio")
+            .Select(r => r.DetalleJson).ToListAsync();
+        Assert.Contains(registros, texto => texto.Contains("ConfiguracionMueble", StringComparison.OrdinalIgnoreCase));
+        var leido = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("estanterias")
+            .EnumerateArray().Single(e => e.GetProperty("id").GetGuid() == Rack);
+        Assert.Equal(2, leido.GetProperty("mueble").GetProperty("acceso").GetProperty("pasilloB").GetInt32());
+        lugares = await Activas();
+        Assert.Equal(cantidad, lugares.Count);
+        Assert.Equal(inicial, lugares[a]);
+        Assert.Equal(5m, (await Contenido(a))[articulos["PELOTAS"]]);
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(Doble(45, 16), true)).StatusCode);
+        version = await GuardarBien(Doble(60, 0), false);
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(Doble(0, 60), true)).StatusCode);
+        Assert.Equal(cantidad, (await Activas()).Count);
+        version = await GuardarBien(Doble(35, 20), false);
+        lugares = await Activas();
+        Assert.Equal(cantidad + 1, lugares.Count);
+        var segunda = lugares[b];
+        Assert.NotEqual(inicial, segunda);
+        Assert.Empty(await Contenido(b));
+        var etiquetas = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito/etiquetas")).GetProperty("etiquetas");
+        var etiqueta = etiquetas.EnumerateArray().Single(x => x.GetProperty("codigo").GetString() == b);
+        Assert.Equal("B", etiqueta.GetProperty("cara").GetString());
+        Assert.Equal(2, etiqueta.GetProperty("pasilloB").GetInt32());
+        await MoverBien(admin, "PELOTAS", 2, a, b);
+        Assert.Equal(3m, (await Contenido(a))[articulos["PELOTAS"]]);
+        Assert.Equal(2m, (await Contenido(b))[articulos["PELOTAS"]]);
+        Assert.Equal("stock", await Motivo(await GuardarPlano(Plano(), true)));
+        await MoverBien(admin, "PELOTAS", 2, b, null);
+        version = await GuardarBien(Plano(), true);
+        Assert.False((await Activas()).ContainsKey(b));
+        version = await GuardarBien(Doble(35, 20), true);
+        Assert.Equal(segunda, (await Activas())[b]);
+        Assert.Equal(inicial, (await Activas())[a]);
+    }
+
+    [Fact]
+    public async Task Tramos_conservan_claves_y_protegen_stock()
+    {
+        if (!datos.Disponible) return;
+        const string a = "P01-E01-N01", b = "P01-E01-T02-N01-C02";
+        var inicial = lugares[a];
+        await MoverBien(admin, "PELOTAS", 5, null, a);
+        var p = JsonSerializer.SerializeToNode(Plano())!;
+        var rack = p["estanterias"]![0]!;
+        rack["distribucion"] = JsonSerializer.SerializeToNode(new
+        {
+            ajustes = Array.Empty<object>(),
+            tramos = new object[] { new { largoM = 0.7 }, new { niveles = 4, divisiones = new Dictionary<int, int> { [1] = 2 } } }
+        });
+        version = await GuardarBien(p, false);
+        lugares = await Activas();
+        Assert.Equal(inicial, lugares[a]);
+        Assert.Contains(b, lugares.Keys);
+        await MoverBien(admin, "PELOTAS", 2, a, b);
+        var uniforme = p.DeepClone();
+        uniforme["estanterias"]![0]!["distribucion"] = JsonSerializer.SerializeToNode(new { ajustes = Array.Empty<object>() });
+        Assert.Equal("stock", await Motivo(await GuardarPlano(uniforme, true)));
+        Assert.Equal(2m, (await Contenido(b))[articulos["PELOTAS"]]);
+        rack["distribucion"]!["tramos"]![0]!["largoM"] = 2;
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(p, true)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Nichos_preservan_saldos_y_rechazan_dividir_o_unir_ocupados()
+    {
+        if (!datos.Disponible) return;
+        const string codigo = "P01-E02-N01-C01";
+        var id = lugares[codigo];
+        await MoverBien(admin, "PELOTAS", 3, null, codigo);
+        var plano = JsonSerializer.SerializeToNode(Plano())!;
+        var m = plano["estanterias"]![1]!;
+        var lista = new List<object>();
+        for (int n = 1; n <= 2; n++)
+            for (int p = 1; p <= 3; p++)
+                lista.Add(new { nivel = n, posicion = p, x = (p - 1) * 55, z = (n - 1) * 60, ancho = 55, alto = 60 });
+        void Configurar(int ultimo = 0) => m["distribucion"] = JsonSerializer.SerializeToNode(new { ajustes = Array.Empty<object>(), nichos = lista, ultimoNicho = ultimo });
+        Configurar();
+        version = await GuardarBien(plano, true);
+        Assert.Equal(id, (await Activas())[codigo]);
+        lista[0] = new { nivel = 1, posicion = 1, x = 0, z = 0, ancho = 53, alto = 60 };
+        Configurar();
+        version = await GuardarBien(plano, true);
+        Assert.Equal(id, (await Activas())[codigo]);
+        lista.Add(new { nivel = 21, posicion = 1, x = 0, z = 0, ancho = 25, alto = 60 });
+        Configurar(2);
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(plano, true)).StatusCode);
+        lista.RemoveAt(0);
+        lista.Add(new { nivel = 21, posicion = 2, x = 25, z = 0, ancho = 30, alto = 60 });
+        Configurar(2);
+        Assert.Equal("stock", await Motivo(await GuardarPlano(plano, true)));
+        lista.RemoveAt(0);
+        lista.RemoveAt(lista.Count - 1);
+        lista[^1] = new { nivel = 21, posicion = 1, x = 0, z = 0, ancho = 110, alto = 60 };
+        Configurar(2);
+        Assert.Equal("stock", await Motivo(await GuardarPlano(plano, true)));
+        Assert.Equal(3m, (await Contenido(codigo))[articulos["PELOTAS"]]);
+    }
 
     private Task<HttpResponseMessage> GuardarPlano(object plano, bool confirmar)
     {
@@ -108,7 +243,11 @@ public sealed class StockTests : IAsyncLifetime
     private Task<HttpResponseMessage> Mover(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false, Guid? idLectura = null) =>
         c.PostAsJsonAsync("/api/stock/movimientos", new
         {
-            articuloId = articulos[articulo], cantidad, desdeId = desde is null ? (Guid?)null : lugares[desde], haciaId = hacia is null ? (Guid?)null : lugares[hacia], otroArticulo,
+            articuloId = articulos[articulo],
+            cantidad,
+            desdeId = desde is null ? (Guid?)null : lugares[desde],
+            haciaId = hacia is null ? (Guid?)null : lugares[hacia],
+            otroArticulo,
             idLectura,
         });
 
@@ -384,8 +523,13 @@ public sealed class StockTests : IAsyncLifetime
             var yo = await db.Usuarios.Where(u => u.NombreUsuario == "armador-desh").Select(u => u.Id).SingleAsync();
             var m = new Movimiento
             {
-                FechaHora = DateTimeOffset.UtcNow.AddMinutes(-11), UsuarioId = yo, Usuario = "armador-desh", ArticuloId = articulos["PELOTAS"], Cantidad = 1,
-                HaciaId = lugares["P01-E01-N03"], Motivo = MotivoMovimiento.Guardar,
+                FechaHora = DateTimeOffset.UtcNow.AddMinutes(-11),
+                UsuarioId = yo,
+                Usuario = "armador-desh",
+                ArticuloId = articulos["PELOTAS"],
+                Cantidad = 1,
+                HaciaId = lugares["P01-E01-N03"],
+                Motivo = MotivoMovimiento.Guardar,
             };
             db.Movimientos.Add(m);
             await db.SaveChangesAsync();

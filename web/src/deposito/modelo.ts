@@ -1,4 +1,6 @@
-import { perimetro, preparar } from './perimetro'
+import { esquinas, rectanguloDe, seSuperponen } from './huellas'
+import { adicionales } from './acceso'
+import { EPS, perimetro, preparar } from './perimetro'
 import { almacena, copiarMueble, type Configuracion } from './mobiliario'
 import type { Distribucion } from './modulosRack'
 import { errorContorno, quedaFuera } from './contorno'
@@ -98,9 +100,10 @@ const dos = (n: number) => String(n).padStart(2, '0')
 export const codigoEstanteria = (e: Pick<Estanteria, 'pasillo' | 'numero'>) => `P${dos(e.pasillo)}-E${dos(e.numero)}`
 
 /** El mismo formato que genera la API: nivel 1 abajo, y la posición sólo si el nivel tiene más de una. */
-export function codigoUbicacion(e: Pick<Estanteria, 'pasillo' | 'numero' | 'posicionesPorNivel'>, nivel: number, posicion: number): string {
-  const base = `${codigoEstanteria(e)}-N${dos(nivel)}`
-  return e.posicionesPorNivel > 1 ? `${base}-C${dos(posicion)}` : base
+export function codigoUbicacion(e: Pick<Estanteria, 'pasillo' | 'numero' | 'posicionesPorNivel'>, nivel: number, posicion: number, segunda = false): string {
+  const tramo = Math.floor(posicion / 100)
+  const base = `${codigoEstanteria(e)}${tramo ? '-T'+dos(tramo+1) : ''}-${segunda ? 'B' : 'N'}${dos(nivel)}`
+  return tramo || posicion > 1 || e.posicionesPorNivel > 1 ? `${base}-C${dos(posicion%100)}` : base
 }
 
 /** Redondea a la grilla de 10 cm, sin arrastrar errores de coma flotante. */
@@ -110,37 +113,7 @@ export const normalizarGiro = (grados: number) => Math.round((((grados % 360) + 
 
 export interface Punto { x: number; y: number }
 
-/** Las cuatro esquinas, giradas sobre el centro. */
-export function esquinas(r: Rectangulo): Punto[] {
-  const a = (r.rotacion * Math.PI) / 180
-  const [cos, sin] = [Math.cos(a), Math.sin(a)]
-  const [mx, my] = [r.ancho / 2, r.largo / 2]
-  return [[-mx, -my], [mx, -my], [mx, my], [-mx, my]].map(([dx, dy]) => ({ x: r.x + dx! * cos - dy! * sin, y: r.y + dx! * sin + dy! * cos }))
-}
-
-/** La estantería como rectángulo: el ancho es el frente y el largo, la profundidad. */
-export const rectanguloDe = (e: Estanteria): Rectangulo => ({ x: e.x, y: e.y, ancho: e.ancho, largo: e.profundidad, rotacion: e.rotacion })
-
-/**
- * Si dos rectángulos girados se pisan (ejes separadores). Tocarse por un borde no cuenta: dos estanterías pegadas lomo
- * con lomo están bien.
- */
-export function seSuperponen(a: Rectangulo, b: Rectangulo, tolerancia = 0.005): boolean {
-  const pa = esquinas(a)
-  const pb = esquinas(b)
-  for (const poligono of [pa, pb]) {
-    for (let i = 0; i < 4; i++) {
-      const p1 = poligono[i]!
-      const p2 = poligono[(i + 1) % 4]!
-      const eje = { x: p2.y - p1.y, y: p1.x - p2.x }
-      const largo = Math.hypot(eje.x, eje.y)
-      const proyectar = (ps: Punto[]) => ps.map((p) => (p.x * eje.x + p.y * eje.y) / largo)
-      const [ra, rb] = [proyectar(pa), proyectar(pb)]
-      if (Math.max(...ra) <= Math.min(...rb) + tolerancia || Math.max(...rb) <= Math.min(...ra) + tolerancia) return false
-    }
-  }
-  return true
-}
+export { esquinas, rectanguloDe, seSuperponen, penetracion } from './huellas'
 
 /** Si algo de la pieza queda fuera del depósito. Con contorno se mira la superficie, no sólo las esquinas; tocar la pared no cuenta. */
 export function fueraDelPlano(r: Rectangulo, plano: Pick<DatosPlano, 'ancho' | 'largo' | 'contorno'>, tolerancia = 0.005): boolean {
@@ -177,7 +150,7 @@ export function avisos(d: Documento): Aviso[] {
       if (u.der <= v.izq) break
       if (u.max <= v.min || v.max <= u.min) continue
       const a = u.e, b = v.e
-      if (seSuperponen(rectanguloDe(a), rectanguloDe(b)))
+      if (seSuperponen(rectanguloDe(a), rectanguloDe(b), EPS))
         lista.push({ tipo: 'superpuestas', texto: `${codigoEstanteria(a)} y ${codigoEstanteria(b)} se superponen.`, ids: [a.id, b.id] })
     }
   const planta = perimetro(d.plano)
@@ -199,7 +172,7 @@ export function numeroLibre(estanterias: Estanteria[], pasillo: number, desde = 
 /** Avanza sobre el frente de la estantería (su eje X girado). */
 export function desplazar(e: Estanteria, distancia: number): Punto {
   const a = (e.rotacion * Math.PI) / 180
-  return { x: ajustar(e.x + distancia * Math.cos(a), 0.001), y: ajustar(e.y + distancia * Math.sin(a), 0.001) }
+  return { x: e.x + distancia * Math.cos(a), y: e.y + distancia * Math.sin(a) }
 }
 
 /**
@@ -229,7 +202,16 @@ export function calibrar(croquis: { x: number; y: number; escala: number }, p1: 
   return { escala, x: p1.x - px.x * escala, y: p1.y - px.y * escala }
 }
 
-export const ubicacionesDe = (e: Pick<Estanteria, 'niveles' | 'posicionesPorNivel' | 'mueble'>) => almacena(e) ? e.niveles * e.posicionesPorNivel : 0
+export function ubicacionesDe(e: Pick<Estanteria,'niveles'|'posicionesPorNivel'|'mueble'|'distribucion'>) {
+  if (!almacena(e)) return 0
+  if (e.distribucion?.nichos) return e.distribucion.nichos.length
+  let total = adicionales(e)
+  for (const t of e.distribucion?.tramos ?? [{}]) {
+    for (let nivel=1; nivel <= (t.niveles ?? e.niveles); nivel++)
+      total += t.divisiones?.[nivel] ?? e.posicionesPorNivel
+  }
+  return total
+}
 
 export function nuevoId(): string {
   // randomUUID existe sólo con https o en localhost; desde una tablet en la red local puede faltar.

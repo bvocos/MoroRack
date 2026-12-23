@@ -33,6 +33,9 @@ public static class EtiquetasEndpoints
         var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
         var sectores = await db.Sectores.AsNoTracking().ToDictionaryAsync(s => s.Id, s => s.Nombre, ct);
         var estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).ToDictionaryAsync(e => e.Id, ct);
+        var personalizados = estanterias.Values.Where(e => DistribucionRack.Leer(e.DistribucionInterna)?.Nichos != null)
+            .Select(e => e.Id).ToHashSet();
+        var accesos = estanterias.ToDictionary(p => p.Key, p => Mobiliario.Leer(p.Value.ConfiguracionMueble)?.Acceso);
         var zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).ToDictionaryAsync(z => z.Id, ct);
         var ubicaciones = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo).ToListAsync(ct);
         return Results.Ok(new
@@ -41,15 +44,30 @@ public static class EtiquetasEndpoints
             etiquetas = ubicaciones.Select(u =>
             {
                 var e = u.EstanteriaId is { } ide ? estanterias.GetValueOrDefault(ide) : null;
+                var acceso = e is null ? null : accesos[e.Id];
                 var z = u.ZonaId is { } idz ? zonas.GetValueOrDefault(idz) : null;
                 return new
                 {
-                    u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion,
-                    pasillo = e?.Pasillo, numero = e?.Numero, niveles = e?.Niveles, posiciones = e?.PosicionesPorNivel,
+                    u.Id,
+                    u.Codigo,
+                    u.EstanteriaId,
+                    u.ZonaId,
+                    u.Nivel,
+                    nicho = e != null && personalizados.Contains(e.Id),
+                    posicion = u.Posicion % 100,
+                    tramo = u.Posicion / 100 + 1,
+                    cara = acceso?.Cara(u.Nivel, u.Posicion, u.CaraB),
+                    pasilloB = acceso?.PasilloB,
+                    pasillo = e?.Pasillo,
+                    numero = e?.Numero,
+                    niveles = e?.Niveles,
+                    posiciones = e?.PosicionesPorNivel,
                     sector = e?.SectorId is { } ids ? sectores.GetValueOrDefault(ids) : null,
                     zona = z?.Nombre,
                     // Pendiente: nunca se imprimió, o la pegada tiene un código viejo.
-                    impresa = u.CodigoImpreso == u.Codigo, u.CodigoImpreso, u.ImpresaEn,
+                    impresa = u.CodigoImpreso == u.Codigo,
+                    u.CodigoImpreso,
+                    u.ImpresaEn,
                 };
             }),
         });
@@ -86,8 +104,13 @@ public static class EtiquetasEndpoints
         if (marcadas.Count > 0)
             db.RegistrosAuditoria.Add(new RegistroAuditoria
             {
-                FechaHora = ahora, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
-                Accion = "Impresas", Entidad = "Etiquetas", EntidadId = "", Descripcion = $"{marcadas.Count} etiquetas impresas",
+                FechaHora = ahora,
+                UsuarioId = persona.IdUsuario(),
+                Usuario = persona.FindFirstValue("usuario") ?? "",
+                Accion = "Impresas",
+                Entidad = "Etiquetas",
+                EntidadId = "",
+                Descripcion = $"{marcadas.Count} etiquetas impresas",
                 DetalleJson = JsonSerializer.Serialize(new { codigos = marcadas }),
             });
         await db.SaveChangesAsync(ct);

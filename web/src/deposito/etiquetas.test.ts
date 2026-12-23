@@ -37,7 +37,7 @@ describe('Code 128', () => {
         codigoUbicacion(e, Math.floor(i / e.posicionesPorNivel) + 1, (i % e.posicionesPorNivel) + 1))),
       ...d.zonas.map((z) => z.codigo),
       ...Object.values(ZONAS).map((z) => `${z.codigo}-2`),
-      CODIGO_MAS_LARGO, 'P01-E01-N01', 'ZONA-DE-20-LETRAS-X1',
+      CODIGO_MAS_LARGO, 'P01-E01-N01', 'P01-E01-B01', 'P99-E99-B20-C99', 'ZONA-DE-20-LETRAS-X1',
     ]
     expect(codigos.length).toBeGreaterThan(150)
     for (const codigo of codigos) expect(leer(codigo)).toBe(codigo)

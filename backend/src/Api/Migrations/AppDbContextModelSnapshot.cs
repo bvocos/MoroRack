@@ -856,6 +856,9 @@ namespace Api.Migrations
                     b.Property<bool>("Activa")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("CaraB")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Codigo")
                         .IsRequired()
                         .HasColumnType("citext");
@@ -890,7 +893,7 @@ namespace Api.Migrations
                     b.HasIndex("ZonaId")
                         .IsUnique();
 
-                    b.HasIndex("EstanteriaId", "Nivel", "Posicion")
+                    b.HasIndex("EstanteriaId", "Nivel", "Posicion", "CaraB")
                         .IsUnique();
 
                     b.ToTable("Ubicaciones", null, t =>

@@ -178,7 +178,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         {
             u.ToTable("Ubicaciones");
             u.HasIndex(x => x.Codigo).IsUnique().HasFilter("\"Activa\"");
-            u.HasIndex(x => new { x.EstanteriaId, x.Nivel, x.Posicion }).IsUnique();
+            u.HasIndex(x => new { x.EstanteriaId, x.Nivel, x.Posicion, x.CaraB }).IsUnique();
             u.HasIndex(x => x.ZonaId).IsUnique();
             u.HasOne<Estanteria>().WithMany().HasForeignKey(x => x.EstanteriaId).OnDelete(DeleteBehavior.Restrict);
             u.HasOne<Zona>().WithMany().HasForeignKey(x => x.ZonaId).OnDelete(DeleteBehavior.Restrict);
@@ -221,10 +221,14 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             if (cambios.Count == 0) continue;
             RegistrosAuditoria.Add(new RegistroAuditoria
             {
-                FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
+                FechaHora = DateTimeOffset.UtcNow,
+                UsuarioId = persona.IdUsuario(),
+                Usuario = persona.FindFirstValue("usuario") ?? "",
                 Accion = entrada.State switch { EntityState.Added => "Alta", EntityState.Modified => "Cambio", _ => "Baja" },
-                Entidad = entrada.Metadata.ClrType.Name, EntidadId = entrada.Entity.Id.ToString(),
-                Descripcion = entrada.Entity.Etiqueta, DetalleJson = JsonSerializer.Serialize(cambios, Json),
+                Entidad = entrada.Metadata.ClrType.Name,
+                EntidadId = entrada.Entity.Id.ToString(),
+                Descripcion = entrada.Entity.Etiqueta,
+                DetalleJson = JsonSerializer.Serialize(cambios, Json),
             });
         }
     }

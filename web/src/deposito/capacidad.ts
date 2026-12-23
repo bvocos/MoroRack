@@ -1,4 +1,6 @@
-import { distribuir, type Rack } from './modulosRack'
+import { accesoDe, regionesDe } from './acceso'
+import type { Estanteria } from './modelo'
+import { tramosDe, type Rack } from './modulosRack'
 export function medidaPositiva(texto: string) {
   const s = texto.trim().replace(',', '.')
   const valor = Number(s)
@@ -11,11 +13,37 @@ function enteras(disponible: number, medida: number) {
   return Math.floor(n + n * Number.EPSILON * 2)
 }
 
-export function capacidad(e: Rack & { profundidad: number }, ancho: string, fondo: string, altura = '', nivel = 1, posicion = 1) {
-  const { niveles, avisos } = distribuir(e)
+interface Estimacion {
+  error?: string
+  anchoPosicion?: number
+  porCara?: { cara: string; cantidad: number }[]
+  resultado?: { porFila: number; filas: number; posicion: number; nivel: number; total: number }
+}
+
+export function capacidad(e: Rack & Pick<Estanteria, 'profundidad' | 'mueble'>, ancho: string, fondo: string, altura = '', nivel = 1, posicion = 1, indice = 0): Estimacion {
+  const nichos=e.distribucion?.nichos
+  if(nichos) {
+    const actual=nichos[indice] ?? nichos[0]!
+    const anchoPosicion=actual.ancho
+    if (![ancho,fondo,altura].some(v=>v.trim())) return {anchoPosicion}
+    const frente=medidaPositiva(ancho)
+    const profundidad=fondo.trim()?medidaPositiva(fondo):null
+    const alto=altura.trim()?medidaPositiva(altura):null
+    if (!frente || (fondo.trim()&&!profundidad) || (altura.trim()&&!alto)) return {error:'Ingresá medidas positivas en cm.'}
+    const filas=profundidad?enteras(e.profundidad*100,profundidad):1
+    const porAncho=(n:typeof actual)=>alto && n.alto<alto?0:enteras(n.ancho,frente)
+    const total=nichos.reduce((s,n)=>s+porAncho(n)*filas,0)
+    const porFila=porAncho(actual)
+    if (!Number.isSafeInteger(total)) return {error:'La cantidad supera la precisión de la calculadora.'}
+    return {anchoPosicion,resultado:{porFila,filas,posicion:porFila*filas,nivel:porFila*filas,total}}
+  }
+  const tramos = tramosDe(e)
+  const avisos = tramos.flatMap(t => t.avisos)
+  const niveles = (tramos[indice] ?? tramos[0]!).niveles
+  posicion += indice*100
   if (avisos.length) return { error: 'Corregí la distribución para calcular la capacidad.' }
   const seleccionado = niveles[nivel - 1] ?? niveles[0]!
-  const celda = seleccionado.espacios[posicion - 1] ?? seleccionado.espacios[0]!
+  const celda = seleccionado.espacios[posicion%100 - 1] ?? seleccionado.espacios[0]!
   const anchoPosicion = celda.anchoCm
   if (![ancho, fondo, altura].some(s => s.trim())) return { anchoPosicion }
   const frente = medidaPositiva(ancho)
@@ -23,13 +51,18 @@ export function capacidad(e: Rack & { profundidad: number }, ancho: string, fond
   const alto = altura.trim() ? medidaPositiva(altura) : null
   if (!frente || (fondo.trim() && !profundidad) || (altura.trim() && !alto))
     return { anchoPosicion, error: 'Ingresá el ancho y medidas positivas en cm.' }
-  const filas = profundidad === null ? 1 : enteras(e.profundidad * 100, profundidad)
+  const regiones = regionesDe(e)
+  const filasDe = (n: number, i: number) => profundidad === null ? 1 :
+    regiones(n, i).reduce((s, r) => s + enteras(r.cm, profundidad), 0)
+  const filas = filasDe(seleccionado.nivel, posicion)
   const porFrente = (c: typeof celda) => alto && alto > c.alturaCm ? 0 : enteras(c.anchoCm, frente)
-  const porNivel = (n: typeof seleccionado) => n.espacios.reduce((s,c) => s + porFrente(c) * filas, 0)
-  const total = niveles.reduce((s,n) => s + porNivel(n), 0)
+  const porNivel = (n: typeof seleccionado, tramo = indice) => n.espacios.reduce((s,c,i) => s + porFrente(c) * filasDe(n.nivel, tramo*100+i+1), 0)
+  const total = tramos.reduce((a,t) => a+t.niveles.reduce((s,n) => s + porNivel(n,t.indice),0),0)
   if (!Number.isSafeInteger(total)) return { anchoPosicion, error: 'La cantidad supera la precisión de la calculadora.' }
-  if (alto && niveles.every(n => n.espacios.every(c => alto > c.alturaCm)))
+  if (alto && tramos.flatMap(t=>t.niveles).every(n => n.espacios.every(c => alto > c.alturaCm)))
     return { anchoPosicion, error: 'La caja supera la altura útil. Entran 0 unidades.' }
   const porFila = porFrente(celda)
-  return { anchoPosicion, resultado: { porFila, filas, posicion: porFila * filas, nivel: porNivel(seleccionado), total } }
+  const porCara = accesoDe(e) && profundidad ? regiones(seleccionado.nivel, posicion)
+    .map(r => ({ cara: r.cara, cantidad: porFila * enteras(r.cm, profundidad) })) : null
+  return { anchoPosicion, ...(porCara ? { porCara } : {}), resultado: { porFila, filas, posicion: porFila * filas, nivel: porNivel(seleccionado), total } }
 }

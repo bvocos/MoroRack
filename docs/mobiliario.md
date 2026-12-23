@@ -63,10 +63,86 @@ La migración agrega una columna opcional citext a Estanterias. El JSON usa nomb
 4. Reutilizar una familia de geometría cuando sea posible. Para una familia nueva registrar su constructor en muebles3d.ts, adaptar MuebleSvg y definir la geometría de las ubicaciones si las genera.
 5. Probar duplicación, rotación, medidas extremas, persistencia y generación de ubicaciones. Verificar que editar el dibujo no cambie identificadores. Para tipos sin almacenamiento exigir cero ubicaciones también en la API.
 
-## Verificación y límites
+## Acceso al mobiliario en racks metálicos
+
+El acceso simple es el valor histórico. En Depósito seleccioná un rack y elegí **Doble acceso**. A es el frente original, sobre el eje Y local positivo. B es el reverso azul. El pasillo B empieza con el mismo número que A y se puede cambiar sin renumerar el rack. La referencia de las posiciones se mantiene de izquierda a derecha mirando desde A, incluso al girar el rack.
+
+Cada posición se comparte por defecto. Hay una ubicación, una etiqueta y un saldo, accesibles por ambos lados. En 3D buscá su código y usá **Ver desde A** o **Ver desde B**. El color y las cajas del visor indican accesos y regiones ilustrativas. No miden existencias.
+
+Para reservar profundidades, elegí nivel y espacio. **Todo el nivel** aplica la propuesta a cada posición, reemplazando asignaciones individuales de ese nivel. Ingresá ambas medidas en centímetros y pulsá **Aplicar asignación**. Revisá el resumen y guardá. Los valores escritos todavía sin aplicar son un borrador que se descarta al cambiar de selección.
+
+| Fondo A | Fondo B | Libre en 120 cm | Resultado |
+| --- | --- | --- | --- |
+| Sin asignación | Sin asignación | Sin reserva | Una ubicación compartida con los 120 cm disponibles |
+| 70 | 40 | 10 | Dos ubicaciones con 70 y 40 cm |
+| 120 | 0 | 0 | Una ubicación exclusiva A |
+| 0 | 120 | 0 | Una ubicación exclusiva B con el identificador original |
+
+El fondo útil coincide con la profundidad exterior porque el modelo no registra pérdidas por estructura. La capacidad con fondo de caja suma las filas enteras que caben en cada reserva por separado. El espacio libre queda fuera del cálculo. Sin fondo de caja se considera una fila por posición física. No se deduce la ocupación real a partir del stock.
+
+**Compartir desde ambas caras** devuelve la posición o el nivel seleccionado al modo compartido. **Acceso simple** retira las asignaciones del rack completo. Si desaparecen ubicaciones se usa la confirmación del editor y se bloquea la baja con saldo. Si una ubicación exclusiva conserva su código pero cambia directamente al lado opuesto con saldo, la API también bloquea el cambio. Al separar una compartida, todo su saldo sigue en la ubicación original A y la nueva B empieza vacía. El traslado se registra en Stock.
+
+### Persistencia y códigos
+
+La configuración opcional se guarda en ConfiguracionMueble como acceso con pasilloB y fondos por nivel y posición. Los racks históricos sin configuración siguen funcionando. El lector, las etiquetas y el índice de búsqueda 3D usan el código original P01-E01-N02-C03 para la ubicación principal y P01-E01-B02-C03 para la secundaria. En niveles de una posición se omite C. El prefijo identifica la estructura. El pasillo operativo B se muestra por separado.
+
+La migración 20261223145525_CaraUbicacion añade Ubicaciones.CaraB con valor inicial falso y amplía la clave única de rack, nivel y posición. Solo la segunda ubicación independiente lleva ese indicador. Las zonas conservan su índice. El plan de ubicaciones reactiva los mismos identificadores al volver a separar. Se mantienen las mismas transacciones, auditoría y movimientos. Respaldá la base antes de actualizar. El índice anterior no admite dos registros de una misma posición, incluso inactivos. No reviertas la migración con ubicaciones B existentes.
+
+### Archivos de doble acceso
+
+- En web/src/deposito, AccesoMueble.vue y acceso.ts definen la edición y las regiones. mobiliario.ts, modelo.ts, capacidad.ts, perimetro.ts y redimension.ts integran configuración, recuentos, estimaciones y restricciones.
+- MuebleSvg.vue, escena.ts, muebles3d.ts y Vista3D.vue representan el rack y sus accesos. etiquetas.ts, views/EtiquetasView.vue y views/DepositoView.vue muestran y filtran los códigos.
+- En backend/src/Api, Features/Deposito/AccesoRack.cs, Mobiliario.cs, CodigosUbicacion.cs, PlanoEndpoints.cs y EtiquetasEndpoints.cs implementan el contrato, generación y validación. Features/Stock/StockEndpoints.cs añade la referencia operativa a la ficha existente.
+- Shared/Database/EntidadesDeposito.cs y AppDbContext.cs incorporan la clave de cara. Migrations contiene 20261223145525_CaraUbicacion.cs, su diseñador y AppDbContextModelSnapshot.cs.
+- Las pruebas específicas están en acceso.test.ts, etiquetas.test.ts, web/e2e/acceso.spec.ts y backend/tests/Api.Tests/StockTests.cs.
+
+## Redimensionamiento en planta
+
+Seleccioná un mueble en 2D. Los cuatro controles laterales cambian una dimensión y los de las esquinas cambian las dos. El punto naranja indica qué parte queda fija. Arrastrar desde el interior mueve la pieza. Escape cancela el gesto. Al soltar, el cambio se puede deshacer o rehacer en un paso. Usá Guardar para persistirlo.
+
+En el panel, el selector de nueve posiciones usa los ejes propios del mueble. Si el extremo izquierdo local está contra una pared, elegí Central izquierda y editá Largo total. Para ampliar hacia el frente, fijá Superior central. El centro es la opción inicial al cambiar de selección. Los controles del plano toman el punto opuesto durante el gesto y conservan la elección numérica para la próxima edición.
+
+El arrastre usa incrementos de un centímetro respecto del tamaño inicial, con contacto continuo en el límite y un máximo de 50 metros por eje. El campo numérico mantiene la precisión manual y rechaza medidas inválidas. El ajuste magnético se aplica al ampliar hacia una pared. Desactivarlo conserva las restricciones físicas.
+
+La función prepararTamano en redimension.ts usa aPlano para transformar ambos sentidos del giro y calcula el nuevo centro a partir de la diferencia de dimensiones. En gestos mixtos se resuelve primero la reducción. Con el punto fijo, las huellas de una ampliación son anidadas y el primer contacto se obtiene por bisección. Se intenta completar cada eje libre por separado.
+
+Se comparte la misma previsualización entre el SVG, las propiedades y la capacidad. El documento recibe solo los cambios de centro, largo y profundidad al confirmar. Los niveles, ajustes de espacios, códigos y asignaciones de stock se conservan. La vista 3D toma el documento confirmado. La API valida el perímetro y los cuatro ejes separadores de cada par candidato dentro del flujo habitual de guardado. No se requiere migración.
+
+Las pruebas de geometría están en redimension.test.ts y las de historial, cancelación y stock en e2e/plano.spec.ts. Ejecutá npm test y npm run build desde web. La suite npm run test:e2e requiere PostgreSQL de prueba, OpenSSL y un navegador compatible con Playwright.
+
+## Verificación y límites de la versión inicial
 
 - Vitest superó 75 pruebas de 12 archivos. vue-tsc y Vite compilaron correctamente. No hay un script de lint de frontend configurado. Vite avisó sobre paquetes de más de 500 kB.
 - .NET superó 91 pruebas en Debug y 91 en Release contra PostgreSQL 17 temporal. El build Release terminó sin errores ni advertencias. dotnet format verificó los archivos C# editados y EF confirmó que el modelo coincide con la migración.
 - Chrome con Playwright usó la interfaz de 5175 y redirigió las solicitudes de API a la instancia temporal en 5316. Se crearon los cuatro tipos, se editó un nicho con decimales, se personalizó y giró la mesa, se duplicó, se eliminó la copia y se guardó y recargó el plano. Se verificaron los mismos 50 identificadores de ubicación después de quitar la mesa duplicada y cambiar la visibilidad de los cajones. También se probó seleccionar la mesa en 3D y arrastrarla en 2D. El ensayo no escribió el plano habitual.
-- El visor representa una rejilla de filas y columnas con medidas por celda. No fusiona nichos ni soporta todavía cantidades distintas de columnas por fila. Mostrar cajones opera por mueble. No equivale a inventario ni a ocupación real.
+- El modo uniforme y el mueble para cajones conservan su rejilla. La opción de mostrar cajones sigue siendo ilustrativa. El mueble modular admite también nichos personalizados.
 - Los elementos comparten la numeración y los límites de pasillo de la entidad histórica. Si se incorporan muchas piezas operativas sin almacenamiento, convendrá separar su numeración de la de estanterías. Los frentes acanalados usan varias instancias por cajón y falta medir rendimiento con el máximo de ubicaciones. No se probó el flujo en dispositivos móviles físicos.
+
+## Tramos de racks metálicos
+
+Seleccioná **Personalizar por tramo** para partir del diseño actual. Indicá la cantidad y elegí un tramo por número o por su borde en la vista frontal. El borde naranja muestra el tramo seleccionado. Hacé clic en una bandeja para editar el nivel completo o en una celda para editar un espacio. El nivel 1 queda abajo. Las alturas en centímetros se acumulan desde la base. La profundidad y el exterior pertenecen al rack completo.
+
+Los largos explícitos en metros se descuentan del largo exterior. Los tramos automáticos se reparten el resto. Si todos son fijos puede quedar largo libre. Las dimensiones incompatibles se señalan y se bloquea el guardado personalizado. Los espesores de dibujo no descuentan capacidad. Los controles globales son valores heredados. Restablecer un tramo recupera la distribución de base. Copiar y aplicar a todos incluyen las medidas y divisiones, manteniendo las asignaciones operativas de acceso en sus ubicaciones.
+
+La propiedad opcional distribucion.tramos se serializa en DistribucionInterna. Cada elemento puede definir largoM, niveles, divisiones por nivel y ajustes. La ausencia de tramos conserva el modo uniforme. Para volver a uniforme se envía la distribución con tramos nulo. Los clientes deben reenviar la distribución al editar un rack personalizado. Se agregan y retiran tramos por el extremo final. No hay reordenamiento.
+
+La clave de ubicación conserva el identificador del mueble, nivel, posición y cara. La posición interna es 100 por el índice de tramo desde cero más la posición local de 1 a 99. Los fondos usan la misma clave. El primer tramo conserva la nomenclatura anterior. Los siguientes agregan T02 a T99, por ejemplo P01-E01-T02-N01-C01. B sustituye a N si hay profundidad separada. Se mantiene el circuito de inventario, etiquetas, auditoría y reactivación. No se requiere migración. Comprobá el ancho de impresión para los códigos extendidos.
+
+Para probar en un rack de ensayo de 6 m, configurá tres tramos con 3, 4 y 2 niveles. Indicá 1,8 m para el central y dejá automáticos los laterales. Deben medir 2,1 m cada uno. Dividí la bandeja inferior central en dos, asignale 60 cm de altura y verificá las vistas y la capacidad. Deshacé, rehacé, guardá y recargá. Una reducción que retire una ubicación ocupada debe exigir mover antes la mercadería.
+
+## Transparencia automática en 3D
+
+La barra de cámara incluye **Transparencia automática**, activada al abrir la vista. Funciona con General, Desde arriba y Por pasillo, independientemente de la visibilidad de las paredes. El mueble seleccionado conserva su aspecto salvo cuando la cámara entra en su volumen. El clic prioriza los objetos visibles detrás del mueble atenuado. Si solo hay piezas atenuadas, el clic recupera la primera. También se puede apagar la opción para seleccionarla.
+
+La detección usa la envolvente orientada de cada mueble, descarta los candidatos alejados del segmento de visión y comprueba nueve rayos acotados al plano del objetivo. Un impacto central o dos periféricos inician la transición. La permanencia de 120 ms evita cambios rápidos al rozar un borde. El volumen es una aproximación que incluye las aberturas. La opción se limita a la sesión del visor y no viaja al servidor.
+
+## Nichos irregulares del mueble modular
+
+1. Seleccioná un modular y pulsá **Personalizar nichos**. El editor parte de las dimensiones útiles actuales. La geometría queda expresada en centímetros desde el borde izquierdo y la base. Las medidas exteriores siguen siendo independientes.
+2. Elegí un nicho naranja en la vista frontal o por código. Los campos de posición y tamaño solo cambian esa abertura. Puede quedar espacio libre. Si la medida invade otra abertura se rechaza y se indica el motivo.
+3. Para redistribuir espacio entre dos vecinos, seleccioná el vecino celeste y arrastrá la línea azul o indicá la coordenada exacta del divisor. Ambas aberturas deben compartir un lado completo.
+4. **Dividir verticalmente** crea dos nichos lado a lado. **Dividir horizontalmente** crea dos nichos uno encima del otro. **Unir nichos** requiere que el resultado sea rectangular. Se mantienen los límites exteriores. Los divisores se dibujan únicamente donde hay bordes.
+5. Cambiar medidas conserva la clave del nicho. Dividir o unir retira las claves involucradas y asigna códigos nuevos. Antes de guardar, mové el stock de las ubicaciones que se retiran y verificá las etiquetas. El editor permite deshacer y rehacer antes de guardar. **Volver a uniforme** recupera la distribución original con sus ajustes y aplica las mismas protecciones de inventario.
+6. Guardá, recargá y buscá el código en 3D. El detalle de stock indica las coordenadas locales. La planta muestra un esquema frontal comprimido dentro de la huella única. Los nichos no suponen que haya cajones.
+
+La lista opcional distribucion.nichos almacena nivel, posicion, x, z, ancho y alto en el JSON existente. Los dos primeros campos forman la clave operativa histórica. N21 a N99 se reservan para altas personalizadas con hasta 99 posiciones por serie. El contador ultimoNicho evita reutilizar claves retiradas. Estos números identifican aberturas y no representan su altura. Se admiten hasta 7821 altas personalizadas acumuladas por mueble. El modo uniforme conserva sus límites originales. No se migran muebles al cargar ni se generan tablas nuevas.

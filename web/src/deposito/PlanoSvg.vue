@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import ControlesTamano from './ControlesTamano.vue'
+import { anclas, centro as anclaCentral, opuesta, type Ancla, type PreviaTamano } from './redimension'
 import MuebleSvg from './MuebleSvg.vue'
 import { adentro, formaDelPlano, largosDeParedes } from './contorno'
 import { ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from './modelo'
@@ -10,6 +12,8 @@ import { ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from
  */
 import type { PreviaMovimiento } from './movimiento'
 const props = withDefaults(defineProps<{
+  tamano?: PreviaTamano | null
+  ancla?: Ancla
   movimiento?: PreviaMovimiento | null
   documento: Documento
   nivelVisible?: number
@@ -29,6 +33,9 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   seleccionar: [id: string | null]
+  iniciarTamano: [fija: Ancla]
+  cambiarTamano: [delta: Punto]
+  terminarTamano: [confirmar: boolean]
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
   arrastreFin: [id: string, movido: boolean]
@@ -42,6 +49,12 @@ const emit = defineEmits<{
 
 const svg = ref<SVGSVGElement | null>(null)
 const vista = reactive({ x: -1, y: -1, w: 12, h: 8 })
+// Mantener accesible la pieza activa aunque cubra otra en el borrador.
+const ordenVisual = computed(() => {
+  const piezas = props.documento.estanterias
+  const activa = piezas.find(e => e.id === props.seleccion)
+  return activa && props.editable ? [...piezas.filter(e => e.id !== activa.id), activa] : piezas
+})
 const marcados = computed(() => new Set(props.marcados))
 const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
 const plano = computed(() => props.documento.plano)
@@ -95,7 +108,7 @@ function mostrar(p: Punto) {
   Object.assign(vista, { x: p.x - vista.w / 2, y: p.y - vista.h / 2 })
 }
 
-defineExpose({ encuadrar, centro, mostrar })
+defineExpose({ encuadrar, centro, mostrar, cancelarTamano })
 onMounted(encuadrar)
 watch(() => [plano.value.ancho, plano.value.largo], encuadrar)
 
@@ -114,18 +127,26 @@ function acercar(factor: number, foco: Punto) {
 
 function rueda(e: WheelEvent) {
   e.preventDefault()
+  if (gesto?.tipo === 'tamano') return
   acercar(Math.exp(e.deltaY * 0.0015), aMetros(e))
 }
 
 // Punteros apoyados: uno arrastra o desplaza, dos acercan.
 const punteros = new Map<number, { x: number; y: number }>()
-let gesto: { tipo: 'vertice'; indice: number; movido: boolean; inicio: { x: number; y: number } } | { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean } | { tipo: 'pellizco'; distancia: number } | null = null
+const seleccionada = computed(() => props.tamano?.pieza ?? props.documento.estanterias.find(e => e.id === props.seleccion))
+function cancelarTamano() {
+  if (gesto?.tipo !== 'tamano') return
+  gesto = null
+  emit('terminarTamano', false)
+}
+let gesto: { tipo: 'tamano'; inicio: Punto } | { tipo: 'vertice'; indice: number; movido: boolean; inicio: { x: number; y: number } } | { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean } | { tipo: 'pellizco'; distancia: number } | null = null
 
 function apoyar(e: PointerEvent) {
   if (e.button !== 0 && e.pointerType === 'mouse') return
   svg.value?.setPointerCapture(e.pointerId)
   punteros.set(e.pointerId, { x: e.clientX, y: e.clientY })
   if (punteros.size === 2) {
+    cancelarTamano()
     const [a, b] = [...punteros.values()]
     if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido)
     if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
@@ -143,6 +164,12 @@ function apoyar(e: PointerEvent) {
       return
     }
     if (lado !== null && lado !== undefined) { emit('agregarVertice', Number(lado)); gesto = null; return }
+  }
+  const control = (e.target as Element).closest('[data-tamano]')
+  if (control && props.editable && props.modo === 'normal') {
+    gesto = { tipo: 'tamano', inicio: aMetros(e) }
+    emit('iniciarTamano', opuesta(anclas[Number(control.getAttribute('data-tamano'))]!))
+    return
   }
   const id = (e.target as Element).closest('[data-id]')?.getAttribute('data-id')
   if (props.modo === 'normal' && id) {
@@ -169,6 +196,9 @@ function mover(e: PointerEvent) {
     if (!gesto.movido && Math.hypot(e.clientX - gesto.inicio.x, e.clientY - gesto.inicio.y) < 4) return
     gesto.movido = true
     emit('vertice', gesto.indice, aMetros(e))
+  } else if (gesto?.tipo === 'tamano') {
+    const p = aMetros(e)
+    emit('cambiarTamano', { x: p.x - gesto.inicio.x, y: p.y - gesto.inicio.y })
   } else if (gesto?.tipo === 'pieza') {
     const p = aMetros(e)
     const [dx, dy] = [p.x - gesto.inicio.x, p.y - gesto.inicio.y]
@@ -184,7 +214,9 @@ function mover(e: PointerEvent) {
 }
 
 function soltar(e: PointerEvent) {
+  if (gesto?.tipo === 'tamano' && e.type === 'pointerup') mover(e)
   if (!punteros.delete(e.pointerId)) return
+  if (gesto?.tipo === 'tamano') emit('terminarTamano', e.type === 'pointerup')
   if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido)
   if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
   // Un toque sin desplazar: en modo escala marca el punto; si no, suelta la selección.
@@ -204,7 +236,7 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
   <svg
     ref="svg" class="plano" :class="{ escala: modo === 'escala', contorno: modo === 'contorno', editable }" :viewBox="`${vista.x} ${vista.y} ${vista.w} ${vista.h}`"
     role="img" :aria-label="`Plano de ${plano.nombre}`"
-    @wheel="rueda" @pointerdown="apoyar" @pointermove="mover" @pointerup="soltar" @pointercancel="soltar"
+    @wheel="rueda" @pointerdown="apoyar" @pointermove="mover" @pointerup="soltar" @pointercancel="soltar" @lostpointercapture="soltar"
   >
     <defs>
       <pattern id="grilla-metro" width="1" height="1" patternUnits="userSpaceOnUse">
@@ -234,8 +266,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <text y="0.35" text-anchor="middle" font-size="0.24" fill="#33443e" :transform="`rotate(${-z.rotacion})`">{{ z.codigo }}</text>
     </g>
 
-    <g v-for="e in documento.estanterias" :key="e.id" :data-id="e.id" :transform="transformar(movimiento?.id === e.id ? { ...e, ...movimiento } : e)" class="pieza estanteria" :class="{ elegida: e.id === seleccion, marcada: marcados.has(e.id) }">
-      <MuebleSvg :pieza="e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
+    <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : e)" class="pieza estanteria" :class="{ elegida: e.id === seleccion, marcada: marcados.has(e.id) }">
+      <MuebleSvg :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
     </g>
 
     <g v-if="puntos.length" style="pointer-events: none">
@@ -272,6 +304,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
         <text :y="-trazo * 14" text-anchor="middle" :font-size="trazo * 13" font-weight="700" fill="#1d2a26" style="pointer-events: none">{{ i + 1 }}</text>
       </g>
     </g>
+    <ControlesTamano v-if="seleccionada && editable && modo === 'normal' && !movimiento"
+      :pieza="seleccionada" :pixel="trazo" :fija="tamano?.fija ?? ancla ?? anclaCentral" :previa="tamano" />
   </svg>
 </template>
 

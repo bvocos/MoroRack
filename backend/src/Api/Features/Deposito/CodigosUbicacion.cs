@@ -4,9 +4,9 @@ using Api.Shared.Database;
 namespace Api.Features.Deposito;
 
 /// <summary>Una ubicación que el plano pide que exista. La clave es lo que no cambia aunque cambie el código.</summary>
-public sealed record UbicacionDeseada(Guid? EstanteriaId, Guid? ZonaId, int? Nivel, int? Posicion, string Codigo)
+public sealed record UbicacionDeseada(Guid? EstanteriaId, Guid? ZonaId, int? Nivel, int? Posicion, string Codigo, bool CaraB = false)
 {
-    public (Guid?, Guid?, int?, int?) Clave => (EstanteriaId, ZonaId, Nivel, Posicion);
+    public (Guid?, Guid?, int?, int?, bool) Clave => (EstanteriaId, ZonaId, Nivel, Posicion, CaraB);
 }
 
 /// <summary>
@@ -28,10 +28,30 @@ public static partial class CodigosUbicacion
     /// <summary>Todas las de una estantería, de abajo hacia arriba y de izquierda a derecha.</summary>
     public static IEnumerable<UbicacionDeseada> DeEstanteria(Estanteria e)
     {
-        if (Mobiliario.Leer(e.ConfiguracionMueble)?.Almacena == false) yield break;
-        for (var nivel = 1; nivel <= e.Niveles; nivel++)
-            for (var posicion = 1; posicion <= e.PosicionesPorNivel; posicion++)
-                yield return new UbicacionDeseada(e.Id, null, nivel, posicion, DeEstante(e.Pasillo, e.Numero, nivel, posicion, e.PosicionesPorNivel));
+        var mueble = Mobiliario.Leer(e.ConfiguracionMueble);
+        if (mueble?.Almacena == false) yield break;
+        var separadas = mueble?.Acceso?.Fondos.Where(f => f.Separado()).Select(f => (f.Nivel, f.Posicion)).ToHashSet();
+        var distribucion = DistribucionRack.Leer(e.DistribucionInterna);
+        if (distribucion?.Nichos is { } nichos)
+        {
+            foreach (var n in nichos)
+                yield return new(e.Id, null, n.Nivel, n.Posicion,
+                    DeEstante(e.Pasillo, e.Numero, n.Nivel, n.Posicion, Math.Max(n.Posicion, e.PosicionesPorNivel)));
+            yield break;
+        }
+        var tramos = distribucion?.Tramos;
+        for (var i = 0; i < (tramos?.Count ?? 1); i++)
+        for (var nivel = 1; nivel <= (tramos?[i].Niveles ?? e.Niveles); nivel++)
+            for (var p = 1; p <= (tramos?[i].Cantidad(nivel, e.PosicionesPorNivel) ?? e.PosicionesPorNivel); p++)
+            {
+                // Bloques de 99 posiciones, sin cambiar la clave histórica del primer tramo.
+                var posicion = i * 100 + p;
+                var codigo = i == 0 ? DeEstante(e.Pasillo, e.Numero, nivel, p, Math.Max(p, e.PosicionesPorNivel))
+                    : $"{DeEstanteria(e.Pasillo, e.Numero)}-T{i + 1:00}-N{nivel:00}-C{p:00}";
+                yield return new UbicacionDeseada(e.Id, null, nivel, posicion, codigo);
+                if (separadas?.Contains((nivel, posicion)) == true)
+                    yield return new UbicacionDeseada(e.Id, null, nivel, posicion, codigo.Replace("-N", "-B"), true);
+            }
     }
 
     public static UbicacionDeseada DeZona(Zona z) => new(null, z.Id, null, null, z.Codigo);

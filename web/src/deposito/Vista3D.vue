@@ -5,11 +5,13 @@ import {
   InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry, Path, Plane,
   Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
 } from 'three'
+import { capas, oclusion, volumen, primerVisible } from './oclusion'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import {
   ALTO_PARED, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
   vistaDePasillo, type Caja, type Punto3, type Ubicacion3D,
 } from './escena'
+import { accesoDe, type Cara } from './acceso'
 import { frenteCajon, partesDe, type Parte } from './muebles3d'
 import { almacena, conCajones, ficha } from './mobiliario'
 import { formaDelPlano } from './contorno'
@@ -39,6 +41,13 @@ const verParedes = ref(true)
 const forma = computed(() => formaDelPlano(props.documento.plano))
 
 const escena = computed(() => armarEscena(props.documento))
+const compartida = computed(() => {
+  const u = escena.value.porCodigo.get(elegida.value?.titulo ?? '')
+  return u?.cara === 'AB' ? u : null
+})
+function verCara(cara: 'A' | 'B') {
+  if (compartida.value) irA({ ...compartida.value, cara })
+}
 const pasillos = computed(() => [...escena.value.estanteriasPorPasillo.keys()].sort((a, b) => a - b))
 const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
 const estanterias = computed(() => new Map(props.documento.estanterias.map((e) => [e.id, e])))
@@ -64,6 +73,11 @@ const blanco = new Color('#ffffff')
 const naranja = new Color('#e8873a')
 const sinSector = new Color('#90a4ae')
 let partes: Parte[] = []
+const automatica = ref(true)
+watch(automatica, pedirCuadro)
+let filtro = oclusion([])
+let lotes: ReturnType<typeof capas>[] = []
+const aplicarAlpha = (id:string,a:number) => lotes.forEach(l=>l.aplicar(id,a))
 const colorParte = (p: Parte, id?: string | null) => {
   const color = new Color(p.color)
   return id === p.id ? color.lerp(tablaElegida, .24) : color
@@ -85,6 +99,7 @@ function pedirCuadro() {
 function dibujar() {
   if (!renderer || !mundo || !camara) return
   const t = performance.now()
+  if (controles && filtro.actualizar(camara,controles.target,props.seleccion,automatica.value,t,aplicarAlpha)) pedirCuadro()
   renderer.render(mundo, camara)
   medicion.dibujos++
   medicion.ultimoDibujo = performance.now() - t
@@ -184,6 +199,9 @@ function armar() {
   agregar(tablas)
   cajas = instancias(lista, new MeshLambertMaterial({ color: '#ffffff' }), lista.map((u) => colorDe(u)))
   agregar(cajas)
+  filtro = oclusion(d.estanterias.map(volumen))
+  lotes = [capas(tablas,partes.map(p=>p.id)),capas(cajas,lista.map(u=>u.estanteriaId))]
+  for (const lote of lotes) agregar(lote.velo)
   resaltada = -1
   medicion.armado = performance.now() - inicio
   pedirCuadro()
@@ -192,6 +210,7 @@ function armar() {
 function colorDe(u: Ubicacion3D): Color {
   if (marcados.value.has(u.codigo)) return naranja.clone()
   const mueble = estanterias.value.get(u.estanteriaId)!
+  if (u.cara === 'B') return new Color('#709bd1')
   if (conCajones(mueble)) return new Color('#252933')
   if (ficha(mueble).estructura === 'nichos') return new Color('#e3e2da')
   const id = mueble.sectorId
@@ -248,7 +267,7 @@ function mostrarMueble(id: string) {
   const e = estanterias.value.get(id)
   if (!e) return
   elegida.value = { titulo: ficha(e).nombre + ' · ' + codigoEstanteria(e),
-    detalle: [almacena(e) ? e.niveles + ' niveles, ' + e.posicionesPorNivel + ' por nivel' : 'Superficie de trabajo sin ubicaciones'] }
+    detalle: [...(accesoDe(e) ? ['A · frente oscuro · pasillo ' + e.pasillo, 'B · reverso azul · pasillo ' + accesoDe(e)!.pasilloB] : []), e.distribucion?.nichos ? e.distribucion.nichos.length+' nichos' : e.distribucion?.tramos ? e.distribucion.tramos.length + " tramos" : almacena(e) ? e.niveles + ' niveles, ' + e.posicionesPorNivel + ' por nivel' : 'Superficie de trabajo sin ubicaciones'] }
 }
 
 function mostrarUbicacion(u: Ubicacion3D) {
@@ -258,8 +277,11 @@ function mostrarUbicacion(u: Ubicacion3D) {
     titulo: u.codigo,
     detalle: [
       `Sector: ${sector ?? 'sin sector'}`,
-      `Nivel ${u.nivel} de ${e?.niveles ?? '?'} (el 1 es el de abajo)`,
-      ...(e && e.posicionesPorNivel > 1 ? [`Posición ${u.posicion} de ${e.posicionesPorNivel}, desde la izquierda mirando el frente`] : []),
+      ...(e?.distribucion?.nichos ? ['Nicho · '+u.codigo] : u.tramo ? ['Tramo '+u.tramo+' · Nivel '+u.nivel+' · Espacio '+u.posicion] : [
+      `Nivel ${u.nivel} de ${e?.niveles ?? '?'} (el 1 es el de abajo)`]),
+      ...(e && u.cara ? [u.cara === 'AB' ? 'Compartida · A por pasillo ' + e.pasillo + ' y B por pasillo ' + accesoDe(e)?.pasilloB :
+        'Cara ' + u.cara + ' · pasillo ' + (u.cara === 'B' ? accesoDe(e)?.pasilloB : e.pasillo)] : []),
+      ...(!e?.distribucion?.nichos && !u.tramo && e && e.posicionesPorNivel > 1 ? [`Posición ${u.posicion} de ${e.posicionesPorNivel}, desde la izquierda mirando el frente`] : []),
       e ? ficha(e).nombre + ' · ' + codigoEstanteria(e) : '',
       ...(e && conCajones(e) ? ['Cajón ilustrativo. No indica stock.'] : []),
     ],
@@ -325,8 +347,8 @@ function verPasillo(n: number | null) {
 }
 
 /** Delante del frente, un poco más arriba, mirando la caja. */
-function irA(u: { x: number; y: number; z: number; rotacion: number }, distancia = 2.6) {
-  const a = (u.rotacion * Math.PI) / 180
+function irA(u: { x: number; y: number; z: number; rotacion: number; cara?: Cara }, distancia = 2.6) {
+  const a = ((u.rotacion + (u.cara === 'B' ? 180 : 0)) * Math.PI) / 180
   const [fx, fy] = [-Math.sin(a), Math.cos(a)]
   volar(new Vector3(u.x + fx * distancia, u.z + 0.9, u.y + fy * distancia), new Vector3(u.x, u.z, u.y))
 }
@@ -360,6 +382,11 @@ function buscarCodigo() {
 
 // ——— Tocar ———
 const rayo = new Raycaster()
+function impacto() {
+  const hits = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas], false)
+  return primerVisible(hits,filtro.ocultos,h=>h.instanceId==null ? undefined :
+    h.object===tablas ? partes[h.instanceId]?.id : escena.value.ubicaciones[h.instanceId]?.estanteriaId)
+}
 const puntero = new Vector2()
 let apoyo: { x: number; y: number } | null = null
 let arrastre: { id: string; puntero: number; inicio: Vector3; plano: Plane; activo: boolean } | null = null
@@ -374,7 +401,7 @@ function alApoyar(e: PointerEvent) {
   apoyo = { x: e.clientX, y: e.clientY }
   if (!props.editable || e.button !== 0 || !renderer || !camara || !controles || e.pointerType === 'touch') return
   apuntar(e)
-  const hit = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas], false)[0]
+  const hit = impacto()
   if (hit?.instanceId == null) return
   const id = hit.object === tablas ? partes[hit.instanceId]?.id : escena.value.ubicaciones[hit.instanceId]?.estanteriaId
   if (!id) return
@@ -441,7 +468,7 @@ function alSoltar(e: PointerEvent) {
   const caja = renderer.domElement.getBoundingClientRect()
   puntero.set(((e.clientX - caja.left) / caja.width) * 2 - 1, -((e.clientY - caja.top) / caja.height) * 2 + 1)
   rayo.setFromCamera(puntero, camara)
-  const golpe = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas], false)[0]
+  const golpe = impacto()
   if (golpe?.object === cajas && golpe.instanceId !== undefined) {
     const u = escena.value.ubicaciones[golpe.instanceId]!
     resaltar(golpe.instanceId)
@@ -529,7 +556,13 @@ onMounted(() => {
 let espera = 0
 watch(() => props.documento, () => {
   window.clearTimeout(espera)
-  espera = window.setTimeout(() => { armar(); marcarEstanteria(props.seleccion) }, 60)
+  espera = window.setTimeout(() => {
+    armar()
+    marcarEstanteria(props.seleccion)
+    const u = escena.value.porCodigo.get(elegida.value?.titulo ?? '')
+    if (u) mostrarUbicacion(u)
+    else if (props.seleccion && estanterias.value.has(props.seleccion)) mostrarMueble(props.seleccion)
+  }, 60)
 }, { deep: true })
 watch(() => props.seleccion, (id) => marcarEstanteria(id))
 watch(() => props.resaltados, () => aplicarResaltados(true), { deep: true })
@@ -572,6 +605,7 @@ onBeforeUnmount(() => {
         <button type="button" @click="vistaGeneral">General</button>
         <button type="button" @click="vistaDeArriba">Desde arriba</button>
         <button type="button" :aria-pressed="verParedes" :class="{ apagado: !verParedes }" @click="alternarParedes">{{ verParedes ? 'Ocultar paredes' : 'Ver paredes' }}</button>
+        <button type="button" :aria-pressed="automatica" :class="{ apagado: !automatica }" @click="automatica = !automatica">Transparencia automática</button>
         <select :value="pasillo ?? ''" aria-label="Ver un pasillo" @change="verPasillo(($event.target as HTMLSelectElement).value ? Number(($event.target as HTMLSelectElement).value) : null)">
           <option value="">Por pasillo…</option>
           <option v-for="n in pasillos" :key="n" :value="n">Pasillo {{ String(n).padStart(2, '0') }}</option>
@@ -579,6 +613,10 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="elegida" class="ficha" role="status">
         <strong>{{ elegida.titulo }}</strong>
+        <div v-if="compartida" class="caras">
+          <button type="button" @click="verCara('A')">Ver desde A</button>
+          <button type="button" @click="verCara('B')">Ver desde B</button>
+        </div>
         <span v-for="(d, i) in elegida.detalle" :key="i">{{ d }}</span>
       </div>
       <p class="ayuda">Arrastrá el fondo para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
@@ -595,8 +633,9 @@ onBeforeUnmount(() => {
 .buscador { position: absolute; top: .6rem; left: .6rem; display: grid; gap: .3rem; width: min(20rem, calc(100% - 1.2rem)); }
 .buscador input { width: 100%; font: inherit; padding: .5rem .7rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; box-shadow: 0 1px 3px #0002; }
 .no-encontrado { background: #ffebee; color: #b71c1c; padding: .3rem .55rem; border-radius: 6px; font-size: .88rem; }
-.camaras { position: absolute; top: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: end; gap: .3rem; max-width: calc(100% - 1.2rem); }
-.camaras button, .camaras select { font: inherit; font-size: .9rem; padding: .4rem .65rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: var(--tinta); cursor: pointer; box-shadow: 0 1px 3px #0002; }
+.camaras { position: absolute; top: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: end; gap: .3rem; max-width: calc(100% - min(21rem, 48%)); }
+.caras { display: flex; gap: .4rem; margin: .25rem 0; }
+.caras button, .camaras button, .camaras select { font: inherit; font-size: .9rem; padding: .4rem .65rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: var(--tinta); cursor: pointer; box-shadow: 0 1px 3px #0002; }
 .camaras button:hover { background: #fdf4ec; }
 .camaras button.apagado { color: #5d6964; background: #f1efe8; }
 .ficha { position: absolute; left: .6rem; bottom: 2.2rem; display: grid; gap: .1rem; padding: .6rem .8rem; background: #fff; border-left: 4px solid #e8873a; border-radius: 6px; box-shadow: 0 2px 8px #0003; font-size: .9rem; max-width: calc(100% - 1.2rem); }
@@ -608,7 +647,7 @@ onBeforeUnmount(() => {
   .vista3d { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
   .lienzo3d { position: relative; inset: auto; grid-row: 2; min-height: 0; }
   .buscador { position: static; grid-row: 1; width: auto; padding: .45rem .45rem 0; }
-  .camaras { position: static; grid-row: 3; justify-content: start; max-width: none; padding: .45rem; }
+  .camaras { position: static; max-width:none; grid-row: 3; justify-content: start; max-width: none; padding: .45rem; }
   .ficha { bottom: 3.6rem; }
   .ayuda { display: none; }
 }
