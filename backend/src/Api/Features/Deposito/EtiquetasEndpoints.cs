@@ -36,21 +36,26 @@ public static class EtiquetasEndpoints
         var personalizados = estanterias.Values.Where(e => DistribucionRack.Leer(e.DistribucionInterna)?.Nichos != null)
             .Select(e => e.Id).ToHashSet();
         var accesos = estanterias.ToDictionary(p => p.Key, p => Mobiliario.Leer(p.Value.ConfiguracionMueble)?.Acceso);
+        var moviles = await db.Contenedores.AsNoTracking().ToDictionaryAsync(c => c.Id, ct);
         var zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).ToDictionaryAsync(z => z.Id, ct);
         var ubicaciones = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo).ToListAsync(ct);
+        var porId = ubicaciones.ToDictionary(u => u.Id);
         return Results.Ok(new
         {
             version = plano?.Version ?? 0,
             etiquetas = ubicaciones.Select(u =>
             {
-                var e = u.EstanteriaId is { } ide ? estanterias.GetValueOrDefault(ide) : null;
+                var movil = moviles.GetValueOrDefault(u.Id);
+                var padre = movil?.NichoId is Guid id ? porId.GetValueOrDefault(id) : null;
+                var e = (padre?.EstanteriaId ?? u.EstanteriaId) is { } ide ? estanterias.GetValueOrDefault(ide) : null;
                 var acceso = e is null ? null : accesos[e.Id];
                 var z = u.ZonaId is { } idz ? zonas.GetValueOrDefault(idz) : null;
                 return new
                 {
                     u.Id,
                     u.Codigo,
-                    u.EstanteriaId,
+                    estanteriaId = e?.Id,
+                    contenedor = movil?.Tipo,
                     u.ZonaId,
                     u.Nivel,
                     nicho = e != null && personalizados.Contains(e.Id),

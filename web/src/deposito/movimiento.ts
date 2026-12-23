@@ -5,7 +5,7 @@ export const AJUSTE_METROS = 0.12
 type Banda = Espacio['bandas'][number]
 type Recta = { n: Punto; valor: number; banda: Banda }
 export type Guia = Pick<Pared, 'a' | 'b'>
-export type PreviaMovimiento = Punto & { id: string; guias: Guia[] }
+export type PreviaMovimiento = Punto & { id: string; guias: Guia[]; grupo?: Map<string,Punto> }
 
 // Intervalo de tiempo en que el rectángulo penetraría cada segmento.
 // No depende de la velocidad del mouse ni del intervalo entre eventos.

@@ -2,6 +2,7 @@ import { modulosConSilencio } from './code128'
 
 /** Una ubicación con lo que lleva su etiqueta, como la devuelve GET /api/deposito/etiquetas. */
 export interface Etiqueta {
+  contenedor?: 'Cajon' | 'Contenedor' | null
   cara?: 'A' | 'B' | 'AB' | null
   pasilloB?: number | null
   id: string
@@ -82,7 +83,7 @@ export function paginas<T>(lista: T[], f: Formato): T[][] {
   return hojas
 }
 
-export type Alcance = 'todas' | 'pasillo' | 'estanteria' | 'zona'
+export type Alcance = 'todas' | 'pasillo' | 'estanteria' | 'zona' | 'contenedores'
 export interface Filtro { alcance: Alcance; valor: string; soloPendientes: boolean }
 
 /** Las que se eligieron. `valor`: el número de pasillo, el código de estantería (P01-E02) o el Id de la zona. */
@@ -93,6 +94,7 @@ export function filtrar(lista: Etiqueta[], f: Filtro): Etiqueta[] {
       case 'pasillo': return e.estanteriaId !== null && ((e.cara !== 'B' && String(e.pasillo) === f.valor) ||
         ((e.cara === 'AB' || e.cara === 'B') && String(e.pasilloB) === f.valor))
       case 'estanteria': return e.estanteriaId !== null && estanteriaDe(e) === f.valor
+      case 'contenedores': return !!e.contenedor && (!f.valor || e.codigo===f.valor)
       case 'zona': return e.zonaId !== null && (f.valor === '' || e.zonaId === f.valor)
       default: return true
     }
@@ -105,6 +107,7 @@ export const estanteriaDe = (e: Pick<Etiqueta, 'pasillo' | 'numero'>) => `P${dos
 /** La línea chica de abajo, para quien no tiene el lector a mano. */
 export function detalle(e: Etiqueta): string {
   if (e.id === ETIQUETA_PRUEBA.id) return 'PRUEBA: el lector tiene que leer lo de arriba'
+  if (e.contenedor) return e.contenedor === "Cajon" ? "Cajón removible" : "Contenedor removible"
   if (e.zonaId) return `Zona ${e.zona ?? ''}`.trim()
   const acceso = e.cara === 'AB' ? `A P${e.pasillo} / B P${e.pasilloB}` :
     e.cara ? `Cara ${e.cara} P${e.cara === 'B' ? e.pasilloB : e.pasillo}` : `Pasillo ${e.pasillo}`

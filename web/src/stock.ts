@@ -1,7 +1,7 @@
 /** Stock por ubicación: lo que no depende de la pantalla (lecturas, cantidades y los pasos de guardar, mover y retirar). */
 
 export type Modo = 'guardar' | 'mover' | 'retirar' | 'consultar'
-export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona'
+export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona' | 'contenedor'
 
 export interface FichaUbicacion {
   id: string

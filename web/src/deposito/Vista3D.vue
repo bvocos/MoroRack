@@ -5,6 +5,7 @@ import {
   InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry, Path, Plane,
   Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
 } from 'three'
+import { alturaVisual } from './estaciones'
 import { capas, oclusion, volumen, primerVisible } from './oclusion'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import {
@@ -23,7 +24,7 @@ import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
  */
 import type { PreviaMovimiento } from './movimiento'
 /** resaltados: códigos de ubicaciones o zonas a marcar (dónde está un producto); la cámara va a la primera. */
-const props = defineProps<{ movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
+const props = defineProps<{ ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
 const emit = defineEmits<{
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
@@ -79,7 +80,7 @@ let filtro = oclusion([])
 let lotes: ReturnType<typeof capas>[] = []
 const aplicarAlpha = (id:string,a:number) => lotes.forEach(l=>l.aplicar(id,a))
 const colorParte = (p: Parte, id?: string | null) => {
-  const color = new Color(p.color)
+  const color = new Color(props.ocupacion?.get(p.codigo??p.id)??p.color)
   return id === p.id ? color.lerp(tablaElegida, .24) : color
 }
 const tablaElegida = new Color('#d16f21')
@@ -194,12 +195,12 @@ function armar() {
 
   const lista = escena.value.ubicaciones
   partes = d.estanterias.flatMap(partesDe)
-  for (const u of lista) partes.push(...frenteCajon(estanterias.value.get(u.estanteriaId)!, u))
+  for (const u of lista) if (!u.ocupado && !u.contenedor) partes.push(...frenteCajon(estanterias.value.get(u.estanteriaId)!, u))
   tablas = instancias(partes, new MeshLambertMaterial({ color: '#ffffff' }), partes.map(p => colorParte(p, props.seleccion)))
   agregar(tablas)
   cajas = instancias(lista, new MeshLambertMaterial({ color: '#ffffff' }), lista.map((u) => colorDe(u)))
   agregar(cajas)
-  filtro = oclusion(d.estanterias.map(volumen))
+  filtro = oclusion(d.estanterias.map(e=>volumen({...e,alto:alturaVisual(e)})))
   lotes = [capas(tablas,partes.map(p=>p.id)),capas(cajas,lista.map(u=>u.estanteriaId))]
   for (const lote of lotes) agregar(lote.velo)
   resaltada = -1
@@ -209,7 +210,11 @@ function armar() {
 
 function colorDe(u: Ubicacion3D): Color {
   if (marcados.value.has(u.codigo)) return naranja.clone()
+  const tono=props.ocupacion?.get(u.codigo)
+  if(tono) return new Color(tono)
   const mueble = estanterias.value.get(u.estanteriaId)!
+  if (u.contenedor) return new Color(u.contenedor.conStock ? '#176e67' : '#9caebd')
+  if (u.ocupado) return new Color('#e3e2da')
   if (u.cara === 'B') return new Color('#709bd1')
   if (conCajones(mueble)) return new Color('#252933')
   if (ficha(mueble).estructura === 'nichos') return new Color('#e3e2da')
@@ -272,6 +277,12 @@ function mostrarMueble(id: string) {
 
 function mostrarUbicacion(u: Ubicacion3D) {
   const e = estanterias.value.get(u.estanteriaId)
+  if(u.contenedor) {
+    const c=u.contenedor
+    elegida.value={titulo:c.codigo,detalle:[(c.tipo==='Cajon'?'Cajón':'Contenedor')+' · '+(c.conStock?'Con stock':'Vacío'),
+      'Ubicación '+u.padre, c.ancho+' × '+c.alto+' × '+c.fondo+' cm']}
+    return
+  }
   const sector = e?.sectorId ? sectores.value.get(e.sectorId)?.nombre : undefined
   elegida.value = {
     titulo: u.codigo,
@@ -434,8 +445,8 @@ watch(() => props.movimiento, (p, previo) => {
   const e = estanterias.value.get(id)
   if (!e) return
   if (p && !previo) {
-    partes.forEach((caja,i) => { if (tablas && caja.id === id) instanciasMoviles.push({ malla: tablas, i, caja }) })
-    escena.value.ubicaciones.forEach((caja,i) => { if (cajas && caja.estanteriaId === id) instanciasMoviles.push({ malla: cajas, i, caja }) })
+    partes.forEach((caja,i) => { if (tablas && (caja.id === id || p.grupo?.has(caja.id))) instanciasMoviles.push({ malla: tablas, i, caja }) })
+    escena.value.ubicaciones.forEach((caja,i) => { if (cajas && (caja.estanteriaId === id || p.grupo?.has(caja.estanteriaId))) instanciasMoviles.push({ malla: cajas, i, caja }) })
   }
   if (p || (previo && (e.x !== previo.x || e.y !== previo.y))) {
     for (const { malla,i,caja } of instanciasMoviles) {
@@ -565,6 +576,7 @@ watch(() => props.documento, () => {
   }, 60)
 }, { deep: true })
 watch(() => props.seleccion, (id) => marcarEstanteria(id))
+watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion); aplicarResaltados(false); pedirCuadro() })
 watch(() => props.resaltados, () => aplicarResaltados(true), { deep: true })
 
 onBeforeUnmount(() => {

@@ -8,7 +8,8 @@ public enum TipoMueble { Rack, Modular, Mesa, Cajones }
 
 /// <summary>Sin configuración, una estantería histórica sigue siendo un rack.</summary>
 public sealed record Mobiliario(TipoMueble Tipo, string? ColorSuperficie = null,
-    bool? EstanteInferior = null, bool? MostrarCajones = null, AccesoRack? Acceso = null)
+    bool? EstanteInferior = null, bool? MostrarCajones = null, AccesoRack? Acceso = null,
+    Guid? Estacion = null, string? Superficie = null, bool? EstanteSuperior = null, List<AccesorioMesa>? Accesorios = null)
 {
     [JsonIgnore]
     public bool Almacena => Tipo switch

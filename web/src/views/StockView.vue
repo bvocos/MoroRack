@@ -323,7 +323,7 @@ async function ver3D() {
     if (!documento.value) {
       const { data } = await http.get('/deposito')
       if (!data.plano) { aviso.value = { tipo: 'warn', texto: 'Todavía no hay un plano guardado.' }; return }
-      documento.value = { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas }
+      documento.value = { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas, contenedores: data.contenedores ?? [] }
     }
     viendo3D.value = true
   } catch (e) {

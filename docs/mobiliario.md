@@ -8,7 +8,7 @@ En [Depósito](http://127.0.0.1:5175/deposito) elegí **Mobiliario**, seleccion�
 | --- | --- | --- |
 | Rack metálico | Parantes metálicos, tablas, niveles y posiciones individuales | Una por nivel y posición |
 | Mueble modular | Nichos blancos, filas, columnas y divisiones ajustables | Una por nicho |
-| Mesa de despacho | Tapa de color, línea central, bastidor, patas y estante inferior opcional | Ninguna, incluso con estante |
+| Mesa de despacho | Tapa lisa, tapizada o de madera, color y estantes inferior y superior opcionales | Ninguna, incluso con estante |
 | Mueble para cajones | Módulo con frentes negros acanalados opcionales | Una por nicho, con o sin cajón visible |
 
 En **Medidas individuales**, elegí una celda en la vista frontal o usá los selectores. El nivel 1 está abajo. El ancho útil general se refiere a un nivel completo. Las excepciones de nivel y posición se expresan en centímetros. El plano en planta muestra la fila elegida. Los datos se validan con las reglas de [racks modulares](racks-modulares.md). Un exceso genera un aviso y se contiene en el dibujo sin agrandar el mueble. La simulación de capacidad no registra existencias.
@@ -146,3 +146,23 @@ La detección usa la envolvente orientada de cada mueble, descarta los candidato
 6. Guardá, recargá y buscá el código en 3D. El detalle de stock indica las coordenadas locales. La planta muestra un esquema frontal comprimido dentro de la huella única. Los nichos no suponen que haya cajones.
 
 La lista opcional distribucion.nichos almacena nivel, posicion, x, z, ancho y alto en el JSON existente. Los dos primeros campos forman la clave operativa histórica. N21 a N99 se reservan para altas personalizadas con hasta 99 posiciones por serie. El contador ultimoNicho evita reutilizar claves retiradas. Estos números identifican aberturas y no representan su altura. Se admiten hasta 7821 altas personalizadas acumuladas por mueble. El modo uniforme conserva sus límites originales. No se migran muebles al cargar ni se generan tablas nuevas.
+
+### Capacidad y ocupación
+
+En Depósito → Ocupación, abrí el detalle por sector, mueble, tramo, nivel, nicho y contenedor. La huella y el volumen físico corresponden al exterior de los muebles de almacenamiento. La superficie útil suma bases de apoyo y el volumen útil suma los espacios efectivos. Una cara compartida cuenta una vez. Los contenedores reemplazan al nicho. Las ubicaciones fijas representan el volumen asignado, incluso si están vacías.
+
+El saldo local determina qué ubicaciones están ocupadas. El volumen conocido suma unidades × volumen por variante. Si faltan dimensiones, no se publica un porcentaje completo ni se suma el remanente de esa ubicación al disponible. Los excedentes no compensan huecos vacíos. El disponible incluye reservas vacías y no garantiza encaje. Zonas y contenedores retirados quedan fuera del volumen. Los colores reflejan volumen por mueble en planta y por ubicación en 3D.
+
+Medidas por producto usa cm y kg, requiere stock.configurar para guardar y persiste en MedidasArticulos, sin escribir en Dux. Usar en calculador permite giro horizontal y limita capas (una por defecto). No se comprueba resistencia por peso. El panel recalcula al editar y consulta saldos cada 30 segundos mientras está visible, al recuperar foco o a pedido.
+
+### Estaciones de trabajo
+
+En Estación de trabajo elegí otra pieza y usá Agrupar. Se pueden unir grupos ya armados. El arrastre, las flechas y X/Y trasladan el conjunto. Marcá Mover solo este mueble para ajustar una pieza. Giro, medidas y anclaje son individuales. Desagrupar conserva los muebles. El identificador de estación se guarda en el JSON del mobiliario. Las colisiones siguen usando cada huella y la edición libre permite superposiciones temporales.
+
+En Mesa de despacho → Accesorios elegí tipo y apoyo. X/Y en metros parten del centro del tablero, hacia la derecha y el frente. El superior ocupa la mitad trasera, 60 cm sobre el tablero. Cada mesa admite hasta 64 accesorios gráficos, sin ubicaciones ni stock. El editor y la API validan apoyo, altura y cruces. El alto de la mesa sigue midiendo hasta el tablero. La transparencia incluye la altura del equipamiento.
+
+### Contenedores removibles
+
+En Depósito, seleccioná un mueble y abrí Contenedores. Indicá código de barras, dimensiones y desplazamientos desde la izquierda y la base (cm). Para apilar, ambas piezas deben admitirlo y una sola base debe sostener toda la huella. Aplicá y guardá el plano. Retirar deja la pieza sin nicho y disponible para reasignar o etiquetar.
+
+Cada pieza comparte ID con su ubicación de stock. Cambiar el nicho actualiza el vínculo auditado sin transferir saldos. Un nicho con piezas no acepta stock suelto y la capacidad se calcula solo sobre ellas. Si ya tiene saldo, trasladalo primero a un contenedor retirado. Los cajones gráficos anteriores se conservan. Migración aditiva ContenedoresRemovibles.

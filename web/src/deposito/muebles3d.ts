@@ -1,4 +1,5 @@
-﻿import { divisores } from './nichos'
+﻿import { equipos, apoyo, espesor, type Accesorio } from './estaciones'
+import { divisores } from './nichos'
 import { accesoDe } from './acceso'
 import type { Estanteria } from './modelo'
 import { aPlano, estructuraDe, nivelesDibujados, type Caja, type Ubicacion3D } from './escena'
@@ -33,19 +34,62 @@ function rack(e: Estanteria) {
   return estructura
 }
 
+function equipo3d(e:Estanteria,a:Accesorio) {
+  const centro={...aPlano(e,a.x,a.y),rotacion:e.rotacion+a.rotacion}
+  const base=apoyo(e,a)
+  const partes:Parte[]=[]
+  function bloque(y:number,z:number,w:number,d:number,h:number,color:string) {
+    partes.push(parte(e,{...aPlano(centro,0,y*a.profundidad),rotacion:centro.rotacion,
+      z:base+z*a.alto,ancho:w*a.ancho,profundidad:d*a.profundidad,alto:h*a.alto},color))
+  }
+  const color=equipos[a.tipo][3]
+  switch(a.tipo) {
+    case 'Monitor':
+      bloque(0,.04,.55,1,.08,acero)
+      bloque(0,.18,.12,.22,.2,acero)
+      bloque(0,.64,1,.22,.72,color)
+      bloque(.12,.64,.92,.02,.62,'#75bad8')
+      break
+    case 'Lector':
+      bloque(0,.08,1,1,.16,acero)
+      bloque(0,.45,.4,.33,.58,color)
+      bloque(0,.87,.85,.85,.26,color)
+      bloque(.45,.87,.68,.05,.1,'#ef573d')
+      break
+    case 'Impresora':
+      bloque(0,.4,1,1,.8,color)
+      bloque(0,.9,.83,.65,.2,blanco)
+      bloque(.4995,.4,.76,.001,.15,grafito)
+      break
+    default:
+      bloque(0,.49,1,1,.98,color)
+      bloque(0,.99,a.tipo==='Computadora'?.8:.18,1,.02,a.tipo==='Caja'?'#ead4a1':acero)
+  }
+  return partes
+}
+
 function mesa(e: Estanteria) {
   if (e.mueble?.tipo !== 'Mesa') throw new Error('Configuración de mesa inválida')
   const { ancho: a, alto: h, profundidad: p } = e
   const pieza = constructor(e)
-  const t = Math.min(.04, h / 12, a / 12, p / 12)
+  const t = espesor(e)
   const partes = [
     pieza(0, 0, h - t / 2, a, p, t, e.mueble.colorSuperficie),
     pieza(0, 0, h - t * 1.5, a, p, t, acero),
-    pieza(0, 0, h - t * .03, t * .65, p, t * .06, blanco),
+
   ]
   for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
     partes.push(pieza(sx * (a / 2 - t), sy * (p / 2 - t), (h - 2 * t) / 2, t, t, h - 2 * t, acero))
   }
+  if (!e.mueble.superficie || e.mueble.superficie==='Tapizada')
+    partes.push(pieza(0,0,h-t*.03,t*.65,p,t*.06,blanco))
+  if (e.mueble.superficie==='Madera')
+    for(let i=1;i<=5;i++) partes.push(pieza(0,p*(i/6-.5),h-t*.03,a,t*.15,t*.06,'#855735'))
+  if (e.mueble.estanteSuperior) {
+    partes.push(pieza(0,-p/4,h+.6-t/2,a,p/2,t,tablero))
+    for(const sx of [-1,1]) partes.push(pieza(sx*(a/2-t),-p/2+t,h+(.6-t)/2,t,t,.6-t,acero))
+  }
+  for(const equipo of e.mueble.accesorios??[]) partes.push(...equipo3d(e,equipo))
   if (e.mueble.estanteInferior) partes.push(pieza(0, 0, h * .19, a - t, p - t, t, tablero))
   return partes
 }

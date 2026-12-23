@@ -204,6 +204,49 @@ namespace Api.Migrations
                     b.ToTable("ConexionesTiendaNube", (string)null);
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Contenedor", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Alto")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Ancho")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool>("Apilable")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("Fondo")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("NichoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<double>("X")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Z")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NichoId");
+
+                    b.ToTable("Contenedores");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.CroquisImagen", b =>
                 {
                     b.Property<Guid>("Id")
@@ -436,6 +479,44 @@ namespace Api.Migrations
                         .IsUnique();
 
                     b.ToTable("LineasPedido", (string)null);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.MedidaArticulo", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<double?>("Alto")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Ancho")
+                        .HasColumnType("double precision");
+
+                    b.Property<int?>("Capas")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("Fondo")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool>("Giro")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Origen")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<double?>("PesoKg")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MedidasArticulos");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Movimiento", b =>
@@ -869,6 +950,9 @@ namespace Api.Migrations
                     b.Property<DateTimeOffset>("CreadaEn")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("EsContenedor")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("EstanteriaId")
                         .HasColumnType("uuid");
 
@@ -898,7 +982,7 @@ namespace Api.Migrations
 
                     b.ToTable("Ubicaciones", null, t =>
                         {
-                            t.HasCheckConstraint("CK_Ubicaciones_EstanteriaOZona", "(\"EstanteriaId\" IS NULL) <> (\"ZonaId\" IS NULL)");
+                            t.HasCheckConstraint("CK_Ubicaciones_EstanteriaOZona", "num_nonnulls(\"EstanteriaId\", \"ZonaId\") + \"EsContenedor\"::int = 1");
                         });
                 });
 
@@ -1033,6 +1117,20 @@ namespace Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Contenedor", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Ubicacion", null)
+                        .WithOne()
+                        .HasForeignKey("Api.Shared.Database.Contenedor", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Api.Shared.Database.Ubicacion", null)
+                        .WithMany()
+                        .HasForeignKey("NichoId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Api.Shared.Database.EleccionVariante", b =>
                 {
                     b.HasOne("Api.Shared.Database.Articulo", null)
@@ -1061,6 +1159,15 @@ namespace Api.Migrations
                         .WithMany("Lineas")
                         .HasForeignKey("PedidoId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.MedidaArticulo", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Articulo", null)
+                        .WithOne()
+                        .HasForeignKey("Api.Shared.Database.MedidaArticulo", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

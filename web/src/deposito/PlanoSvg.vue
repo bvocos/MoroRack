@@ -14,6 +14,8 @@ import type { PreviaMovimiento } from './movimiento'
 const props = withDefaults(defineProps<{
   tamano?: PreviaTamano | null
   ancla?: Ancla
+  ocupacion?:Map<string,string>
+  conjunto?: string[]
   movimiento?: PreviaMovimiento | null
   documento: Documento
   nivelVisible?: number
@@ -266,8 +268,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
       <text y="0.35" text-anchor="middle" font-size="0.24" fill="#33443e" :transform="`rotate(${-z.rotacion})`">{{ z.codigo }}</text>
     </g>
 
-    <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : e)" class="pieza estanteria" :class="{ elegida: e.id === seleccion, marcada: marcados.has(e.id) }">
-      <MuebleSvg :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
+    <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : {...e,...movimiento?.grupo?.get(e.id)})" class="pieza estanteria" :class="{ elegida: e.id === seleccion || conjunto?.includes(e.id), marcada: marcados.has(e.id) }">
+      <MuebleSvg :ocupacion="ocupacion?.get(e.id)" :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
     </g>
 
     <g v-if="puntos.length" style="pointer-events: none">

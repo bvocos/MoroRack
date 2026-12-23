@@ -30,6 +30,9 @@ internal static class ColisionesMuebles
         }
     }
 
+    internal static bool SePisan(DatosEstanteria a, DatosEstanteria b) =>
+        new Huella(a, true).Penetracion(new Huella(b, true)) > Epsilon;
+
     public static string? Error(IEnumerable<DatosEstanteria> nuevas, List<Estanteria> actuales)
     {
         var guardadas = actuales.Where(e => e.Activa).ToDictionary(e => e.Id);

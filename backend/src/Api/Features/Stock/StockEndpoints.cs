@@ -50,6 +50,10 @@ public static class StockEndpoints
                            join z in db.Zonas.AsNoTracking() on u.ZonaId equals z.Id into zs
                            from z in zs.DefaultIfEmpty()
                            select new { u, mueble = e == null ? null : e.ConfiguracionMueble, zona = z == null ? null : z.Nombre }).ToListAsync(ct);
+        var moviles = await (from c in db.Contenedores.AsNoTracking().Where(c => lista.Contains(c.Id))
+                             join padre in db.Ubicaciones on c.NichoId equals padre.Id into padres
+                             from padre in padres.DefaultIfEmpty()
+                             select new { c.Id, c.Tipo, Padre = padre }).ToDictionaryAsync(c => c.Id, ct);
         var modulares = filas.Where(f => Mobiliario.Leer(f.mueble)?.Tipo == TipoMueble.Modular)
             .Select(f => f.u.EstanteriaId).Distinct().ToList();
         var nichos = new Dictionary<(Guid?, int?, int?), Nicho>();
@@ -64,6 +68,12 @@ public static class StockEndpoints
         return filas.ToDictionary(f => f.u.Id, f =>
         {
             var u = f.u;
+            if (moviles.TryGetValue(u.Id, out var movil))
+            {
+                var detalle = movil.Padre == null ? "retirado del plano" : $"en {movil.Padre.Codigo}";
+                return new FichaUbicacion(u.Id, u.Codigo, "contenedor", $"{(movil.Tipo == "Cajon" ? "Cajón" : "Contenedor")} {detalle}",
+                    u.Activa, true, movil.Padre?.EstanteriaId, null);
+            }
             if (u.ZonaId is not null) return new FichaUbicacion(u.Id, u.Codigo, "zona", $"Zona {f.zona}", u.Activa, false, null, u.ZonaId);
             var mueble = Mobiliario.Leer(f.mueble);
             var tipo = mueble?.Tipo ?? TipoMueble.Rack;
@@ -289,6 +299,8 @@ public static class StockEndpoints
             if (fichas.GetValueOrDefault(id) is not { } f) return new(Results.NotFound(), null);
             if (!f.Activa) return new(Conflicto("inactiva", $"La ubicación {f.Codigo} ya no existe en el plano."), null);
         }
+        if (hacia is Guid destino && await db.Contenedores.AnyAsync(c => c.NichoId == destino, ct))
+            return new(Conflicto("contenedores", "El nicho tiene contenedores. Escaneá el código del contenedor de destino."), null);
         decimal? saldoDesde = null;
         if (desde is { } d)
         {

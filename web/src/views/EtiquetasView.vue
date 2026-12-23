@@ -205,6 +205,7 @@ onBeforeUnmount(() => {
                 <option value="todas">Todas</option>
                 <option value="pasillo" :disabled="!pasillos.length">Un pasillo</option>
                 <option value="estanteria" :disabled="!estanterias.length">Una estantería</option>
+                <option value="contenedores">Contenedores y cajones</option>
                 <option value="zona" :disabled="!zonas.length">Zonas</option>
               </select>
             </div>
@@ -215,6 +216,13 @@ onBeforeUnmount(() => {
             <div v-else-if="filtro.alcance === 'estanteria'" class="campo">
               <label for="et-estanteria">Estantería</label>
               <select id="et-estanteria" v-model="filtro.valor" class="lista"><option v-for="e in estanterias" :key="e" :value="e">{{ e }}</option></select>
+            </div>
+            <div v-else-if="filtro.alcance === 'contenedores'" class="campo">
+              <label for="et-contenedor">Código</label>
+              <select id="et-contenedor" v-model="filtro.valor" class="lista">
+                <option value="">Todos</option>
+                <option v-for="c in todas.filter(e=>e.contenedor)" :key="c.id" :value="c.codigo">{{ c.codigo }}</option>
+              </select>
             </div>
             <div v-else-if="filtro.alcance === 'zona'" class="campo">
               <label for="et-zona">Zona</label>

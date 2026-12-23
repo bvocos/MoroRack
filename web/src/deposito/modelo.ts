@@ -58,7 +58,7 @@ export interface Estanteria extends MuebleFisico {
   alturaUtilCm?: number | null
 }
 
-export interface Documento { plano: DatosPlano; sectores: Sector[]; estanterias: Estanteria[]; zonas: Zona[] }
+export interface Documento { contenedores?: import('./contenedores').Contenedor[]; plano: DatosPlano; sectores: Sector[]; estanterias: Estanteria[]; zonas: Zona[] }
 
 export interface Ubicacion {
   id: string

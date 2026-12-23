@@ -1,11 +1,12 @@
 ﻿<script setup lang="ts">
+import { equipos } from './estaciones'
 import { computed } from 'vue'
 import { accesoDe } from './acceso'
 import { tramosDe } from './modulosRack'
 import { almacena, ficha, tipoDe, conCajones } from './mobiliario'
 import { codigoEstanteria, type Estanteria } from './modelo'
 
-const props = defineProps<{ pieza: Estanteria; nivel: number; trazo: number; color: string }>()
+const props = defineProps<{ ocupacion?:string; pieza: Estanteria; nivel: number; trazo: number; color: string }>()
 const e = computed(() => props.pieza)
 const tramos = computed(() => almacena(e.value) ? tramosDe(e.value) : [])
 const celdas = computed(() => e.value.distribucion?.nichos
@@ -26,7 +27,15 @@ const codigo = computed(() => codigoEstanteria(e.value))
       <template v-if="mesa">
         <rect v-if="mesa.estanteInferior" :x="-e.ancho * .45" :y="-e.profundidad * .40" :width="e.ancho * .9"
           :height="e.profundidad * .8" fill="none" stroke="white" stroke-dasharray=".09 .05" :stroke-width="trazo" />
-        <path :d="'M 0 ' + (-e.profundidad / 2) + ' v ' + e.profundidad" stroke="#fff" :stroke-width="e.ancho * .015" />
+        <path v-if="!mesa.superficie || mesa.superficie==='Tapizada'" :d="'M 0 ' + (-e.profundidad / 2) + ' v ' + e.profundidad" stroke="#fff" :stroke-width="e.ancho * .015" />
+        <g v-if="mesa.superficie==='Madera'" opacity=".38">
+          <path v-for="i in 5" :key="i" :d="'M '+(-e.ancho/2)+' '+(e.profundidad*(i/6-.5))+' h '+e.ancho" stroke="#713911" :stroke-width="trazo"/>
+        </g>
+        <rect v-if="mesa.estanteSuperior" :x="-e.ancho/2" :y="-e.profundidad/2" :width="e.ancho" :height="e.profundidad/2" fill="#fff" fill-opacity=".32" stroke="#364154" :stroke-width="trazo"/>
+        <g v-for="(a,i) in mesa.accesorios" :key="i" :data-equipo="a.tipo" :transform="'translate('+a.x+' '+a.y+') rotate('+a.rotacion+')'">
+          <rect :x="-a.ancho/2" :y="-a.profundidad/2" :width="a.ancho" :height="a.profundidad" :fill="equipos[a.tipo][3]" stroke="white" :stroke-dasharray="a.apoyo==='Inferior'?'.04 .02':undefined" :stroke-width="trazo"/>
+          <text text-anchor="middle" dominant-baseline="central" fill="white" :font-size="Math.min(a.ancho,a.profundidad)*.72">{{a.tipo[0]}}</text>
+        </g>
       </template>
       <g v-if="e.distribucion?.nichos">
         <rect v-for="n in e.distribucion.nichos" :key="n.nivel*100+n.posicion"
@@ -47,6 +56,7 @@ const codigo = computed(() => codigoEstanteria(e.value))
         </g>
       </template>
       <line :x1="-e.ancho / 2" :y1="e.profundidad / 2" :x2="e.ancho / 2" :y2="e.profundidad / 2" stroke="#1d2a26" :stroke-width="trazo * 3" />
+      <rect v-if="ocupacion" data-ocupacion="mueble" :x="-e.ancho/2" :y="-e.profundidad/2" :width="e.ancho" :height="e.profundidad" :fill="ocupacion" opacity=".86"/>
       <g v-if="acceso" pointer-events="none">
         <line :x1="-e.ancho/2" :x2="e.ancho/2" :y1="-e.profundidad/2" :y2="-e.profundidad/2" stroke="#1656aa" :stroke-width="trazo*3" />
         <g v-for="lado in [1,-1]" :key="lado" :transform="`translate(${-e.ancho*.26} ${lado*e.profundidad/2}) scale(${trazo})`">

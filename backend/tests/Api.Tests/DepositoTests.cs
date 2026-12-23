@@ -544,7 +544,15 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         };
         var modular = Pieza(0, new { tipo = "Modular" });
         var opciones = new { tipo = "Mesa", colorSuperficie = "#1745ac", estanteInferior = true };
-        var mesa = Pieza(1, opciones, 0, 0);
+        var estacion = Guid.NewGuid();
+        var lector = new AccesorioMesa("Lector", "Superior", 0, -.15, .12, .1, .2, 30);
+        object Mesa(params AccesorioMesa[] accesorios) => Pieza(1, new {
+            opciones.tipo, opciones.colorSuperficie, opciones.estanteInferior, estacion,
+            estanteSuperior = true, superficie = "Lisa", accesorios
+        }, 0, 0);
+        foreach (var invalida in new[] { Mesa(lector, lector), Mesa(lector with { Y = .1 }), Mesa(lector with { Alto = 0 }) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Guardar(admin, Pedido(v, [rack, modular, invalida]))).StatusCode);
+        var mesa = Mesa(lector);
         object Cajones(bool mostrar) => Pieza(2, new { tipo = "Cajones", mostrarCajones = mostrar });
         v = await GuardarBien(admin, Pedido(v, [rack, modular, mesa, Cajones(true)]));
         var actuales = await Activas(admin);
@@ -555,6 +563,8 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.Equal("Modular", muebles[1].GetProperty("mueble").GetProperty("tipo").GetString());
         Assert.Equal("#1745ac", muebles[2].GetProperty("mueble").GetProperty("colorSuperficie").GetString());
         Assert.True(muebles[2].GetProperty("mueble").GetProperty("estanteInferior").GetBoolean());
+        Assert.Equal(estacion, muebles[2].GetProperty("mueble").GetProperty("estacion").GetGuid());
+        Assert.Equal("Lector", muebles[2].GetProperty("mueble").GetProperty("accesorios")[0].GetProperty("tipo").GetString());
         v = await GuardarBien(admin, Pedido(v, [rack, modular, Cajones(false)]));
         var despues = await Activas(admin);
         foreach (var (codigo, id) in actuales) Assert.Equal(id, despues[codigo]);
