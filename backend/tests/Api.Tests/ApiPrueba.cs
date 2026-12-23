@@ -1,4 +1,6 @@
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -9,14 +11,28 @@ namespace Api.Tests;
 
 /// <summary>La API completa contra la base indicada.</summary>
 internal sealed class ApiPrueba(string conexion, bool migrar = true, string? passwordInicial = ApiPrueba.PasswordInicial,
-    Action<IServiceCollection>? servicios = null) : WebApplicationFactory<Program>
+    Action<IServiceCollection>? servicios = null, bool conCertificado = true, string? certificado = null) : WebApplicationFactory<Program>
 {
     public const string PasswordInicial = "Inicial-de-prueba-1";
     public const string PasswordPropia = "Propia-de-prueba-2";
 
+    /// <summary>Uno por corrida: «Testing» no es Development, así que la API exige el certificado igual que en producción.</summary>
+    public static readonly string Certificado = NuevoCertificado();
+
+    /// <summary>Un PFX autofirmado, sin contraseña, en base64: lo que va en <c>DataProtection__Certificado</c>.</summary>
+    public static string NuevoCertificado(bool vencido = false)
+    {
+        using var rsa = RSA.Create(2048);
+        var pedido = new CertificateRequest("CN=MoroRack pruebas", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var hasta = vencido ? DateTimeOffset.UtcNow.AddDays(-1) : DateTimeOffset.UtcNow.AddYears(1);
+        using var cert = pedido.CreateSelfSigned(hasta.AddYears(-2), hasta);
+        return Convert.ToBase64String(cert.Export(X509ContentType.Pkcs12));
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("DataProtection:Certificado", conCertificado ? certificado ?? Certificado : "");
         builder.UseSetting("ConnectionStrings:Default", conexion);
         builder.UseSetting("Base:MigrarAlIniciar", migrar ? "true" : "false");
         // Las pruebas llaman a la sincronización directamente.

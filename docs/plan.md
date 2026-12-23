@@ -59,7 +59,7 @@ Conexión, sincronización y búsqueda, también con la pistola. El detalle est�
 
 - **549 artículos con stock no tienen código de barras**, pero en ese número hay servicios e insumos (`ENVIO`, bolsas `INSU`), que no se guardan en un estante. La fase 4 necesita poder marcar un artículo como «no se guarda en el depósito», y la sincronización no puede pisar esa marca.
 - **29 tienen stock negativo y 27 tienen decimales** (el césped se vende por metro). La fase 4 no puede suponer cantidades enteras ni positivas.
-- **Antes de publicar:** cifrar las claves de Data Protection que se guardan en PostgreSQL (se resuelve al preparar la publicación).
+- **Antes de publicar (hecho):** las claves de Data Protection que se guardan en PostgreSQL se cifran con un certificado propio de cada entorno (`DataProtection__Certificado`). Fuera de Development la API no arranca sin él; las claves viejas sin cifrar se siguen leyendo.
 
 ### Fase 3. Plano, ubicaciones y 3D (hecha)
 

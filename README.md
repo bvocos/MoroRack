@@ -101,6 +101,25 @@ cd web; npm test
 
 ## Producción
 
-Antes del primer arranque hay que definir `Admin__PasswordInicial`. Sin esa variable no se crea ningún usuario y el registro de la API lo avisa.
+Variables del servicio (en Railway, pestaña **Variables** del servicio de la app):
 
-La conexión se toma de `ConnectionStrings__Default` o de `DATABASE_URL` (la que inyecta Railway). Las contraseñas de `docker-compose.yml` y de la CI son sólo para bases locales y descartables.
+| Variable | Para qué | Si falta |
+|---|---|---|
+| `DATABASE_URL` o `ConnectionStrings__Default` | La base. En Railway, una referencia a la Postgres del proyecto por la red privada (`${{Postgres.DATABASE_URL}}`). | No arranca. |
+| `DataProtection__Certificado` | Certificado PFX en base64, propio de cada entorno, que cifra las claves de la sesión y del token de Dux guardadas en la base. | Fuera de Development no arranca y el registro nombra la variable. |
+| `DataProtection__CertificadoPassword` | La contraseña del PFX, sólo si tiene. | — |
+| `Admin__PasswordInicial` | Contraseña provisoria del usuario `admin`, sólo para el primer arranque (8 caracteres o más). Se cambia al entrar. | No se crea ningún usuario y el registro lo avisa. |
+
+Para generar el certificado (Git Bash; el PFX no lleva contraseña y se guarda fuera del repositorio):
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -keyout dp.key -out dp.crt -days 3650 -subj "/CN=MoroRack produccion"
+openssl pkcs12 -export -inkey dp.key -in dp.crt -out dp.pfx -passout pass:
+base64 -w0 dp.pfx   # esto es lo que va en DataProtection__Certificado
+```
+
+Guardá el PFX en un lugar seguro, aparte de la base. **Si se pierde o se cambia el certificado**, las claves guardadas ya no se pueden abrir: todos tienen que volver a entrar y un administrador tiene que volver a cargar el token de Dux. Los datos de la base no se pierden. Las claves que existían antes de usar el certificado (sin cifrar) se siguen leyendo; las nuevas se guardan cifradas. El vencimiento del certificado no impide usarlo.
+
+En Development no hace falta certificado: las claves se guardan sin cifrar, como hasta ahora.
+
+Las contraseñas de `docker-compose.yml` y de la CI son sólo para bases locales y descartables. La CI arranca la imagen con un certificado generado en el momento.

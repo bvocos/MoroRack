@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Api.Features.Usuarios;
+using Api.Shared;
 using Api.Shared.Database;
 using Api.Shared.Modulos;
 using Microsoft.AspNetCore.Authorization;
@@ -22,6 +23,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(o =>
     o.KnownNetworks.Clear();
     o.KnownProxies.Clear();
 });
+ClavesProteccion.Configurar(builder.Services, builder.Configuration, builder.Environment);
 foreach (var modulo in CatalogoModulos.Instalados) modulo.Registrar(builder.Services, builder.Configuration);
 
 var app = builder.Build();
