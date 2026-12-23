@@ -82,42 +82,26 @@ Lo que deja para la fase 4:
 - **Una ubicación con mercadería no puede quedar inactiva sin aviso.** Hoy el guardado del plano avisa si cambia una etiqueta pegada; con stock, tiene que avisar también (o frenar) si se quita o se renumera una ubicación que tiene algo guardado.
 - **Las ubicaciones se referencian por Id**, nunca por código: el código puede cambiar al renumerar.
 
-### Fase 4. Stock por ubicación (próxima)
+### Fase 4. Stock por ubicación (hecha)
 
-Asignar ubicación fija por SKU; guardar, mover y retirar escaneando ubicación y producto. Buscar un producto y verlo resaltado en el 3D. Listas de «sin ubicar» y «sobrantes» contra Dux. **Necesita:** probar la pistola y saber qué productos tienen código de barras.
+El 23/12/2026 el equipo reordenó el pedido: la fase 4 queda en el stock por ubicación y la comparación con Dux pasa a la fase 5, porque sin los pedidos pagados las diferencias no sirven (ver «Qué cambia en el diseño»).
 
-#### Prompt propuesto para la fase 4
+- **Movimientos:** quién, cuándo, artículo (Id), cantidad con hasta tres decimales, desde y hacia (ubicación por Id, o afuera) y motivo (guardar, mover, retirar o deshacer). El saldo es siempre la suma: no se guarda en ningún lado. Nada se edita ni se borra; un disparador de la base rechaza `UPDATE`, `DELETE` y `TRUNCATE` sobre los movimientos.
+- **Deshacer:** cualquier movimiento propio de los últimos 10 minutos, una sola vez. Se registra como un movimiento inverso que apunta al original. Es más que «el último» del pedido: si se escanearon tres productos seguidos, se puede deshacer el del medio.
+- **Ubicación fija** opcional por artículo: un nivel, nicho o cajón, nunca una zona. Se puede guardar también en otras; al consultar el producto, la fija va primera aunque esté vacía.
+- **Un artículo por gaveta** en racks, modulares y cajones. En las zonas (recepción, cuarentena) se mezcla. Saltear la regla pide `stock.mezclar` (Encargado) y queda en el movimiento y en la auditoría.
+- **«No se guarda en el depósito»** en el artículo. No se puede marcar si tiene stock ubicado, y no admite ubicación fija. La sincronización con Dux no toca esta marca ni la fija.
+- **Mesas:** no tienen ubicaciones. Escanear su código avisa que no se guarda nada en ellas.
+- **La calculadora de capacidad es orientativa:** no frena ningún movimiento.
+- **El plano con stock:** si al guardarlo una ubicación con saldo quedaría inactiva, no se guarda, aunque venga la confirmación; se muestra código, artículo y cantidad. Si sólo cambia el código, pide confirmación y el stock sigue en la misma ubicación (se referencia por Id). Si una ubicación fija queda inactiva, se avisa y el artículo se queda sin fija. Todo va en la misma transacción y con el mismo cerrojo que el guardado del plano; los movimientos toman ese cerrojo compartido más uno propio, exclusivo, así dos personas que retiran lo último a la vez no lo sacan dos veces.
+- **Pantalla Stock** (computadora, tablet y celular): guardar, mover, retirar y consultar. Primero la ubicación y después los productos; cada lectura suma la cantidad (1 si no se cambia; con coma; «*3» desde la pistola). Las lecturas rápidas hacen cola; si una sale mal, las que esperaban se descartan y se avisa. Consultar por ubicación o por producto, con «Ver en 3D»: el 3D resalta varias ubicaciones a la vez, también zonas.
+- **Permisos:** `stock.ver` (todos los perfiles), `stock.mover` (Encargado, Recepción y Armador), `stock.mezclar` y `stock.configurar` (Encargado).
+- **Base:** una migración (`StockPorUbicacion`): la tabla de movimientos con sus restricciones y el disparador, y dos columnas en los artículos.
 
-```
-Seguimos con MoroRack: fase 4, stock por ubicación. Leé CLAUDE.md, README.md y docs/plan.md. Respondeme siempre en español.
+Lo que deja para la fase 5:
 
-REGLAS
-- No me pidas contraseñas ni tokens por el chat, ni los escribas en archivos o registros.
-- Dux y Tienda Nube sólo se leen. No borres bases ni volúmenes. Mi base local tiene datos reales: las pruebas van sólo contra postgres-pruebas.
-- Rama fase-4-stock desde develop, con su PR y la CI en verde. No la unas sin mi aviso.
-- No adelantes la fase 5: todavía no hay pedidos.
-- Hay dos paradas. En cada una mostrame lo hecho, decime cómo probarlo y esperá.
-
-1. MODELO
-   - Movimiento: quién, cuándo, artículo (Id), cantidad (con decimales; el césped va por metro), desde y hacia (ubicación por Id, o «afuera»), motivo. El saldo de una ubicación es la suma de sus movimientos. Nada se edita ni se borra: un error se corrige con otro movimiento.
-   - Ubicación fija por artículo (opcional) y la regla de un solo artículo por gaveta, con permiso para saltearla y registro.
-   - Marca «no se guarda en el depósito» en el artículo (servicios, envíos, insumos), que la sincronización con Dux no pise.
-   - El guardado del plano no puede dejar inactiva ni renumerar una ubicación con stock sin avisar cuáles y cuánto tienen.
-2. PANTALLAS DE TRABAJO (computadora, tablet y celular, manejables sólo con la pistola)
-   - Guardar: escanear ubicación, después productos; cada lectura suma uno, y se puede escribir la cantidad.
-   - Mover y retirar, igual. Deshacer el último movimiento propio dentro de unos minutos.
-   - Consultar: escanear una ubicación y ver qué tiene; escanear un producto y ver dónde está, resaltado en el 3D.
->>> PARADA 1
-3. CONTRA DUX
-   - «Sin ubicar»: Dux tiene más que lo ubicado. «Sobrante»: Dux tiene menos. Ignorar lo marcado como «no se guarda». Contemplar stock negativo y decimales.
-   - Aclarar en pantalla que hasta la fase 5 los pedidos pagados sin despachar aparecen como sobrante.
-4. PRUEBAS Y CAPTURAS
-   - Backend: permisos, saldo por suma de movimientos, decimales, no se borra nada, un artículo por gaveta, aviso al quitar una ubicación con stock, la marca que la sincronización no pisa.
-   - Web: lecturas de la pistola (código y Enter), cantidades con coma.
-   - Capturas en computadora, tablet y celular.
->>> PARADA 2
-5. CIERRE: README y plan.md al día, con el prompt de la fase 5. PR listo, sin unir.
-```
+- **La comparación con Dux** («sin ubicar» y «sobrante»), sumando a Dux lo pagado que todavía no salió del estante.
+- **El retiro al armar un pedido** es un movimiento `Retirar` más: la fase 5 le agrega el pedido.
 
 ### Fase 5. Pedidos de Tienda Nube
 

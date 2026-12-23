@@ -2,7 +2,7 @@
 
 Sistema de depósito de Empire: dónde está cada producto, qué pedidos faltan preparar y cómo se mueve la mercadería. Lee los productos y el stock de Dux y los pedidos de Tienda Nube.
 
-**Estado:** fase 3 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones y etiquetas). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
+**Estado:** fase 4 (usuarios, permisos, auditoría, productos desde Dux, plano del depósito en 2D y 3D, ubicaciones, etiquetas y stock por ubicación). Todavía no está conectado a Tienda Nube. Para instalarlo paso a paso con Claude Code: [docs/puesta-en-marcha.md](docs/puesta-en-marcha.md). El plan y los prompts están en [docs/plan.md](docs/plan.md).
 
 ## Arquitectura
 
@@ -80,6 +80,20 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 - Al imprimir hay que elegir **escala 100 %** y márgenes «ninguno».
 - Se eligen por pasillo, estantería, zona o sólo las pendientes. La etiqueta de prueba lleva el código más largo posible (`P99-E99-N20-C99`) y nunca se marca.
 - **«Salieron bien»** marca sólo las tildadas. Se manda el Id y el código de cada una: si el código cambió entre imprimir y confirmar, esa no se marca y se avisa. Queda un registro de auditoría por tanda.
+
+## Stock por ubicación
+
+- **El saldo es la suma de los movimientos** (guardar, mover, retirar, deshacer). Los movimientos no se editan ni se borran: la base lo impide. Un error se corrige con otro movimiento, o deshaciendo uno propio de los últimos 10 minutos.
+- **Cantidades con hasta tres decimales** (el césped va por metro). En pantalla, con coma.
+- **Pantalla Stock:** primero la ubicación y después los productos. Cada lectura suma la cantidad del campo (1 de entrada); escaneando «*3» el próximo va por 3. Sirve igual para la carga inicial: una ubicación y muchos productos seguidos.
+- **Un artículo por gaveta** en racks, modulares y cajones; en las zonas se mezcla. Las mesas no tienen ubicaciones.
+- **Ubicación fija** opcional y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`). Dux no las pisa.
+- **El plano no deja inactiva una ubicación con stock**, aunque se confirme; renumerar con stock pide confirmación y el stock sigue en su lugar.
+- **Permisos:** `stock.ver` (todos), `stock.mover` (Encargado, Recepción, Armador), `stock.mezclar` y `stock.configurar` (Encargado).
+
+## Registro
+
+Fuera de Development, Entity Framework y `HttpClient` escriben sólo advertencias y errores. Cada sincronización con Dux deja una línea con el resultado, los artículos leídos y la duración.
 
 ## Migraciones
 
