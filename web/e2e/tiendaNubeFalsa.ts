@@ -8,6 +8,14 @@ export const APP_FALSA = '9001'
 export const SECRETO_TN_FALSO = 'secreto-falso-e2e-0123456789abcdef'
 export const TOKEN_TN_FALSO = 'token-tn-falso-e2e-0000-abcdef'
 export const URL_TN = `http://localhost:${PUERTO_TN}`
+export const NOMBRE_TIENDA_FALSA = 'Empire de pruebas'
+export const OTRA_TIENDA_FALSA = 5353
+/** Tokens de «aplicaciones a medida» inventados. */
+export const TOKEN_A_MEDIDA = 'token-a-medida-e2e-0000-aaaa'
+export const TOKEN_A_MEDIDA_NUEVO = 'token-a-medida-e2e-0000-bbbb'
+export const TOKEN_SIN_PRODUCTOS = 'token-a-medida-e2e-0000-cccc'
+export const TOKEN_OTRA_TIENDA = 'token-a-medida-e2e-0000-dddd'
+export const TOKENS_TN_FALSOS = [TOKEN_TN_FALSO, TOKEN_A_MEDIDA, TOKEN_A_MEDIDA_NUEVO, TOKEN_SIN_PRODUCTOS, TOKEN_OTRA_TIENDA]
 
 export interface ProductoTn { sku: string | null; nombre: string; cantidad: number; variante?: number; valores?: string[]; kit?: boolean }
 export interface PedidoTn {
@@ -58,6 +66,14 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
   const pedidos = new Map<number, ReturnType<typeof comoTn>>()
   const codigos = new Set<string>()
   const webhooks: { id: number; event: string; url: string }[] = []
+  /** De qué tienda es cada token y qué puede leer. Las pruebas los revocan y los vuelven a aceptar con POST /__tokens. */
+  const todos = 'read_orders,read_products'
+  const tokens = new Map<string, { tienda: number; alcances: string }>([
+    [TOKEN_TN_FALSO, { tienda: TIENDA_FALSA, alcances: todos }], [TOKEN_A_MEDIDA, { tienda: TIENDA_FALSA, alcances: todos }],
+    [TOKEN_A_MEDIDA_NUEVO, { tienda: TIENDA_FALSA, alcances: todos }], [TOKEN_SIN_PRODUCTOS, { tienda: TIENDA_FALSA, alcances: 'read_orders' }],
+    [TOKEN_OTRA_TIENDA, { tienda: OTRA_TIENDA_FALSA, alcances: todos }],
+  ])
+  const revocados = new Set<string>()
   const servidor = createServer(async (pedido, respuesta) => {
     const url = new URL(pedido.url ?? '/', URL_TN)
     const enviar = (estado: number, cuerpo: unknown, encabezados: Record<string, string> = {}) => {
@@ -71,6 +87,12 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
       for (const p of JSON.parse(cuerpo) as PedidoTn[]) pedidos.set(p.id, comoTn(p, new Date()))
       return enviar(200, { cargados: pedidos.size })
     }
+    if (url.pathname === '/__tokens' && pedido.method === 'POST') {
+      const { token, activo } = JSON.parse(cuerpo) as { token: string; activo: boolean }
+      if (activo) revocados.delete(token); else revocados.add(token)
+      return enviar(200, {})
+    }
+    if (url.pathname === '/__webhooks') return enviar(200, webhooks)
 
     // ——— El navegador del administrador ———
     const autorizar = /^\/apps\/(\d+)\/authorize$/.exec(url.pathname)
@@ -90,10 +112,19 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
         return enviar(200, { error: 'invalid_grant', error_description: 'The authorization code has expired' })
       return enviar(200, { access_token: TOKEN_TN_FALSO, token_type: 'bearer', scope: 'read_orders,read_products', user_id: TIENDA_FALSA })
     }
-    if (pedido.headers.authorization !== `Bearer ${TOKEN_TN_FALSO}`) return enviar(401, { code: 401, message: 'Unauthorized' })
+    const recibido = /^Bearer (.+)$/.exec(pedido.headers.authorization ?? '')?.[1] ?? ''
+    const duenio = revocados.has(recibido) ? undefined : tokens.get(recibido)
+    if (!duenio) return enviar(401, { code: 401, message: 'Unauthorized' })
 
     const partes = url.pathname.split('/').filter(Boolean)
-    if (partes[0] !== '2025-03' || partes[1] !== String(TIENDA_FALSA)) return enviar(404, { code: 404 })
+    if (partes[0] !== '2025-03') return enviar(404, { code: 404 })
+    // Con el token de otra tienda, 401.
+    if (partes[1] !== String(duenio.tienda)) return enviar(401, { code: 401, message: 'Unauthorized' })
+    if ((partes[2] === 'orders' || partes[2] === 'products') && !duenio.alcances.split(',').includes(`read_${partes[2]}`))
+      return enviar(403, { code: 403, message: 'Forbidden' })
+    if (partes[2] === 'store')
+      return enviar(200, { id: duenio.tienda, name: { es: duenio.tienda === TIENDA_FALSA ? NOMBRE_TIENDA_FALSA : 'Otra tienda' }, original_domain: 'empire-pruebas.mitiendanube.com' })
+    if (partes[2] === 'products') return enviar(200, [])
     const limite = { 'x-rate-limit-limit': '40', 'x-rate-limit-remaining': '39', 'x-rate-limit-reset': '500' }
     if (partes[2] === 'orders' && partes.length === 4) {
       const p = pedidos.get(Number(partes[3]))

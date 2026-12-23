@@ -8,6 +8,7 @@ using Api.Features.Pedidos.TiendaNube;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -562,5 +563,185 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
         Assert.Equal(1, (await Cuerpo(r)).GetProperty("pedidos").GetInt32());
         Assert.True(espera.Esperas.Count(e => e == TimeSpan.FromMilliseconds(1500)) >= 2);
+    }
+
+    // ——— Aplicación a medida (token directo) ———
+
+    private static readonly string[] TokensFalsos =
+        [ServidorTiendaNubeFalso.TokenAMedida, ServidorTiendaNubeFalso.TokenAMedidaNuevo, ServidorTiendaNubeFalso.TokenSinProductos, ServidorTiendaNubeFalso.TokenOtraTienda];
+
+    /// <summary>Lo que respondió la API, para revisar después que ningún token haya vuelto.</summary>
+    private readonly List<string> respuestas = [];
+
+    private async Task<HttpResponseMessage> ConToken(HttpMethod metodo, string ruta, object cuerpo)
+    {
+        var r = await admin.SendAsync(new HttpRequestMessage(metodo, ruta) { Content = JsonContent.Create(cuerpo) });
+        respuestas.Add(await r.Content.ReadAsStringAsync());
+        return r;
+    }
+
+    private Task<HttpResponseMessage> Probar(object tienda, string token) => ConToken(HttpMethod.Post, "/api/tiendanube/token/probar", new { idTienda = tienda.ToString(), token });
+    private Task<HttpResponseMessage> GuardarToken(object tienda, string token) => ConToken(HttpMethod.Put, "/api/tiendanube/token", new { idTienda = tienda.ToString(), token });
+
+    private async Task<JsonElement> Vista()
+    {
+        var texto = await admin.GetStringAsync("/api/tiendanube");
+        respuestas.Add(texto);
+        return JsonDocument.Parse(texto).RootElement.Clone();
+    }
+
+    private static async Task<string> Titulo(HttpResponseMessage r) => (await Cuerpo(r)).GetProperty("title").GetString()!;
+
+    [Fact]
+    public async Task El_token_a_medida_se_prueba_antes_de_guardarlo_y_nunca_vuelve()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador1", "armador");
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PostAsJsonAsync("/api/tiendanube/token/probar",
+            new { idTienda = "4242", token = ServidorTiendaNubeFalso.TokenAMedida })).StatusCode);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Probar("tienda", ServidorTiendaNubeFalso.TokenAMedida)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Probar(4242, "corto")).StatusCode);
+
+        // Inválido o revocado.
+        var r = await Probar(4242, "token-a-medida-que-no-existe-0000");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, r.StatusCode);
+        Assert.Contains("rechazó el token", await Titulo(r));
+        // El de otra tienda con nuestro número: Tienda Nube lo rechaza.
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await Probar(4242, ServidorTiendaNubeFalso.TokenOtraTienda)).StatusCode);
+
+        // Sin el permiso de productos: dice cuál falta.
+        r = await Probar(4242, ServidorTiendaNubeFalso.TokenSinProductos);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, r.StatusCode);
+        var falta = await Cuerpo(r);
+        Assert.Contains("«lectura de productos» (read_products)", falta.GetProperty("title").GetString());
+        Assert.Equal("read_products", Assert.Single(falta.GetProperty("faltan").EnumerateArray()).GetProperty("alcance").GetString());
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await GuardarToken(4242, ServidorTiendaNubeFalso.TokenSinProductos)).StatusCode);
+        Assert.Null(await EnBase(db => db.ConexionesTiendaNube.AsNoTracking().SingleOrDefaultAsync()));
+
+        // El bueno: lee la tienda, un pedido y un producto, y muestra el nombre. Probar no guarda nada.
+        tn.Recibidos.Clear();
+        r = await Probar(4242, ServidorTiendaNubeFalso.TokenAMedida);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Equal(ServidorTiendaNubeFalso.NombreTienda, (await Cuerpo(r)).GetProperty("nombre").GetString());
+        Assert.Equal(new[] { "/2025-03/4242/store", "/2025-03/4242/orders", "/2025-03/4242/products" }, tn.Recibidos.Select(x => x.Ruta));
+        Assert.All(tn.Recibidos, x => Assert.Equal($"Bearer {ServidorTiendaNubeFalso.TokenAMedida}", x.Token));
+        Assert.Null(await EnBase(db => db.ConexionesTiendaNube.AsNoTracking().SingleOrDefaultAsync()));
+
+        r = await GuardarToken(4242, ServidorTiendaNubeFalso.TokenAMedida);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.False((await Cuerpo(r)).GetProperty("reemplazo").GetBoolean());
+        var v = await Vista();
+        Assert.Equal(("AMedida", ServidorTiendaNubeFalso.NombreTienda, 4242L), (v.GetProperty("modo").GetString(), v.GetProperty("nombreTienda").GetString(), v.GetProperty("idTienda").GetInt64()));
+        Assert.Equal(ServidorTiendaNubeFalso.TokenAMedida[^4..], v.GetProperty("token").GetString());
+        Assert.Null(v.GetProperty("idAplicacion").GetString());
+
+        // Otra tienda: frena y avisa, sin tocar lo guardado.
+        r = await GuardarToken(ServidorTiendaNubeFalso.OtraTienda, ServidorTiendaNubeFalso.TokenOtraTienda);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Contains("MoroRack está conectado a Empire de pruebas 4242", await Titulo(r));
+        Assert.Equal(HttpStatusCode.Conflict, (await Probar(ServidorTiendaNubeFalso.OtraTienda, ServidorTiendaNubeFalso.TokenOtraTienda)).StatusCode);
+        Assert.Equal(4242, (await Vista()).GetProperty("idTienda").GetInt64());
+
+        // Cifrado en la base; ni en las respuestas ni en la auditoría.
+        var (conexion, auditoria) = await EnBase(async db => (await db.ConexionesTiendaNube.AsNoTracking().SingleAsync(),
+            string.Join("\n", await db.RegistrosAuditoria.Select(x => x.DetalleJson).ToListAsync())));
+        Assert.NotNull(conexion.TokenCifrado);
+        Assert.DoesNotContain(ServidorTiendaNubeFalso.TokenAMedida, conexion.TokenCifrado);
+        Assert.Contains("NombreTienda", auditoria);
+        foreach (var token in TokensFalsos)
+        {
+            Assert.DoesNotContain(token, auditoria);
+            Assert.All(respuestas, texto => Assert.DoesNotContain(token, texto));
+        }
+    }
+
+    [Fact]
+    public async Task Con_aplicacion_a_medida_no_hay_webhooks_y_el_token_se_reemplaza_sin_perder_nada()
+    {
+        if (!datos.Disponible) return;
+        // Aun con dirección pública, sin Client Secret no se dan de alta webhooks.
+        api.Services.GetRequiredService<IConfiguration>()["TiendaNube:UrlPublica"] = "https://mororack.ejemplo.com";
+        PedidoSimple(1001, Ayer);
+        (await GuardarToken(4242, ServidorTiendaNubeFalso.TokenAMedida)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true })).StatusCode);
+        (await admin.PostAsync("/api/tiendanube/diagnostico", null)).EnsureSuccessStatusCode();
+        var r = await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true });
+        Assert.Equal(0, (await Cuerpo(r)).GetProperty("webhooks").GetInt32());
+        Assert.Empty(tn.Webhooks);
+        Assert.DoesNotContain(tn.Recibidos, x => x.Ruta.Contains("webhooks"));
+
+        // La revisión es la fuente.
+        Assert.Equal(1, (await Leer())!.Nuevos);
+        var v = await Vista();
+        Assert.False(v.GetProperty("atrasada").GetBoolean());
+        Assert.NotEqual(JsonValueKind.Null, v.GetProperty("revision").GetProperty("ultimaExitosaEn").ValueKind);
+        // Lo que llegue como webhook no se toma en cuenta.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Webhook("/api/tiendanube/webhooks", """{"store_id":4242,"event":"order/updated","id":1001}""")).StatusCode);
+
+        // Más de 15 minutos sin una revisión exitosa: avisa.
+        await EnBase(db => db.RevisionesTiendaNube.ExecuteUpdateAsync(s => s.SetProperty(x => x.UltimaExitosaEn, DateTimeOffset.UtcNow.AddMinutes(-20))));
+        Assert.True((await Vista()).GetProperty("atrasada").GetBoolean());
+
+        // Lo revocan: la revisión avisa que hay que cargar uno nuevo.
+        var lineas = await EnBase(db => db.LineasPedido.AsNoTracking().OrderBy(l => l.Sku).Select(l => new { l.Id, l.ArticuloId, l.Estado }).ToListAsync());
+        var cargaInicial = await EnBase(db => db.RevisionesTiendaNube.AsNoTracking().Select(x => x.CargaInicialEn).SingleAsync());
+        tn.Tokens.Remove(ServidorTiendaNubeFalso.TokenAMedida);
+        var ex = await Assert.ThrowsAsync<TiendaNubeException>(Leer);
+        Assert.Equal(TipoErrorTiendaNube.NoAutorizado, ex.Tipo);
+        v = await Vista();
+        Assert.Contains("Cargá uno nuevo", v.GetProperty("revision").GetProperty("ultimoError").GetString());
+        Assert.True(v.GetProperty("activa").GetBoolean());
+
+        // El nuevo de la misma tienda reemplaza al anterior: quedan los pedidos, lo emparejado, la revisión y la lectura activa.
+        r = await GuardarToken(4242, ServidorTiendaNubeFalso.TokenAMedidaNuevo);
+        var g = await Cuerpo(r);
+        Assert.True(g.GetProperty("reemplazo").GetBoolean());
+        Assert.True(g.GetProperty("activa").GetBoolean());
+        v = await Vista();
+        Assert.True(v.GetProperty("diagnostico").GetProperty("vigente").GetBoolean());
+        Assert.Equal(ServidorTiendaNubeFalso.TokenAMedidaNuevo[^4..], v.GetProperty("token").GetString());
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        var segunda = await Leer();
+        Assert.False(segunda!.CargaInicial);
+        Assert.Equal((0, 1), (segunda.Nuevos, segunda.Actualizados));
+        Assert.Equal(1, await EnBase(db => db.Pedidos.CountAsync()));
+        Assert.Equal(cargaInicial, await EnBase(db => db.RevisionesTiendaNube.AsNoTracking().Select(x => x.CargaInicialEn).SingleAsync()));
+        Assert.Equal(lineas.Select(l => (l.Id, l.ArticuloId, l.Estado)),
+            (await EnBase(db => db.LineasPedido.AsNoTracking().OrderBy(l => l.Sku).Select(l => new { l.Id, l.ArticuloId, l.Estado }).ToListAsync())).Select(l => (l.Id, l.ArticuloId, l.Estado)));
+        v = await Vista();
+        Assert.Equal(JsonValueKind.Null, v.GetProperty("revision").GetProperty("ultimoError").ValueKind);
+        Assert.False(v.GetProperty("atrasada").GetBoolean());
+        Assert.All(tn.Recibidos.TakeLast(2), x => Assert.Equal($"Bearer {ServidorTiendaNubeFalso.TokenAMedidaNuevo}", x.Token));
+        foreach (var token in TokensFalsos) Assert.All(respuestas, texto => Assert.DoesNotContain(token, texto));
+    }
+
+    [Fact]
+    public async Task Con_OAuth_bloqueada_por_la_lista_de_IP_muestra_la_IP_y_no_reintenta()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        tn.IpBloqueada = "203.0.113.7";
+        tn.Recibidos.Clear();
+        espera.Esperas.Clear();
+        var ex = await Assert.ThrowsAsync<TiendaNubeException>(Leer);
+        Assert.Equal((TipoErrorTiendaNube.IpBloqueada, "203.0.113.7"), (ex.Tipo, ex.Ip));
+        Assert.Single(tn.Recibidos);
+        Assert.Empty(espera.Esperas);
+        var v = await Vista();
+        Assert.Contains("203.0.113.7", v.GetProperty("revision").GetProperty("ultimoError").GetString());
+        // Se pausa: el servicio no vuelve a intentar cada 5 minutos.
+        Assert.False(v.GetProperty("activa").GetBoolean());
+        Assert.Null(await Leer());
+
+        var r = await admin.PostAsync("/api/tiendanube/diagnostico", null);
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Contains("la IP 203.0.113.7", await Titulo(r));
+
+        // Una IP con caracteres raros no llega a la pantalla.
+        tn.IpBloqueada = "<script>";
+        r = await admin.PostAsync("/api/tiendanube/diagnostico", null);
+        Assert.DoesNotContain("<script>", await Titulo(r));
     }
 }

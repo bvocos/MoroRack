@@ -38,7 +38,8 @@ public static class WebhooksTiendaNube
         var cuerpo = memoria.ToArray();
 
         var conexion = await db.ConexionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
-        if (secretos.Secreto(conexion) is not { } secreto) return Results.Unauthorized();
+        // Con una aplicación a medida no se dan de alta webhooks: nada de lo que llegue se toma en cuenta.
+        if (conexion?.Modo == ModoConexionTiendaNube.AMedida || secretos.Secreto(conexion) is not { } secreto) return Results.Unauthorized();
         if (!FirmaTiendaNube.Valida(cuerpo, http.Request.Headers[FirmaTiendaNube.Encabezado].ToString(), secreto)) return Results.Unauthorized();
 
         JsonElement datos;

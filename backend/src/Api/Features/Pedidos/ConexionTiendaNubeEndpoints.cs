@@ -22,6 +22,8 @@ public static class ConexionTiendaNubeEndpoints
     public const string CookieNavegador = "mororack.tiendanube";
     public static readonly TimeSpan VigenciaEstado = TimeSpan.FromMinutes(10);
     public static readonly string[] AlcancesNecesarios = ["read_orders", "read_products"];
+    /// <summary>Sin una revisión exitosa en este tiempo, la pantalla avisa.</summary>
+    public static readonly TimeSpan Atraso = TimeSpan.FromMinutes(15);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static void Mapear(IEndpointRouteBuilder rutas)
@@ -36,6 +38,7 @@ public static class ConexionTiendaNubeEndpoints
         grupo.MapPut("/activa", Activar).SoloAdministrador();
         grupo.MapPost("/revisar", Revisar).SoloAdministrador();
         grupo.MapDelete("/conexion", Desconectar).SoloAdministrador();
+        AplicacionAMedida.Mapear(grupo);
     }
 
     private static Task<ConexionTiendaNube?> Conexion(AppDbContext db, CancellationToken ct) => db.ConexionesTiendaNube.SingleOrDefaultAsync(ct);
@@ -60,15 +63,19 @@ public static class ConexionTiendaNubeEndpoints
             c.IdAplicacion,
             secreto = secretos.Secreto(c) is null ? null : c.SecretoUltimos4,
             token = secretos.Token(c) is null ? null : c.TokenUltimos4,
-            c.IdTienda, c.Alcances, c.ConectadaEn, c.Activa,
-            revision = revision is null ? null : new { revision.CargaInicialEn, revision.UltimaRevisionEn, revision.UltimoError },
+            c.Modo, c.IdTienda, c.NombreTienda, c.Alcances, c.ConectadaEn, c.Activa,
+            revision = revision is null ? null : new { revision.CargaInicialEn, revision.UltimaRevisionEn, revision.UltimaExitosaEn, revision.UltimoError },
+            // Activa y sin una revisión exitosa en 15 minutos (o sin ninguna, después de un intento fallido).
+            atrasada = c.Activa && revision is not null && (revision.UltimaExitosaEn is { } exitosa
+                ? DateTimeOffset.UtcNow - exitosa > Atraso
+                : revision.UltimoError is not null),
             diagnostico = diagnostico is null ? null : new
             {
                 diagnostico.FechaHora, diagnostico.Usuario,
                 resultado = JsonSerializer.Deserialize<JsonElement>(diagnostico.ResultadoJson),
                 vigente = c.ConectadaEn is { } conectada && diagnostico.FechaHora >= conectada,
             },
-            // Lo que se carga en el portal de socios de Tienda Nube.
+            // Lo que se carga en el portal de socios de Tienda Nube (sólo para el modo OAuth).
             direcciones = new
             {
                 callback = url + RutaCallback,
@@ -98,8 +105,8 @@ public static class ConexionTiendaNubeEndpoints
                 return Invalido("secreto", "Ese texto no parece un Client Secret. Copialo completo y sin espacios.");
             secretos.GuardarSecreto(c, secreto);
         }
-        // Otra aplicación: el token de la anterior no sirve.
-        if (c.IdAplicacion is not null && c.IdAplicacion != id) (c.TokenCifrado, c.TokenUltimos4, c.IdTienda, c.Alcances, c.ConectadaEn, c.Activa) = (null, null, null, null, null, false);
+        // Otra aplicación: el token de la anterior no sirve. El de una aplicación a medida no depende de esto.
+        if (c.Modo == ModoConexionTiendaNube.Portal && c.IdAplicacion is not null && c.IdAplicacion != id) (c.TokenCifrado, c.TokenUltimos4, c.IdTienda, c.Alcances, c.ConectadaEn, c.Activa) = (null, null, null, null, null, false);
         c.IdAplicacion = id;
         await db.SaveChangesAsync(ct);
         return Results.NoContent();
@@ -176,7 +183,7 @@ public static class ConexionTiendaNubeEndpoints
             c.Activa = false;
         }
         secretos.GuardarToken(c, token.Token);
-        (c.IdTienda, c.Alcances, c.ConectadaEn) = (token.IdTienda, token.Alcances, DateTimeOffset.UtcNow);
+        (c.Modo, c.IdTienda, c.Alcances, c.ConectadaEn) = (ModoConexionTiendaNube.Portal, token.IdTienda, token.Alcances, DateTimeOffset.UtcNow);
         await db.SaveChangesAsync(ct);
         return Volver("conectada=1");
     }
@@ -196,7 +203,10 @@ public static class ConexionTiendaNubeEndpoints
         return Results.Ok(resultado);
     }
 
-    /// <summary>Prender la lectura pide un diagnóstico hecho después de conectar. Con una dirección pública, da de alta los webhooks.</summary>
+    /// <summary>
+    /// Prender la lectura pide un diagnóstico hecho después de conectar. Con OAuth y una dirección pública, da de alta los webhooks;
+    /// con una aplicación a medida no (no hay Client Secret para verificar la firma): la fuente es la revisión cada 5 minutos.
+    /// </summary>
     private static async Task<IResult> Activar(PedidoActivar p, AppDbContext db, LecturaTiendaNube lectura, ServicioTiendaNube servicio, IConfiguration configuracion,
         ILoggerFactory logs, CancellationToken ct)
     {
@@ -207,7 +217,7 @@ public static class ConexionTiendaNubeEndpoints
         c.Activa = p.Activa;
         await db.SaveChangesAsync(ct);
         var webhooks = 0;
-        if (p.Activa && configuracion["TiendaNube:UrlPublica"] is { Length: > 0 } url)
+        if (p.Activa && c.Modo == ModoConexionTiendaNube.Portal && configuracion["TiendaNube:UrlPublica"] is { Length: > 0 } url)
         {
             try { webhooks = await lectura.RegistrarWebhooks(url, ct); }
             catch (TiendaNubeException ex) { logs.CreateLogger("TiendaNube").LogWarning("No se pudieron dar de alta los webhooks ({Motivo}).", ex.Message); }

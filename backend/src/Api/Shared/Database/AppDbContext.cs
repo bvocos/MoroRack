@@ -106,7 +106,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         {
             c.ToTable("ConexionesTiendaNube");
             foreach (var p in new[] { nameof(ConexionTiendaNube.IdAplicacion), nameof(ConexionTiendaNube.SecretoCifrado), nameof(ConexionTiendaNube.SecretoUltimos4),
-                nameof(ConexionTiendaNube.TokenCifrado), nameof(ConexionTiendaNube.TokenUltimos4), nameof(ConexionTiendaNube.Alcances) })
+                nameof(ConexionTiendaNube.TokenCifrado), nameof(ConexionTiendaNube.TokenUltimos4), nameof(ConexionTiendaNube.Alcances), nameof(ConexionTiendaNube.NombreTienda) })
                 c.Property(p).HasColumnType("text");
         });
         b.Entity<RevisionTiendaNube>(r => { r.ToTable("RevisionesTiendaNube"); r.Property(x => x.UltimoError).HasColumnType("text"); });

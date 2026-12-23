@@ -179,6 +179,14 @@ namespace Api.Migrations
                     b.Property<DateTimeOffset?>("ModificadoEn")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Modo")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("NombreTienda")
+                        .HasColumnType("text");
+
                     b.Property<string>("SecretoCifrado")
                         .HasColumnType("text");
 
@@ -735,6 +743,9 @@ namespace Api.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("ModificadosDesde")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("UltimaExitosaEn")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("UltimaRevisionEn")
