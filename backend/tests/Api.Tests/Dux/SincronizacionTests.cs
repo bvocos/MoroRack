@@ -110,6 +110,30 @@ public sealed class SincronizacionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task La_sincronizacion_no_pisa_la_ubicacion_fija_ni_la_marca_de_no_se_guarda()
+    {
+        if (!datos.Disponible) return;
+        dux.Items.Add(ServidorDuxFalso.Item("FIJO", 100, 1, "Con lugar propio"));
+        dux.Items.Add(ServidorDuxFalso.Item("ENVIO", 100, 0, "Envío a domicilio"));
+        await Conectar();
+        async Task<JsonElement> Articulo(string codigo) => (await admin.GetFromJsonAsync<JsonElement>($"/api/stock/lectura?codigo={codigo}")).GetProperty("articulos")[0];
+        var version = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("version").GetInt32();
+        var rack = new { id = Guid.NewGuid(), pasillo = 1, numero = 1, x = 2, y = 2, rotacion = 0, ancho = 1.5, profundidad = 0.5, alto = 2, niveles = 1, posicionesPorNivel = 1 };
+        var plano = new { nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisOpacidad = 0.5 };
+        (await admin.PutAsJsonAsync("/api/deposito", new { version, confirmarReimpresion = true, plano, estanterias = new[] { rack } })).EnsureSuccessStatusCode();
+        var nivel = (await admin.GetFromJsonAsync<JsonElement[]>("/api/deposito/ubicaciones"))![0].GetProperty("id").GetGuid();
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{(await Articulo("FIJO")).GetProperty("id")}/configuracion", new { ubicacionFijaId = nivel, noSeGuarda = false })).EnsureSuccessStatusCode();
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{(await Articulo("ENVIO")).GetProperty("id")}/configuracion", new { ubicacionFijaId = (Guid?)null, noSeGuarda = true })).EnsureSuccessStatusCode();
+
+        dux.Poner(ServidorDuxFalso.Item("FIJO", 100, 8, "Con lugar propio, nuevo nombre"));
+        dux.Poner(ServidorDuxFalso.Item("ENVIO", 100, 5, "Envío a domicilio"));
+        Assert.Equal(2, (await Sincronizar()).GetProperty("cambiados").GetInt32());
+        var fijo = await Articulo("FIJO");
+        Assert.Equal((8m, nivel), (fijo.GetProperty("stockDux").GetDecimal(), fijo.GetProperty("ubicacionFija").GetProperty("id").GetGuid()));
+        Assert.True((await Articulo("ENVIO")).GetProperty("noSeGuarda").GetBoolean());
+    }
+
+    [Fact]
     public async Task Cada_sincronizacion_deja_una_sola_linea_con_resultado_leidos_y_duracion()
     {
         if (!datos.Disponible) return;

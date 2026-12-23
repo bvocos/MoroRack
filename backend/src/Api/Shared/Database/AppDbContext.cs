@@ -22,6 +22,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Estanteria> Estanterias => Set<Estanteria>();
     public DbSet<Zona> Zonas => Set<Zona>();
     public DbSet<Ubicacion> Ubicaciones => Set<Ubicacion>();
+    public DbSet<Movimiento> Movimientos => Set<Movimiento>();
     /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
@@ -60,6 +61,31 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             a.Property(x => x.Codigo).HasColumnType("text");
             a.Property(x => x.Busqueda).HasColumnType("text");
             a.Property(x => x.CodigosBarra).HasColumnType("text[]");
+            a.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.UbicacionFijaId).OnDelete(DeleteBehavior.Restrict);
+        });
+        b.Entity<Movimiento>(m =>
+        {
+            m.HasIndex(x => x.FechaHora);
+            m.HasIndex(x => x.ArticuloId);
+            m.HasIndex(x => x.DesdeId);
+            m.HasIndex(x => x.HaciaId);
+            m.HasIndex(x => new { x.UsuarioId, x.FechaHora });
+            // Cada movimiento se deshace una sola vez.
+            m.HasIndex(x => x.DeshaceId).IsUnique();
+            m.Property(x => x.Cantidad).HasPrecision(14, 3);
+            m.Property(x => x.Usuario).HasColumnType("text");
+            m.Property(x => x.Nota).HasColumnType("text").HasMaxLength(200);
+            m.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+            m.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.DesdeId).OnDelete(DeleteBehavior.Restrict);
+            m.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.HaciaId).OnDelete(DeleteBehavior.Restrict);
+            m.HasOne<Usuario>().WithMany().HasForeignKey(x => x.UsuarioId).OnDelete(DeleteBehavior.Restrict);
+            m.HasOne<Movimiento>().WithMany().HasForeignKey(x => x.DeshaceId).OnDelete(DeleteBehavior.Restrict);
+            m.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Movimientos_CantidadPositiva", "\"Cantidad\" > 0");
+                t.HasCheckConstraint("CK_Movimientos_DesdeOHacia", "\"DesdeId\" IS NOT NULL OR \"HaciaId\" IS NOT NULL");
+                t.HasCheckConstraint("CK_Movimientos_DistintoLugar", "\"DesdeId\" IS DISTINCT FROM \"HaciaId\"");
+            });
         });
         b.Entity<ConexionDux>().Property(x => x.TokenCifrado).HasColumnType("text");
         b.Entity<ConexionDux>().Property(x => x.TokenUltimos4).HasColumnType("text");

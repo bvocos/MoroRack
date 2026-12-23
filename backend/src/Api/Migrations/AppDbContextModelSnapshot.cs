@@ -51,6 +51,9 @@ namespace Api.Migrations
                     b.Property<long?>("IdDetalle")
                         .HasColumnType("bigint");
 
+                    b.Property<bool>("NoSeGuarda")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Nombre")
                         .IsRequired()
                         .HasColumnType("citext");
@@ -61,7 +64,12 @@ namespace Api.Migrations
                     b.Property<string>("Talle")
                         .HasColumnType("citext");
 
+                    b.Property<Guid?>("UbicacionFijaId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("UbicacionFijaId");
 
                     b.HasIndex("Codigo", "IdDetalle")
                         .IsUnique();
@@ -193,6 +201,77 @@ namespace Api.Migrations
                     b.HasIndex("SectorId");
 
                     b.ToTable("Estanterias");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Movimiento", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("ArticuloId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Cantidad")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<Guid?>("DesdeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("DeshaceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("FechaHora")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("HaciaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Motivo")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Nota")
+                        .HasMaxLength(200)
+                        .HasColumnType("text");
+
+                    b.Property<bool>("OtroArticuloEnLaGaveta")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Usuario")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("UsuarioId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ArticuloId");
+
+                    b.HasIndex("DesdeId");
+
+                    b.HasIndex("DeshaceId")
+                        .IsUnique();
+
+                    b.HasIndex("FechaHora");
+
+                    b.HasIndex("HaciaId");
+
+                    b.HasIndex("UsuarioId", "FechaHora");
+
+                    b.ToTable("Movimientos", t =>
+                        {
+                            t.HasCheckConstraint("CK_Movimientos_CantidadPositiva", "\"Cantidad\" > 0");
+
+                            t.HasCheckConstraint("CK_Movimientos_DesdeOHacia", "\"DesdeId\" IS NOT NULL OR \"HaciaId\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_Movimientos_DistintoLugar", "\"DesdeId\" IS DISTINCT FROM \"HaciaId\"");
+                        });
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Plano", b =>
@@ -566,12 +645,49 @@ namespace Api.Migrations
                     b.ToTable("DataProtectionKeys");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Articulo", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Ubicacion", null)
+                        .WithMany()
+                        .HasForeignKey("UbicacionFijaId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Estanteria", b =>
                 {
                     b.HasOne("Api.Shared.Database.Sector", null)
                         .WithMany()
                         .HasForeignKey("SectorId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Movimiento", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Articulo", null)
+                        .WithMany()
+                        .HasForeignKey("ArticuloId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Api.Shared.Database.Ubicacion", null)
+                        .WithMany()
+                        .HasForeignKey("DesdeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Api.Shared.Database.Movimiento", null)
+                        .WithMany()
+                        .HasForeignKey("DeshaceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Api.Shared.Database.Ubicacion", null)
+                        .WithMany()
+                        .HasForeignKey("HaciaId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Api.Shared.Database.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("UsuarioId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Ubicacion", b =>
