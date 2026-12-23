@@ -105,15 +105,16 @@ public sealed class StockTests : IAsyncLifetime
 
     // ——— Movimientos ———
 
-    private Task<HttpResponseMessage> Mover(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false) =>
+    private Task<HttpResponseMessage> Mover(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false, Guid? idLectura = null) =>
         c.PostAsJsonAsync("/api/stock/movimientos", new
         {
             articuloId = articulos[articulo], cantidad, desdeId = desde is null ? (Guid?)null : lugares[desde], haciaId = hacia is null ? (Guid?)null : lugares[hacia], otroArticulo,
+            idLectura,
         });
 
-    private async Task<long> MoverBien(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false)
+    private async Task<long> MoverBien(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false, Guid? idLectura = null)
     {
-        var r = await Mover(c, articulo, cantidad, desde, hacia, otroArticulo);
+        var r = await Mover(c, articulo, cantidad, desde, hacia, otroArticulo, idLectura);
         Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
         return (await Cuerpo(r)).GetProperty("id").GetInt64();
     }
@@ -274,6 +275,66 @@ public sealed class StockTests : IAsyncLifetime
         await MoverBien(armador, "PELOTAS", 1, null, "CUARENTENA");
         await MoverBien(armador, "JO002-41.5", 1, "P01-E02-N01-C01", "CUARENTENA");
         Assert.Equal(3, (await Contenido("CUARENTENA")).Count);
+    }
+
+    [Fact]
+    public async Task Deshacer_devuelve_a_una_gaveta_mezclada_sin_permiso_de_mezclar_y_queda_registrado()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador-mezcla", "armador");
+        var encargado = await Persona("encargado-mezcla", "encargado");
+        await MoverBien(encargado, "JO002-41.5", 2, null, "P01-E02-N02-C01");
+        await MoverBien(encargado, "JO002-42", 1, null, "P01-E02-N02-C01", otroArticulo: true);
+
+        // El armador saca por error uno del 41.5: guardarlo de nuevo a mano está frenado (no tiene stock.mezclar), deshacer no.
+        var retiro = await MoverBien(armador, "JO002-41.5", 1, "P01-E02-N02-C01", null);
+        Assert.Equal("otroArticulo", await Motivo(await Mover(armador, "JO002-41.5", 1, null, "P01-E02-N02-C01")));
+        var deshacerRetiro = await armador.PostAsync($"/api/stock/movimientos/{retiro}/deshacer", null);
+        Assert.True(deshacerRetiro.IsSuccessStatusCode, await deshacerRetiro.Content.ReadAsStringAsync());
+        Assert.True((await Cuerpo(deshacerRetiro)).GetProperty("otroArticuloEnLaGaveta").GetBoolean());
+
+        // Lo mismo con un traslado: el 42 vuelve de la zona a la gaveta.
+        var traslado = await MoverBien(armador, "JO002-42", 1, "P01-E02-N02-C01", "CUARENTENA");
+        Assert.Equal("otroArticulo", await Motivo(await Mover(armador, "JO002-42", 1, "CUARENTENA", "P01-E02-N02-C01")));
+        var deshacerTraslado = await armador.PostAsync($"/api/stock/movimientos/{traslado}/deshacer", null);
+        Assert.True(deshacerTraslado.IsSuccessStatusCode, await deshacerTraslado.Content.ReadAsStringAsync());
+        Assert.True((await Cuerpo(deshacerTraslado)).GetProperty("otroArticuloEnLaGaveta").GetBoolean());
+        Assert.Equal(new Dictionary<Guid, decimal> { [articulos["JO002-41.5"]] = 2, [articulos["JO002-42"]] = 1 }, await Contenido("P01-E02-N02-C01"));
+
+        await using var alcance = api.Services.CreateAsyncScope();
+        var auditoria = await alcance.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria.AsNoTracking()
+            .Where(a => a.Accion == "Otro artículo en la gaveta" && a.Usuario == "armador-mezcla").Select(a => a.Descripcion).ToListAsync();
+        Assert.Equal(2, auditoria.Count);
+        Assert.All(auditoria, d => Assert.EndsWith("(al deshacer)", d));
+    }
+
+    [Fact]
+    public async Task Una_lectura_repetida_por_un_corte_no_se_registra_dos_veces()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador-wifi", "armador");
+        var lectura = Guid.NewGuid();
+        var primera = await Mover(armador, "PELOTAS", 2, null, "P01-E01-N01", idLectura: lectura);
+        Assert.True(primera.IsSuccessStatusCode, await primera.Content.ReadAsStringAsync());
+        // La respuesta se perdió: la web reintenta con el mismo identificador, dos veces y a la vez.
+        var reintentos = await Task.WhenAll(Mover(armador, "PELOTAS", 2, null, "P01-E01-N01", idLectura: lectura), Mover(armador, "PELOTAS", 2, null, "P01-E01-N01", idLectura: lectura));
+        foreach (var r in reintentos)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            var cuerpo = await Cuerpo(r);
+            Assert.Equal((await Cuerpo(primera)).GetProperty("id").GetInt64(), cuerpo.GetProperty("id").GetInt64());
+            Assert.True(cuerpo.GetProperty("repetido").GetBoolean());
+            Assert.Equal(2, cuerpo.GetProperty("hacia").GetProperty("saldo").GetDecimal());
+        }
+        Assert.False((await Cuerpo(primera)).GetProperty("repetido").GetBoolean());
+        Assert.Equal(2, await Saldo("P01-E01-N01", "PELOTAS"));
+        // El mismo identificador con otro contenido es un error, no un movimiento nuevo.
+        Assert.Equal("lecturaRepetida", await Motivo(await Mover(armador, "PELOTAS", 3, null, "P01-E01-N01", idLectura: lectura)));
+        // Otra lectura del mismo producto sí suma.
+        await MoverBien(armador, "PELOTAS", 2, null, "P01-E01-N01", idLectura: Guid.NewGuid());
+        Assert.Equal(4, await Saldo("P01-E01-N01", "PELOTAS"));
+        await using var alcance = api.Services.CreateAsyncScope();
+        Assert.Equal(1, await alcance.ServiceProvider.GetRequiredService<AppDbContext>().Movimientos.CountAsync(m => m.IdLectura == lectura));
     }
 
     [Fact]

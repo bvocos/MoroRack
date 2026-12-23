@@ -230,6 +230,9 @@ namespace Api.Migrations
                     b.Property<Guid?>("HaciaId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("IdLectura")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Motivo")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -261,6 +264,9 @@ namespace Api.Migrations
                     b.HasIndex("FechaHora");
 
                     b.HasIndex("HaciaId");
+
+                    b.HasIndex("IdLectura")
+                        .IsUnique();
 
                     b.HasIndex("UsuarioId", "FechaHora");
 

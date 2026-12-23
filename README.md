@@ -83,9 +83,9 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 
 ## Stock por ubicación
 
-- **El saldo es la suma de los movimientos** (guardar, mover, retirar, deshacer). Los movimientos no se editan ni se borran: la base lo impide. Un error se corrige con otro movimiento, o deshaciendo uno propio de los últimos 10 minutos.
+- **El saldo es la suma de los movimientos** (guardar, mover, retirar, deshacer). Los movimientos no se editan ni se borran: la base lo impide. Un error se corrige con otro movimiento, o deshaciendo uno propio de los últimos 10 minutos (vuelve a su lugar aunque la gaveta tenga otro artículo; queda registrado).
 - **Cantidades con hasta tres decimales** (el césped va por metro). En pantalla, con coma.
-- **Pantalla Stock:** primero la ubicación y después los productos. Cada lectura suma la cantidad del campo (1 de entrada); escaneando «*3» el próximo va por 3. Sirve igual para la carga inicial: una ubicación y muchos productos seguidos.
+- **Pantalla Stock:** primero la ubicación y después los productos. Si un código tiene varias variantes, hay que elegir antes de seguir escaneando. Cada lectura lleva un identificador: un reintento por un corte de wifi no cuenta dos veces. Cada lectura suma la cantidad del campo (1 de entrada); escaneando «*3» el próximo va por 3. Sirve igual para la carga inicial: una ubicación y muchos productos seguidos.
 - **Un artículo por gaveta** en racks, modulares y cajones; en las zonas se mezcla. Las mesas no tienen ubicaciones.
 - **Ubicación fija** opcional y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`). Dux no las pisa.
 - **El plano no deja inactiva una ubicación con stock**, aunque se confirme; renumerar con stock pide confirmación y el stock sigue en su lugar.

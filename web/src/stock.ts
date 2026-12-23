@@ -121,3 +121,83 @@ export function indicacion(p: Paso): string {
     : p.modo === 'retirar' ? `Escaneá los productos que sacás de ${p.origen!.codigo}.`
     : `Escaneá los productos que pasan de ${p.origen!.codigo} a ${p.destino!.codigo}.`)
 }
+
+// ——— Lecturas confiables ———
+
+/**
+ * Un identificador por lectura. `randomUUID` sólo existe en páginas seguras (https o localhost); en una red local por
+ * http se arma igual con `getRandomValues`, que existe siempre.
+ */
+export function nuevoIdLectura(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6]! & 0x0f) | 0x40
+  b[8] = (b[8]! & 0x3f) | 0x80
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+const dormir = (ms: number) => new Promise<void>(listo => setTimeout(listo, ms))
+
+/**
+ * Repite el pedido mientras el error sea de red (la respuesta no llegó). Como el pedido lleva su identificador de
+ * lectura, repetirlo nunca registra dos veces. Un error con respuesta (409, 400) no se repite.
+ */
+export async function conReintentos<T>(pedido: () => Promise<T>, esDeRed: (e: unknown) => boolean, esperas = [700, 2000, 4000], esperar = dormir): Promise<T> {
+  for (let intento = 0; ; intento++) {
+    try {
+      return await pedido()
+    } catch (e) {
+      if (!esDeRed(e) || intento >= esperas.length) throw e
+      await esperar(esperas[intento]!)
+    }
+  }
+}
+
+/** Qué resultó de una lectura: bien, mal, o quedó esperando que la persona elija algo. */
+export type ResultadoLectura = 'bien' | 'mal' | 'eleccion'
+
+/**
+ * Las lecturas de la pistola, en orden y de a una. Mientras haya una elección pendiente (la variante, «otro artículo en
+ * la gaveta», reintentar tras un corte) no se toma ninguna lectura nueva: se avisa que hay que repetirla después. Si una
+ * lectura sale mal o deja una elección pendiente, las que esperaban en la cola se descartan, con aviso.
+ */
+export class ColaDeLecturas {
+  private cola: string[] = []
+  private procesando = false
+
+  constructor(
+    private readonly procesar: (texto: string) => Promise<ResultadoLectura>,
+    /** Qué falta elegir, o null si nada. */
+    private readonly pendiente: () => string | null,
+    private readonly avisar: (texto: string) => void,
+  ) {}
+
+  get ocupada() { return this.procesando }
+
+  async leer(texto: string): Promise<void> {
+    if (!texto) return
+    const falta = this.pendiente()
+    if (falta) {
+      this.avisar(`Falta elegir ${falta}. La lectura «${texto}» no se tomó: repetila después de elegir.`)
+      return
+    }
+    this.cola.push(texto)
+    if (this.procesando) return
+    this.procesando = true
+    try {
+      while (this.cola.length) {
+        const resultado = await this.procesar(this.cola.shift()!)
+        if (resultado === 'bien' || !this.cola.length) continue
+        const descartadas = this.cola
+        this.cola = []
+        const porque = resultado === 'eleccion' ? ' porque falta elegir' : ''
+        this.avisar(descartadas.length === 1
+          ? `Se descartó la lectura siguiente («${descartadas[0]}»)${porque}: volvé a escanearla.`
+          : `Se descartaron las ${descartadas.length} lecturas siguientes${porque}: volvé a escanearlas.`)
+      }
+    } finally {
+      this.procesando = false
+    }
+  }
+}

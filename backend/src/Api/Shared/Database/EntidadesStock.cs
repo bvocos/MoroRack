@@ -35,6 +35,11 @@ public sealed class Movimiento
     public string? Nota { get; set; }
     /// <summary>El movimiento que éste revierte. Cada uno se puede deshacer una sola vez.</summary>
     public long? DeshaceId { get; set; }
-    /// <summary>Se guardó en una gaveta que ya tenía otro artículo, con el permiso para hacerlo.</summary>
+    /// <summary>Quedó en una gaveta que ya tenía otro artículo: con el permiso para hacerlo, o al deshacer.</summary>
     public bool OtroArticuloEnLaGaveta { get; set; }
+    /// <summary>
+    /// Lo genera la web por cada lectura. Si se corta el wifi y la respuesta no llega, el reintento manda el mismo: el
+    /// movimiento no se registra dos veces.
+    /// </summary>
+    public Guid? IdLectura { get; set; }
 }

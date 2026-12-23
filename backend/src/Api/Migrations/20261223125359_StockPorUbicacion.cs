@@ -41,7 +41,8 @@ namespace Api.Migrations
                     Motivo = table.Column<string>(type: "character varying(30)", maxLength: 30, nullable: false),
                     Nota = table.Column<string>(type: "text", maxLength: 200, nullable: true),
                     DeshaceId = table.Column<long>(type: "bigint", nullable: true),
-                    OtroArticuloEnLaGaveta = table.Column<bool>(type: "boolean", nullable: false)
+                    OtroArticuloEnLaGaveta = table.Column<bool>(type: "boolean", nullable: false),
+                    IdLectura = table.Column<Guid>(type: "uuid", nullable: true)
                 },
                 constraints: table =>
                 {
@@ -113,6 +114,12 @@ namespace Api.Migrations
                 column: "HaciaId");
 
             migrationBuilder.CreateIndex(
+                name: "IX_Movimientos_IdLectura",
+                table: "Movimientos",
+                column: "IdLectura",
+                unique: true);
+
+            migrationBuilder.CreateIndex(
                 name: "IX_Movimientos_UsuarioId_FechaHora",
                 table: "Movimientos",
                 columns: new[] { "UsuarioId", "FechaHora" });
@@ -124,7 +131,6 @@ namespace Api.Migrations
                 principalTable: "Ubicaciones",
                 principalColumn: "Id",
                 onDelete: ReferentialAction.Restrict);
-
             // Un movimiento no se edita ni se borra, tampoco por error desde otro programa: se corrige con otro movimiento.
             migrationBuilder.Sql("""
                 CREATE FUNCTION movimientos_no_se_cambian() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -72,6 +72,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             m.HasIndex(x => new { x.UsuarioId, x.FechaHora });
             // Cada movimiento se deshace una sola vez.
             m.HasIndex(x => x.DeshaceId).IsUnique();
+            // Una lectura, un movimiento: un reintento por un corte de red no lo duplica.
+            m.HasIndex(x => x.IdLectura).IsUnique();
             m.Property(x => x.Cantidad).HasPrecision(14, 3);
             m.Property(x => x.Usuario).HasColumnType("text");
             m.Property(x => x.Nota).HasColumnType("text").HasMaxLength(200);

@@ -13,8 +13,8 @@ import { sesion } from '@/sesion'
 import { hace } from '@/dux'
 import type { Documento } from '@/deposito/modelo'
 import {
-  cantidadEscrita, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, pasoInicial, pedidoDe, variante, verCantidad,
-  type ArticuloStock, type FichaUbicacion, type Lectura, type Modo, type Paso,
+  cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, nuevoIdLectura, pasoInicial,
+  pedidoDe, variante, verCantidad, type ArticuloStock, type FichaUbicacion, type Lectura, type Modo, type Paso, type ResultadoLectura,
 } from '@/stock'
 
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
@@ -53,19 +53,30 @@ const modo = computed({
 const lectura = ref('')
 const cantidadTexto = ref('1')
 const campo = ref<{ $el: HTMLInputElement } | null>(null)
-const ocupado = ref(false)
-const aviso = ref<{ tipo: 'error' | 'warn' | 'success' | 'info'; texto: string } | null>(null)
-const variantes = ref<ArticuloStock[]>([])
+type Aviso = { tipo: 'error' | 'warn' | 'success' | 'info'; texto: string }
+const aviso = ref<Aviso | null>(null)
+/** Lo que dice la cola: lecturas no tomadas o descartadas. Va aparte para no tapar el resultado de la lectura. */
+const avisoCola = ref<string | null>(null)
 const consulta = ref<Consulta | null>(null)
 const recientes = ref<Movimiento[]>([])
-const mezclar = ref<{ articulo: ArticuloStock; contenido: { articulo: ArticuloStock; cantidad: number }[] } | null>(null)
+
+/** Una lectura que espera que la persona elija algo. Mientras exista, no se toman lecturas nuevas. */
+type Eleccion =
+  | { tipo: 'variante'; texto: string; articulos: ArticuloStock[]; cantidad: number | null; idLectura: string }
+  | { tipo: 'mezclar'; articulo: ArticuloStock; contenido: { articulo: ArticuloStock; cantidad: number }[]; cantidad: number; idLectura: string }
+  | { tipo: 'red'; articulo: ArticuloStock; cantidad: number; otroArticulo: boolean; idLectura: string }
+const eleccion = ref<Eleccion | null>(null)
+const variantes = computed(() => eleccion.value?.tipo === 'variante' ? eleccion.value.articulos : [])
+const mezclar = computed(() => eleccion.value?.tipo === 'mezclar' ? eleccion.value : null)
+const sinConfirmar = computed(() => eleccion.value?.tipo === 'red' ? eleccion.value : null)
 
 const cantidad = computed(() => leerCantidad(cantidadTexto.value))
 const textoIndicacion = computed(() => indicacion(paso.value))
 
 function limpiar() {
   aviso.value = null
-  variantes.value = []
+  avisoCola.value = null
+  eleccion.value = null
   consulta.value = null
   enfocar()
 }
@@ -76,61 +87,57 @@ function enfocar() {
 
 // ——— Lecturas ———
 
-/**
- * La pistola puede leer otra vez antes de que termine la anterior: las lecturas hacen cola y se procesan en orden. Si una
- * sale mal, las que esperaban se descartan (iban con la ubicación o la cantidad de antes) y se avisa cuántas.
- */
-const cola: string[] = []
-let procesando = false
-
-function leer() {
-  const texto = limpiarLectura(lectura.value)
-  lectura.value = ''
-  if (texto) cola.push(texto)
-  void procesar()
+function queFalta(): string | null {
+  const e = eleccion.value
+  if (!e) return null
+  if (e.tipo === 'variante') return `el talle o color de ${e.texto}`
+  if (e.tipo === 'mezclar') return `si guardás ${nombreCompleto(e.articulo)} en la gaveta con otro artículo`
+  return `si reintentás ${verCantidad(e.cantidad)} × ${nombreCompleto(e.articulo)}, que no se confirmó`
 }
 
-async function procesar() {
-  if (procesando) return
-  procesando = true
+const cola = new ColaDeLecturas(procesarUna, queFalta, (texto) => { avisoCola.value = texto })
+const ocupado = ref(false)
+
+async function leer() {
+  const texto = limpiarLectura(lectura.value)
+  lectura.value = ''
   ocupado.value = true
   try {
-    while (cola.length) {
-      if (await procesarUna(cola.shift()!)) continue
-      if (cola.length && aviso.value) aviso.value = { ...aviso.value, texto: `${aviso.value.texto} Se descartaron ${cola.length === 1 ? 'la lectura siguiente' : `las ${cola.length} lecturas siguientes`}: volvé a escanearlas.` }
-      cola.length = 0
-    }
+    await cola.leer(texto)
   } finally {
-    procesando = false
-    ocupado.value = false
+    ocupado.value = cola.ocupada
     enfocar()
   }
 }
 
-/** Una lectura; false si salió mal o quedó esperando una elección. */
-async function procesarUna(texto: string): Promise<boolean> {
+async function procesarUna(texto: string): Promise<ResultadoLectura> {
+  avisoCola.value = null
   const escrita = cantidadEscrita(texto)
   if (escrita !== null) {
     cantidadTexto.value = verCantidad(escrita)
     aviso.value = { tipo: 'info', texto: `El próximo producto va por ${verCantidad(escrita)}.` }
-    return true
+    return 'bien'
   }
+  // El identificador es de esta lectura: lo usan los reintentos y lo que se elija después.
+  const idLectura = nuevoIdLectura()
   try {
-    const { data } = await http.get<Lectura>('/stock/lectura', { params: { codigo: texto } })
-    variantes.value = []
-    if (data.tipo === 'ubicacion') { await conLugar(data.ubicacion); return true }
+    const { data } = await conReintentos(() => http.get<Lectura>('/stock/lectura', { params: { codigo: texto } }), esDeRed)
+    if (data.tipo === 'ubicacion') { await conLugar(data.ubicacion); return 'bien' }
     if (data.tipo === 'articulo') {
-      if (data.articulos.length === 1) return await conArticulo(data.articulos[0]!)
-      variantes.value = data.articulos
+      if (data.articulos.length === 1) return await conArticulo(data.articulos[0]!, idLectura, cantidad.value)
+      eleccion.value = { tipo: 'variante', texto, articulos: data.articulos, cantidad: cantidad.value, idLectura }
       aviso.value = { tipo: 'info', texto: `${texto} tiene ${data.articulos.length} variantes: elegí cuál.` }
-      return false
+      return 'eleccion'
     }
     aviso.value = { tipo: data.tipo === 'nada' ? 'error' : 'warn', texto: data.mensaje }
   } catch (e) {
     aviso.value = { tipo: 'error', texto: mensajeError(e) }
   }
-  return false
+  return 'mal'
 }
+
+/** La respuesta no llegó: se cortó la red o tardó demasiado. Un error con respuesta (409, 400) no es de red. */
+const esDeRed = (e: unknown) => e instanceof AxiosError && !e.response
 
 async function conLugar(u: FichaUbicacion) {
   if (paso.value.modo === 'consultar') return consultarUbicacion(u.id)
@@ -138,40 +145,71 @@ async function conLugar(u: FichaUbicacion) {
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
 }
 
-async function conArticulo(a: ArticuloStock): Promise<boolean> {
-  variantes.value = []
-  if (paso.value.modo === 'consultar') { await consultarArticulo(a.id); return true }
-  if (falta(paso.value)) { aviso.value = { tipo: 'warn', texto: falta(paso.value)! }; return false }
-  return registrar(a)
+async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null): Promise<ResultadoLectura> {
+  if (paso.value.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
+  if (falta(paso.value)) { aviso.value = { tipo: 'warn', texto: falta(paso.value)! }; return 'mal' }
+  if (n === null) { aviso.value = { tipo: 'error', texto: 'La cantidad no es válida: usá números con coma, hasta tres decimales.' }; return 'mal' }
+  return registrar(a, n, idLectura)
 }
 
-async function registrar(a: ArticuloStock, otroArticulo = false): Promise<boolean> {
-  const n = cantidad.value
-  if (n === null) { aviso.value = { tipo: 'error', texto: 'La cantidad no es válida: usá números con coma, hasta tres decimales.' }; return false }
+/** Se eligió la variante: va con la cantidad y el identificador de la lectura original. */
+async function elegirVariante(a: ArticuloStock) {
+  const e = eleccion.value
+  if (e?.tipo !== 'variante') return
+  eleccion.value = null
+  await conArticulo(a, e.idLectura, e.cantidad)
+  enfocar()
+}
+
+async function registrar(a: ArticuloStock, n: number, idLectura: string, otroArticulo = false): Promise<ResultadoLectura> {
   const pedido = pedidoDe(paso.value, a.id, n, otroArticulo)
-  if (!pedido) return false
+  if (!pedido) return 'mal'
   try {
-    const { data } = await http.post('/stock/movimientos', pedido)
+    const { data } = await conReintentos(() => http.post('/stock/movimientos', { ...pedido, idLectura }), esDeRed)
     const donde = data.hacia ?? data.desde
     const verbo = { Guardar: 'Guardaste', Mover: 'Moviste', Retirar: 'Sacaste' }[data.motivo as 'Guardar' | 'Mover' | 'Retirar']
     aviso.value = { tipo: 'success', texto: `${verbo} ${verCantidad(n)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.` }
     cantidadTexto.value = '1'
     void cargarRecientes()
-    return true
+    return 'bien'
   } catch (e) {
     const r = e instanceof AxiosError ? e.response : undefined
-    if (r?.status === 409 && r.data?.motivo === 'otroArticulo' && r.data.detalle?.puedeSaltear) mezclar.value = { articulo: a, contenido: r.data.detalle.contenido }
-    else aviso.value = { tipo: r?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
-    return false
+    if (r?.status === 409 && r.data?.motivo === 'otroArticulo' && r.data.detalle?.puedeSaltear) {
+      eleccion.value = { tipo: 'mezclar', articulo: a, contenido: r.data.detalle.contenido, cantidad: n, idLectura }
+      return 'eleccion'
+    }
+    if (esDeRed(e)) {
+      // No se sabe si quedó registrado: reintentar con el mismo identificador nunca lo duplica.
+      eleccion.value = { tipo: 'red', articulo: a, cantidad: n, otroArticulo, idLectura }
+      aviso.value = { tipo: 'error', texto: `No hay conexión: no se sabe si quedó registrado ${verCantidad(n)} × ${nombreCompleto(a)}.` }
+      return 'eleccion'
+    }
+    aviso.value = { tipo: r?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
+    return 'mal'
   } finally {
     enfocar()
   }
 }
 
 async function mezclarIgual() {
-  const a = mezclar.value?.articulo
-  mezclar.value = null
-  if (a) await registrar(a, true)
+  const e = mezclar.value
+  eleccion.value = null
+  if (e) await registrar(e.articulo, e.cantidad, e.idLectura, true)
+}
+
+async function reintentar() {
+  const e = sinConfirmar.value
+  eleccion.value = null
+  if (e) await registrar(e.articulo, e.cantidad, e.idLectura, e.otroArticulo)
+}
+
+/** Se deja de lado lo que esperaba una elección. */
+function descartarEleccion() {
+  const e = eleccion.value
+  eleccion.value = null
+  if (e?.tipo === 'red') aviso.value = { tipo: 'warn', texto: 'Descartado. Revisá «Lo último que hiciste» antes de volver a escanearlo: puede haber quedado registrado.' }
+  else if (e) aviso.value = { tipo: 'info', texto: 'Descartado: no se registró nada.' }
+  enfocar()
 }
 
 // ——— Consultar ———
@@ -262,8 +300,14 @@ async function cargarRecientes() {
 }
 
 async function deshacer(m: Movimiento) {
+  let reintento = false
   try {
-    await http.post(`/stock/movimientos/${m.id}/deshacer`)
+    // Si se corta la red, se repite: un deshacer ya hecho contesta «deshecho» y no se registra otra vez.
+    await conReintentos(() => http.post(`/stock/movimientos/${m.id}/deshacer`).catch((e) => {
+      if (reintento && e instanceof AxiosError && e.response?.data?.motivo === 'deshecho') return null
+      if (esDeRed(e)) reintento = true
+      throw e
+    }), esDeRed)
     aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.` }
     await cargarRecientes()
     if (consulta.value?.tipo === 'ubicacion') await consultarUbicacion(consulta.value.ubicacion.id)
@@ -312,8 +356,14 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <small v-if="paso.modo !== 'consultar'" class="ayuda">Cada lectura de un producto suma la cantidad (1 si no la cambiás). También podés escanear y escribir «*3» para que el próximo vaya por 3.</small>
 
     <Message v-if="aviso" :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
+    <Message v-if="avisoCola" severity="warn" class="aviso" role="alert">{{ avisoCola }}</Message>
     <div v-if="variantes.length" class="variantes">
-      <Button v-for="a in variantes" :key="a.id" :label="variante(a) || a.nombre" severity="secondary" outlined @click="conArticulo(a)" />
+      <Button v-for="a in variantes" :key="a.id" :label="variante(a) || a.nombre" severity="secondary" outlined @click="elegirVariante(a)" />
+      <Button label="Descartar" severity="secondary" text @click="descartarEleccion" />
+    </div>
+    <div v-if="sinConfirmar" class="variantes">
+      <Button label="Reintentar" icon="pi pi-refresh" @click="reintentar" />
+      <Button label="Descartar" severity="secondary" text @click="descartarEleccion" />
     </div>
   </section>
 
@@ -378,12 +428,12 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     </ul>
   </section>
 
-  <Dialog :visible="!!mezclar" modal header="La gaveta ya tiene otro artículo" :style="{ width: '28rem', maxWidth: '94vw' }" @update:visible="mezclar = null; enfocar()">
+  <Dialog :visible="!!mezclar" modal header="La gaveta ya tiene otro artículo" :style="{ width: '28rem', maxWidth: '94vw' }" @update:visible="descartarEleccion">
     <p>Va un solo artículo por gaveta. Ahora tiene:</p>
     <ul><li v-for="c in mezclar?.contenido" :key="c.articulo.id">{{ verCantidad(c.cantidad) }} × {{ nombreCompleto(c.articulo) }}</li></ul>
     <p>Si lo guardás igual, queda registrado a tu nombre.</p>
     <template #footer>
-      <Button label="No guardar" severity="secondary" text @click="mezclar = null; enfocar()" />
+      <Button label="No guardar" severity="secondary" text @click="descartarEleccion" />
       <Button label="Guardar igual" severity="warn" @click="mezclarIgual" />
     </template>
   </Dialog>

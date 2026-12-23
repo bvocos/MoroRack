@@ -11,7 +11,8 @@ namespace Api.Features.Stock;
 /// <param name="DesdeId">De dónde sale; null = de afuera (guardar).</param>
 /// <param name="HaciaId">A dónde va; null = afuera (retirar).</param>
 /// <param name="OtroArticulo">Se sabe que la gaveta ya tiene otro artículo y se guarda igual (pide <c>stock.mezclar</c>).</param>
-public sealed record PedidoMovimiento(Guid ArticuloId, decimal Cantidad, Guid? DesdeId, Guid? HaciaId, string? Nota, bool OtroArticulo = false);
+/// <param name="IdLectura">Uno por lectura, generado por la web. Si llega repetido (un reintento tras un corte), se devuelve el movimiento ya registrado.</param>
+public sealed record PedidoMovimiento(Guid ArticuloId, decimal Cantidad, Guid? DesdeId, Guid? HaciaId, string? Nota, bool OtroArticulo = false, Guid? IdLectura = null);
 
 public sealed record PedidoConfiguracion(Guid? UbicacionFijaId, bool NoSeGuarda);
 
@@ -198,6 +199,13 @@ public static class StockEndpoints
 
         await using var transaccion = await db.Database.BeginTransactionAsync(ct);
         await Cerrar(db, ct);
+        // Con el cerrojo tomado: dos reintentos simultáneos de la misma lectura no pasan los dos.
+        if (p.IdLectura is { } lectura && await db.Movimientos.AsNoTracking().SingleOrDefaultAsync(m => m.IdLectura == lectura, ct) is { } anterior)
+        {
+            if (anterior.ArticuloId != p.ArticuloId || anterior.Cantidad != p.Cantidad || anterior.DesdeId != p.DesdeId || anterior.HaciaId != p.HaciaId)
+                return Conflicto("lecturaRepetida", "Esa lectura ya se registró con otro producto, cantidad o ubicación.");
+            return Results.Ok(await Respuesta(db, anterior, repetido: true, ct));
+        }
         if (await db.Articulos.SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Results.NotFound();
         var motivo = p.DesdeId is null ? MotivoMovimiento.Guardar : p.HaciaId is null ? MotivoMovimiento.Retirar : MotivoMovimiento.Mover;
         if (articulo.NoSeGuarda && motivo != MotivoMovimiento.Retirar)
@@ -206,7 +214,7 @@ public static class StockEndpoints
             return Conflicto("inactivo", $"{articulo.Codigo} ya no está habilitado en Dux: no se puede guardar.");
 
         var resultado = await Registrar(db, persona, articulo, p.Cantidad, p.DesdeId, p.HaciaId, motivo, p.Nota?.Trim() is { Length: > 0 } n ? n : null, null,
-            p.OtroArticulo && persona.HasClaim(Autorizacion.ClaimPermiso, "stock.mezclar"), ct);
+            p.OtroArticulo && persona.HasClaim(Autorizacion.ClaimPermiso, "stock.mezclar"), p.IdLectura, ct);
         if (resultado.Error is not null) return resultado.Error;
         await transaccion.CommitAsync(ct);
         return Results.Ok(resultado.Respuesta);
@@ -224,7 +232,8 @@ public static class StockEndpoints
         if (await db.Movimientos.AnyAsync(m => m.DeshaceId == id, ct)) return Conflicto("deshecho", "Ese movimiento ya se deshizo.");
         var articulo = await db.Articulos.SingleAsync(a => a.Id == original.ArticuloId, ct);
 
-        var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, false, ct);
+        // Deshacer devuelve la mercadería a donde estaba aunque la gaveta tenga otro artículo: no pide stock.mezclar, pero queda registrado.
+        var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, true, null, ct);
         if (resultado.Error is not null) return resultado.Error;
         await transaccion.CommitAsync(ct);
         return Results.Ok(resultado.Respuesta);
@@ -234,7 +243,7 @@ public static class StockEndpoints
 
     /// <summary>Controla las ubicaciones y el saldo, y escribe. Se llama con los cerrojos tomados.</summary>
     private static async Task<Resultado> Registrar(AppDbContext db, ClaimsPrincipal persona, Articulo articulo, decimal cantidad, Guid? desde, Guid? hacia,
-        MotivoMovimiento motivo, string? nota, long? deshace, bool saltearUnArticulo, CancellationToken ct)
+        MotivoMovimiento motivo, string? nota, long? deshace, bool saltearUnArticulo, Guid? idLectura, CancellationToken ct)
     {
         var fichas = await Fichas(db, new[] { desde, hacia }.OfType<Guid>(), ct);
         foreach (var id in new[] { desde, hacia }.OfType<Guid>())
@@ -262,7 +271,7 @@ public static class StockEndpoints
                     var presentes = await db.Articulos.AsNoTracking().Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
                     return new(Conflicto("otroArticulo", $"{fichas[h].Codigo} ya tiene otro artículo: va uno solo por gaveta.", new
                     {
-                        puedeSaltear = motivo != MotivoMovimiento.Deshacer && persona.HasClaim(Autorizacion.ClaimPermiso, "stock.mezclar"),
+                        puedeSaltear = persona.HasClaim(Autorizacion.ClaimPermiso, "stock.mezclar"),
                         contenido = otros.Select(s => new { articulo = Datos(presentes[s.ArticuloId]), cantidad = s.Cantidad }),
                     }), null);
                 }
@@ -274,7 +283,7 @@ public static class StockEndpoints
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
             ArticuloId = articulo.Id, Cantidad = cantidad, DesdeId = desde, HaciaId = hacia, Motivo = motivo, Nota = nota, DeshaceId = deshace,
-            OtroArticuloEnLaGaveta = otro,
+            OtroArticuloEnLaGaveta = otro, IdLectura = idLectura,
         };
         db.Movimientos.Add(movimiento);
         // Saltear la regla queda también en la auditoría, donde se revisan las excepciones.
@@ -283,16 +292,23 @@ public static class StockEndpoints
             {
                 FechaHora = movimiento.FechaHora, UsuarioId = movimiento.UsuarioId, Usuario = movimiento.Usuario,
                 Accion = "Otro artículo en la gaveta", Entidad = "Ubicacion", EntidadId = hacia!.Value.ToString(),
-                Descripcion = $"{fichas[hacia.Value].Codigo}: {articulo.Codigo}",
+                Descripcion = $"{fichas[hacia.Value].Codigo}: {articulo.Codigo}{(motivo == MotivoMovimiento.Deshacer ? " (al deshacer)" : "")}",
                 DetalleJson = JsonSerializer.Serialize(new { articulo = articulo.Codigo, articulo.Talle, articulo.Color, cantidad }, Json),
             });
         await db.SaveChangesAsync(ct);
-        return new(null, new
+        return new(null, await Respuesta(db, movimiento, repetido: false, ct));
+    }
+
+    /// <summary>El movimiento y cómo quedaron sus ubicaciones. Igual para uno nuevo y para una lectura repetida.</summary>
+    private static async Task<object> Respuesta(AppDbContext db, Movimiento m, bool repetido, CancellationToken ct)
+    {
+        var fichas = await Fichas(db, new[] { m.DesdeId, m.HaciaId }.OfType<Guid>(), ct);
+        return new
         {
-            movimiento.Id, movimiento.Motivo, movimiento.Cantidad, movimiento.FechaHora, movimiento.OtroArticuloEnLaGaveta,
-            desde = desde is { } x ? new { ubicacion = fichas[x], saldo = saldoDesde - cantidad } : null,
-            hacia = hacia is { } y ? new { ubicacion = fichas[y], saldo = await Saldos.De(db, y, articulo.Id, ct) } : null,
-        });
+            m.Id, m.Motivo, m.Cantidad, m.FechaHora, m.OtroArticuloEnLaGaveta, m.IdLectura, repetido,
+            desde = m.DesdeId is { } x ? new { ubicacion = fichas[x], saldo = await Saldos.De(db, x, m.ArticuloId, ct) } : null,
+            hacia = m.HaciaId is { } y ? new { ubicacion = fichas[y], saldo = await Saldos.De(db, y, m.ArticuloId, ct) } : null,
+        };
     }
 
     // ——— Configuración del artículo ———
