@@ -55,25 +55,6 @@ jobs:
           npm run build
           npm audit --omit=dev
 
-      # Las pruebas de pantalla: arman su propia base en el postgres de la CI, una API y un Dux falso.
-      - name: Instalar el navegador de las pruebas de pantalla
-        working-directory: web
-        run: npx playwright install --with-deps chromium
-
-      - name: Probar pantallas (Playwright)
-        working-directory: web
-        run: npm run test:e2e
-
-      # Trazas y capturas de lo que falló. Antes de terminar, las pruebas tapan contraseñas y cookies.
-      - name: Guardar trazas de Playwright
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-trazas
-          path: web/test-results/
-          retention-days: 14
-          if-no-files-found: ignore
-
       - name: Construir imagen Docker
         run: docker build -t mororack:ci .
 
@@ -106,4 +87,52 @@ jobs:
           curl -fs -b cookies localhost:8090/api/sesion | grep -q productos.ver
       - name: Registro del contenedor
         if: failure()
-        run: docker logs mororack
+        run: docker logs mororack 2>&1 || echo "El contenedor no llegó a arrancar."
+
+  # Las pruebas de pantalla: arman su propia base en este postgres, una API, la web y un Dux falso.
+  # En 24.04 porque Playwright todavía no trae Chromium para la versión siguiente de Ubuntu.
+  pantallas:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: "MoroRack_Test_2026"
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_SQL_CONNECTION: "Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=MoroRack_Test_2026"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Instalar dependencias y navegador
+        working-directory: web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Probar pantallas (Playwright)
+        working-directory: web
+        run: npm run test:e2e
+
+      # Trazas y capturas de lo que falló. Antes de terminar, las pruebas tapan contraseñas y cookies.
+      - name: Guardar trazas de Playwright
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-trazas
+          path: web/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
