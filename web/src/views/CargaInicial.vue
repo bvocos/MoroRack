@@ -13,7 +13,7 @@ import { leerCantidad, textoLocal, variante, verCantidad, type ArticuloStock, ty
  * vez. La lista, la búsqueda y el orden salen del servidor con páginas (son más de 21.000 artículos). Guardar lo hace la
  * pantalla de Stock, por la misma cola que la pistola (reintentos, Deshacer y una sola vez aunque se corte el wifi).
  */
-const props = defineProps<{ bloqueado: boolean; puedeMarcar: boolean }>()
+const props = defineProps<{ bloqueado: boolean; puedeMarcar: boolean; puedeConfigurar: boolean }>()
 const emit = defineEmits<{
   guardar: [articulo: ArticuloStock, cantidad: number, faltaVista: number | undefined]
   reenfocar: []
@@ -22,7 +22,9 @@ const emit = defineEmits<{
 interface Fila { articulo: ArticuloStock; ubicado: number; pendiente: number; falta: number; sobrante: number; local: DatosLocal | null }
 interface Avance { ubicados: { productos: number; unidades: number }; enLocal: { productos: number; unidades: number }; porUbicar: { productos: number; unidades: number } }
 
-const pestana = ref<'faltan' | 'buscar'>('faltan')
+const pestana = ref<'faltan' | 'buscar' | 'marcados'>('faltan')
+/** En «Marcados»: cuál de las dos marcas se ve. */
+const marca = ref<'local' | 'noSeGuarda'>('local')
 const filtro = ref('')
 const orden = ref<'falta' | 'nombre' | 'codigo'>('falta')
 const pagina = ref(1)
@@ -38,6 +40,16 @@ const elegidos = ref<Map<string, Elegido>>(new Map())
 /** Antes de marcar se revisa la lista completa de elegidos. */
 const revisando = ref(false)
 const aLaVista = computed(() => new Set(pestana.value === 'faltan' ? filas.value.map(f => f.articulo.id) : []))
+/** Los elegidos en «Marcados» para quitarles la marca. */
+const desmarcar = ref<Set<string>>(new Set())
+const puedeElegir = computed(() => props.puedeMarcar || props.puedeConfigurar)
+/** En «Marcados», si quien mira puede quitar la marca que se ve. */
+const puedeDesmarcar = computed(() => marca.value === 'local' ? props.puedeMarcar : props.puedeConfigurar)
+interface Omitido { id: string; codigo: string; nombre: string; talle: string | null; color: string | null; motivo: string }
+/** Los que no se cambiaron, con el motivo. */
+const omitidos = ref<Omitido[]>([])
+/** Candidatos a «no se guarda» por el nombre: sólo una sugerencia, los confirma una persona. */
+const sugeridos = ref<{ filas: Fila[]; total: number } | null>(null)
 const fueraDeVista = computed(() => [...elegidos.value.keys()].filter(id => !aLaVista.value.has(id)).length)
 const otraCantidad = ref<{ id: string; texto: string } | null>(null)
 const marcado = ref<string | null>(null)
@@ -51,7 +63,7 @@ async function cargar() {
   cargando.value = true
   try {
     const { data } = await http.get('/stock/carga', {
-      params: { lista: pestana.value === 'buscar' ? 'todos' : 'faltan', buscar: buscar || undefined, orden: orden.value, pagina: pagina.value, porPagina },
+      params: { lista: pestana.value === 'buscar' ? 'todos' : pestana.value === 'marcados' ? marca.value : 'faltan', buscar: buscar || undefined, orden: orden.value, pagina: pagina.value, porPagina },
     })
     if (yo !== pedido) return
     filas.value = data.articulos
@@ -79,7 +91,7 @@ defineExpose({ recargar })
 let tecleo = 0
 watch(filtro, () => { window.clearTimeout(tecleo); tecleo = window.setTimeout(() => { pagina.value = 1; void cargar() }, 300) })
 // Cambiar de pestaña, orden, filtro o página no suelta los elegidos: quedan en la revisión antes de marcar.
-watch([pestana, orden], () => { pagina.value = 1; void cargar() })
+watch([pestana, orden, marca], () => { pagina.value = 1; desmarcar.value = new Set(); void cargar() })
 watch(pagina, () => void cargar())
 
 function guardarTodo(f: Fila) {
@@ -115,14 +127,20 @@ function soltarTodos() {
   emit('reenfocar')
 }
 
-/** Marca como «Local» los elegidos: están en el local, no se ubican en el depósito. */
-async function marcarLocal() {
+const nombreMarca = { local: 'Local', noSeGuarda: '«no se guarda en el depósito»' }
+
+/**
+ * Marca los elegidos, después de revisarlos. «Local»: están en el local, no se ubican en el depósito. «No se guarda»: no son
+ * mercadería del depósito (envíos, servicios, fletes). Los que no se pueden marcar vuelven con el motivo.
+ */
+async function marcar(tipo: 'local' | 'noSeGuarda') {
   const ids = [...elegidos.value.keys()]
   try {
-    const { data } = await http.put('/stock/articulos/local', { ids, enLocal: true })
-    const omitidos = data.omitidos as { codigo: string }[]
-    marcado.value = `${data.cambiados === 1 ? 'Quedó marcado 1 producto' : `Quedaron marcados ${data.cambiados} productos`} como Local.`
-      + (omitidos.length ? ` No se marcaron ${omitidos.map(o => o.codigo).join(', ')}: están como «no se guarda en el depósito».` : '')
+    const { data } = tipo === 'local'
+      ? await http.put('/stock/articulos/local', { ids, enLocal: true })
+      : await http.put('/stock/articulos/no-se-guarda', { ids, noSeGuarda: true })
+    marcado.value = `${data.cambiados === 1 ? 'Quedó marcado 1 producto' : `Quedaron marcados ${data.cambiados} productos`} como ${nombreMarca[tipo]}.`
+    omitidos.value = data.omitidos
     elegidos.value = new Map()
     revisando.value = false
     recargar(true)
@@ -131,6 +149,49 @@ async function marcarLocal() {
   } finally {
     emit('reenfocar')
   }
+}
+
+function elegirParaDesmarcar(id: string, si: boolean) {
+  const s = new Set(desmarcar.value)
+  if (si) s.add(id)
+  else s.delete(id)
+  desmarcar.value = s
+}
+
+/** Quita la marca que se ve en «Marcados»: vuelven a lo que falta ubicar, si Dux dice que hay. */
+async function quitarMarca() {
+  const ids = [...desmarcar.value]
+  try {
+    const { data } = marca.value === 'local'
+      ? await http.put('/stock/articulos/local', { ids, enLocal: false })
+      : await http.put('/stock/articulos/no-se-guarda', { ids, noSeGuarda: false })
+    marcado.value = `Se quitó la marca ${nombreMarca[marca.value]} a ${data.cambiados === 1 ? '1 producto' : `${data.cambiados} productos`}.`
+    omitidos.value = []
+    desmarcar.value = new Set()
+    recargar(true)
+  } catch (e) {
+    error.value = mensajeError(e)
+  } finally {
+    emit('reenfocar')
+  }
+}
+
+async function sugerir() {
+  try {
+    const { data } = await http.get('/stock/carga', { params: { lista: 'sugeridos', orden: 'nombre', porPagina: 100 } })
+    sugeridos.value = { filas: data.articulos, total: data.total }
+  } catch (e) {
+    error.value = mensajeError(e)
+  }
+}
+
+/** Los sugeridos pasan a elegidos y se abre la revisión: nada se marca sin que una persona lo confirme. */
+function elegirSugeridos() {
+  const m = new Map(elegidos.value)
+  for (const f of sugeridos.value?.filas ?? []) m.set(f.articulo.id, { id: f.articulo.id, codigo: f.articulo.codigo, nombre: f.articulo.nombre, variante: variante(f.articulo) })
+  elegidos.value = m
+  sugeridos.value = null
+  revisando.value = m.size > 0
 }
 
 onMounted(() => { void cargar(); void cargarAvance() })
@@ -148,9 +209,10 @@ onMounted(() => { void cargar(); void cargarAvance() })
     </header>
 
     <div class="controles">
-      <SelectButton v-model="pestana" :options="[{ v: 'faltan', t: 'Falta ubicar' }, { v: 'buscar', t: 'Buscar' }]" option-label="t" option-value="v" :allow-empty="false" aria-label="Qué ver" />
+      <SelectButton v-model="pestana" :options="[{ v: 'faltan', t: 'Falta ubicar' }, { v: 'buscar', t: 'Buscar' }, { v: 'marcados', t: 'Marcados' }]" option-label="t" option-value="v" :allow-empty="false" aria-label="Qué ver" />
+      <SelectButton v-if="pestana === 'marcados'" v-model="marca" :options="[{ v: 'local', t: 'Local' }, { v: 'noSeGuarda', t: 'No se guarda' }]" option-label="t" option-value="v" :allow-empty="false" aria-label="Qué marca" data-prueba="que-marca" />
       <InputText :id="pestana === 'buscar' ? 'c-buscar' : 'c-filtro'" v-model="filtro" :placeholder="pestana === 'buscar' ? 'Nombre, SKU, talle o color' : 'Filtrar por nombre, SKU, talle o color'"
-        autocomplete="off" class="filtro" :aria-label="pestana === 'buscar' ? 'Buscar un producto' : 'Filtrar lo que falta ubicar'" />
+        autocomplete="off" class="filtro" :aria-label="pestana === 'buscar' ? 'Buscar un producto' : pestana === 'marcados' ? 'Filtrar los marcados' : 'Filtrar lo que falta ubicar'" />
       <select v-if="pestana === 'faltan'" v-model="orden" class="p-inputtext orden" aria-label="Orden">
         <option value="falta">Lo que más falta primero</option>
         <option value="nombre">Por nombre</option>
@@ -160,13 +222,39 @@ onMounted(() => { void cargar(); void cargarAvance() })
 
     <Message v-if="error" severity="error" class="aviso">{{ error }}</Message>
     <Message v-if="marcado" severity="success" class="aviso" role="status" @close="marcado = null">{{ marcado }}</Message>
-    <div v-if="puedeMarcar && elegidos.size && !revisando" class="marcar">
-      <Button :label="`Marcar ${elegidos.size} como Local`" icon="pi pi-shop" severity="secondary" data-prueba="marcar-local" @click="revisando = true" />
+    <Message v-if="omitidos.length" severity="warn" class="aviso" data-prueba="omitidos" @close="omitidos = []">
+      {{ omitidos.length === 1 ? 'No se marcó 1:' : `No se marcaron ${omitidos.length}:` }}
+      <ul class="omitidos">
+        <li v-for="o in omitidos" :key="o.id" :data-codigo="o.codigo"><b>{{ [o.codigo, o.talle, o.color].filter(Boolean).join(' ') }}</b> {{ o.nombre }}: {{ o.motivo }}</li>
+      </ul>
+    </Message>
+    <div v-if="puedeConfigurar && pestana === 'faltan' && !sugeridos && !revisando" class="sugerir">
+      <Button label="Sugerir candidatos a «no se guarda»" icon="pi pi-lightbulb" severity="secondary" text data-prueba="sugerir" @click="sugerir" />
+    </div>
+    <section v-if="sugeridos" class="revision" data-prueba="sugeridos" aria-labelledby="titulo-sugeridos">
+      <h3 id="titulo-sugeridos">Candidatos a «no se guarda en el depósito»</h3>
+      <template v-if="sugeridos.filas.length">
+        <p>Por el nombre (envío, servicio, flete) pueden no ser mercadería del depósito. No se marca nada solo: elegilos y revisalos antes de marcar.</p>
+        <ul>
+          <li v-for="f in sugeridos.filas" :key="f.articulo.id" data-prueba="sugerido" :data-codigo="f.articulo.codigo">
+            <span><strong>{{ f.articulo.nombre }}</strong> <small>{{ [f.articulo.codigo, variante(f.articulo)].filter(Boolean).join(' · ') }}</small></span>
+          </li>
+        </ul>
+        <small v-if="sugeridos.total > sugeridos.filas.length">Se muestran {{ sugeridos.filas.length }} de {{ verCantidad(sugeridos.total) }}.</small>
+      </template>
+      <p v-else>No hay candidatos por el nombre.</p>
+      <div class="botones">
+        <Button v-if="sugeridos.filas.length" :label="`Elegir ${sugeridos.filas.length === 1 ? 'este' : `estos ${sugeridos.filas.length}`} y revisar`" icon="pi pi-check-square" data-prueba="elegir-sugeridos" @click="elegirSugeridos" />
+        <Button label="Cerrar" severity="secondary" text @click="sugeridos = null; emit('reenfocar')" />
+      </div>
+    </section>
+    <div v-if="puedeElegir && elegidos.size && !revisando" class="marcar">
+      <Button :label="`Revisar y marcar ${elegidos.size}`" icon="pi pi-list-check" severity="secondary" data-prueba="revisar-elegidos" @click="revisando = true" />
       <small data-prueba="elegidos-resumen">{{ elegidos.size === 1 ? '1 elegido' : `${elegidos.size} elegidos` }}<template v-if="fueraDeVista">, {{ fueraDeVista === 1 ? '1 no está a la vista' : `${fueraDeVista} no están a la vista` }}</template>. Antes de marcar, se revisan todos.</small>
     </div>
-    <section v-if="puedeMarcar && revisando && elegidos.size" class="revision" data-prueba="revisar-local" aria-labelledby="titulo-revision">
-      <h3 id="titulo-revision">Marcar como Local: {{ elegidos.size === 1 ? '1 producto' : `${elegidos.size} productos` }}</h3>
-      <p>Quedan como «en el local»: no se ubican en el depósito y salen de lo que falta ubicar. Sacá los que no correspondan.</p>
+    <section v-if="puedeElegir && revisando && elegidos.size" class="revision" data-prueba="revision" aria-labelledby="titulo-revision">
+      <h3 id="titulo-revision">Revisá los elegidos: {{ elegidos.size === 1 ? '1 producto' : `${elegidos.size} productos` }}</h3>
+      <p>Salen de lo que falta ubicar. <b>Local</b>: están en el local, no se ubican en el depósito.<template v-if="puedeConfigurar">{{ ' ' }}<b>No se guarda</b>: no son mercadería del depósito (envíos, servicios, fletes).</template> Sacá los que no correspondan.</p>
       <ul>
         <li v-for="e in elegidos.values()" :key="e.id" data-prueba="elegido" :data-codigo="e.codigo">
           <span><strong>{{ e.nombre }}</strong> <small>{{ [e.codigo, e.variante].filter(Boolean).join(' · ') }}</small>
@@ -175,18 +263,25 @@ onMounted(() => { void cargar(); void cargarAvance() })
         </li>
       </ul>
       <div class="botones">
-        <Button :label="`Marcar ${elegidos.size} como Local`" icon="pi pi-check" data-prueba="confirmar-local" @click="marcarLocal" />
+        <Button v-if="puedeMarcar" :label="`Marcar ${elegidos.size} como Local`" icon="pi pi-shop" data-prueba="confirmar-local" @click="marcar('local')" />
+        <Button v-if="puedeConfigurar" :label="`Marcar ${elegidos.size} como no se guarda en el depósito`" icon="pi pi-ban" severity="secondary" data-prueba="confirmar-no-se-guarda" @click="marcar('noSeGuarda')" />
         <Button label="Volver a la lista" severity="secondary" text @click="revisando = false; emit('reenfocar')" />
         <Button label="Soltar todos" severity="secondary" text @click="soltarTodos" />
       </div>
     </section>
 
+    <div v-if="pestana === 'marcados' && puedeDesmarcar && desmarcar.size" class="marcar">
+      <Button :label="`Quitar la marca a ${desmarcar.size}`" icon="pi pi-undo" severity="secondary" data-prueba="quitar-marca" @click="quitarMarca" />
+      <small>Vuelven a lo que falta ubicar, si Dux dice que hay.</small>
+    </div>
     <p v-if="pestana === 'buscar' && filtro.trim().length < 2" class="nota">Escribí al menos dos letras: se busca sin importar acentos ni mayúsculas.</p>
-    <p v-else-if="!cargando && !filas.length" class="nota">{{ pestana === 'buscar' ? 'No hay productos con eso.' : 'No falta ubicar nada.' }}</p>
+    <p v-else-if="!cargando && !filas.length" class="nota">{{ pestana === 'buscar' ? 'No hay productos con eso.' : pestana === 'marcados' ? (marca === 'local' ? 'No hay productos marcados como Local.' : 'No hay productos marcados como «no se guarda».') : 'No falta ubicar nada.' }}</p>
     <ul v-else class="filas" :class="{ cargando }">
       <li v-for="f in filas" :key="f.articulo.id" data-prueba="fila" :data-codigo="f.articulo.codigo">
-        <Checkbox v-if="puedeMarcar && pestana === 'faltan'" :model-value="elegidos.has(f.articulo.id)" binary :aria-label="`Elegir ${f.articulo.nombre}`"
+        <Checkbox v-if="puedeElegir && pestana === 'faltan'" :model-value="elegidos.has(f.articulo.id)" binary :aria-label="`Elegir ${f.articulo.nombre}`"
           @update:model-value="elegir(f.articulo, $event)" />
+        <Checkbox v-else-if="pestana === 'marcados' && puedeDesmarcar" :model-value="desmarcar.has(f.articulo.id)" binary :aria-label="`Quitar la marca a ${f.articulo.nombre}`"
+          @update:model-value="elegirParaDesmarcar(f.articulo.id, $event)" />
         <div class="producto">
           <strong>{{ f.articulo.nombre }}</strong>
           <small>{{ [f.articulo.codigo, variante(f.articulo)].filter(Boolean).join(' · ') }}</small>
@@ -201,7 +296,7 @@ onMounted(() => { void cargar(); void cargarAvance() })
             <template v-else-if="f.articulo.stockDux !== null"> · Todo ubicado</template>
           </small>
         </div>
-        <div v-if="!f.articulo.noSeGuarda" class="acciones">
+        <div v-if="!f.articulo.noSeGuarda && pestana !== 'marcados'" class="acciones">
           <form v-if="otraCantidad?.id === f.articulo.id" class="otra" @submit.prevent="guardarOtra(f)">
             <InputText v-model="otraCantidad.texto" inputmode="decimal" autocomplete="off" aria-label="Cantidad a guardar" class="cantidad" autofocus />
             <Button type="submit" label="Guardar" :disabled="bloqueado" />
@@ -244,6 +339,8 @@ h2 { font-size: 1.2rem; margin: 0; }
 .revision li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .revision small { color: var(--suave); }
 .revision .oculto { font-style: italic; margin-left: .35rem; }
+.omitidos { margin: .25rem 0 0; padding-left: 1.1rem; }
+.sugerir { display: flex; }
 .revision .botones { display: flex; flex-wrap: wrap; gap: .5rem; }
 .filas { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--linea); }
 .filas.cargando { opacity: .6; }

@@ -719,6 +719,105 @@ public sealed class StockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task No_se_guarda_de_a_varios_lo_confirma_una_persona_y_omite_lo_ubicado_y_lo_Local()
+    {
+        if (!datos.Disponible) return;
+        var encargado = await Persona("encargado-nsg", "encargado");
+        var armador = await Persona("armador-nsg", "armador");
+        var ids = new[] { articulos["JO002-41.5"], articulos["ULTRA102"], articulos["PELOTAS"] };
+        // Sólo con «stock.configurar»: el armador guarda y marca Local, pero no esto.
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids, noSeGuarda = true })).StatusCode);
+
+        // Por el nombre se sugiere, pero no se marca nada solo.
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Articulos.Where(a => a.Id == articulos["JO002-41.5"]).ExecuteUpdateAsync(s => s.SetProperty(a => a.Busqueda, "jo002 envio a domicilio 41.5"));
+        }
+        var sugeridos = await encargado.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=sugeridos");
+        Assert.Equal(1, sugeridos.GetProperty("total").GetInt32());
+        Assert.Equal("41.5", sugeridos.GetProperty("articulos")[0].GetProperty("articulo").GetProperty("talle").GetString());
+        Assert.False((await Producto("JO002-41.5")).GetProperty("articulo").GetProperty("noSeGuarda").GetBoolean());
+
+        // Uno Local y otro con stock ubicado: no se cambian y vuelven con el motivo.
+        Assert.True((await armador.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["ULTRA102"] }, enLocal = true })).IsSuccessStatusCode);
+        await MoverBien(admin, "PELOTAS", 2, null, "P01-E01-N01");
+        var r = await encargado.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids, noSeGuarda = true });
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        var cuerpo = await Cuerpo(r);
+        Assert.Equal(1, cuerpo.GetProperty("cambiados").GetInt32());
+        var motivos = cuerpo.GetProperty("omitidos").EnumerateArray().ToDictionary(o => o.GetProperty("codigo").GetString()!, o => o.GetProperty("motivo").GetString());
+        Assert.Equal(2, motivos.Count);
+        Assert.Equal("Está marcado «Local»: es un producto del local.", motivos["ULTRA102"]);
+        Assert.Equal("Tiene 2 ubicado en el depósito: retiralo antes.", motivos["PEL-3"]);
+        Assert.True((await Producto("JO002-41.5")).GetProperty("articulo").GetProperty("noSeGuarda").GetBoolean());
+        Assert.False((await Producto("PELOTAS")).GetProperty("articulo").GetProperty("noSeGuarda").GetBoolean());
+
+        // Queda en la auditoría, con quién fue.
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            var registro = await db.RegistrosAuditoria.AsNoTracking().SingleAsync(x => x.Entidad == "Articulo" && x.EntidadId == articulos["JO002-41.5"].ToString());
+            Assert.Equal("encargado-nsg", registro.Usuario);
+            Assert.Contains("NoSeGuarda", registro.DetalleJson);
+        }
+
+        // Se ven los marcados de cada marca, y se desmarcan.
+        var marcados = await encargado.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=noSeGuarda");
+        Assert.Equal(1, marcados.GetProperty("total").GetInt32());
+        var locales = await encargado.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=local");
+        Assert.Equal("ULTRA102", locales.GetProperty("articulos")[0].GetProperty("articulo").GetProperty("codigo").GetString());
+        Assert.Equal(0, (await encargado.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=sugeridos")).GetProperty("total").GetInt32());
+        var quitar = await Cuerpo(await encargado.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["JO002-41.5"] }, noSeGuarda = false }));
+        Assert.Equal(1, quitar.GetProperty("cambiados").GetInt32());
+        Assert.Equal(0, (await encargado.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=noSeGuarda")).GetProperty("total").GetInt32());
+        Assert.False((await Producto("JO002-41.5")).GetProperty("articulo").GetProperty("noSeGuarda").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Local_y_No_se_guarda_dan_lo_mismo_en_falta_ubicar_el_avance_y_la_conciliacion()
+    {
+        if (!datos.Disponible) return;
+        // Dux 10 de cada uno. JO002-41.5 tiene 3 ubicados; JO002-42, 2 pagados sin retirar. ULTRA102 es Local y PEL-3, «no se guarda».
+        await MoverBien(admin, "JO002-41.5", 3, null, "P01-E01-N01");
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Pedidos.Add(new Pedido
+            {
+                IdTiendaNube = 902, Numero = 902, EstadoTienda = "open", PagoTienda = "paid", Estado = EstadoPedido.PorPreparar,
+                Lineas = [new LineaPedido { IdTiendaNube = 1, Sku = "JO002", Nombre = "Joma", Cantidad = 2, Estado = EstadoLinea.Emparejada, ArticuloId = articulos["JO002-42"] }],
+            });
+            await db.SaveChangesAsync();
+        }
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["ULTRA102"] }, enLocal = true })).IsSuccessStatusCode);
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["PELOTAS"] }, noSeGuarda = true })).IsSuccessStatusCode);
+
+        var carga = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=faltan&porPagina=100");
+        var falta = carga.GetProperty("articulos").EnumerateArray()
+            .ToDictionary(a => a.GetProperty("articulo").GetProperty("id").GetGuid(), a => a.GetProperty("falta").GetDecimal());
+        var avance = (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga/avance")).GetProperty("porUbicar");
+        var conciliacion = await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion");
+        var sinUbicar = conciliacion.GetProperty("filas").EnumerateArray()
+            .ToDictionary(f => f.GetProperty("id").GetGuid(), f => f.GetProperty("porLocalizar").GetDecimal());
+
+        // Lo mismo en los tres lados: ni el Local ni el que no se guarda quedan por ubicar.
+        var esperado = new Dictionary<Guid, decimal> { [articulos["JO002-41.5"]] = 7, [articulos["JO002-42"]] = 12 };
+        Assert.Equal(esperado, falta);
+        Assert.Equal(esperado, sinUbicar);
+        Assert.Equal((2, 19m), (avance.GetProperty("productos").GetInt32(), avance.GetProperty("unidades").GetDecimal()));
+        var resumen = conciliacion.GetProperty("resumen");
+        Assert.Equal((2, 19m), (resumen.GetProperty("sinUbicar").GetInt32(), resumen.GetProperty("unidadesSinUbicar").GetDecimal()));
+
+        // Y al quitarles la marca, los dos vuelven igual a los tres lados.
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["ULTRA102"] }, enLocal = false })).IsSuccessStatusCode);
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["PELOTAS"] }, noSeGuarda = false })).IsSuccessStatusCode);
+        Assert.Equal(4, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=faltan")).GetProperty("total").GetInt32());
+        Assert.Equal(39m, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga/avance")).GetProperty("porUbicar").GetProperty("unidades").GetDecimal());
+        Assert.Equal(39m, (await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion")).GetProperty("resumen").GetProperty("unidadesSinUbicar").GetDecimal());
+    }
+
+    [Fact]
     public async Task Quien_guarda_ve_el_plano_para_elegir_sin_poder_editarlo()
     {
         if (!datos.Disponible) return;
