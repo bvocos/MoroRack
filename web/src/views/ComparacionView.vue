@@ -4,13 +4,14 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
 import { http, mensajeError } from '@/shared/api/httpClient'
-import { verCantidad } from '@/stock'
+import { textoLocal, verCantidad } from '@/stock'
 import { sesion } from '@/sesion'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 
-type Tipo = 'sinUbicar' | 'sobrante' | 'sinDato' | 'fisico' | 'reconteo' | 'pendientes' | 'diferencias' | 'todas'
+type Tipo = 'local' | 'sinUbicar' | 'sobrante' | 'sinDato' | 'fisico' | 'reconteo' | 'pendientes' | 'diferencias' | 'todas'
 interface Fila {
+  enLocal:boolean; local:number|null
   id:string; codigo:string; nombre:string; talle:string|null; color:string|null; dux:number|null
   pendiente:number; ubicado:number; esperado:number|null; diferencia:number|null; marca:string|null; categoria:string|null
   verificado:number|null; sinVerificar:number; faltanteFisico:number; sobranteFisico:number; ultimoConteo:string|null
@@ -18,7 +19,7 @@ interface Fila {
   revision:string|null; responsable:string|null; revisadoEn:string|null; nota:string|null; ultimaVerificacion:string|null
 }
 interface Respuesta {
-  resumen: { sinUbicar: number; unidadesSinUbicar: number; sobrante: number; unidadesSobrantes: number; sinDato: number; duxNegativo: number; faltantes:number; sobrantes:number }
+  resumen: { enLocal:number; unidadesEnLocal:number; sinUbicar: number; unidadesSinUbicar: number; sobrante: number; unidadesSobrantes: number; sinDato: number; duxNegativo: number; faltantes:number; sobrantes:number }
   sincronizacion:string|null
   marcas:string[]
   categorias:string[]
@@ -58,9 +59,9 @@ async function exportar() {
   try {
     const {data}=await http.get<Respuesta>('/pedidos/comparacion',{params:{...parametros(),exportar:true}})
     if(!data.filas.length) { error.value='Sin diferencias para exportar en este filtro.'; return }
-    const lineas=['Código;Producto;Talle;Color;Marca;Categoría;Dux;Pagado sin retirar;Por devolver;Salida sin registrar;Esperado;Localizado;Por localizar;Exceso localizado;Verificado;Sin verificar;Faltante físico;Sobrante físico;Último conteo vigente;Sincronización Dux;Revisión;Responsable;Fecha de revisión']
+    const lineas=['Código;Producto;Talle;Color;Marca;Categoría;Dux;Pagado sin retirar;Por devolver;Salida sin registrar;Esperado;Localizado;Local seg?n Dux;Por localizar;Exceso localizado;Verificado;Sin verificar;Faltante físico;Sobrante físico;Último conteo vigente;Sincronización Dux;Revisión;Responsable;Fecha de revisión']
     for(const f of data.filas) lineas.push([f.codigo,f.nombre,f.talle,f.color,f.marca,f.categoria,f.dux,f.pendiente,
-      f.porDevolver,f.salidaSinRegistrar,f.esperado,f.ubicado,f.porLocalizar,f.excesoLocalizado,f.verificado,f.sinVerificar,
+      f.porDevolver,f.salidaSinRegistrar,f.esperado,f.ubicado,f.local,f.porLocalizar,f.excesoLocalizado,f.verificado,f.sinVerificar,
       f.faltanteFisico,f.sobranteFisico,fecha(f.ultimoConteo),fecha(data.sincronizacion),f.revision,f.responsable,fecha(f.revisadoEn)].map(celda).join(';'))
     const a=document.createElement('a')
     a.href=URL.createObjectURL(new Blob(['\uFEFF'+lineas.join('\r\n')],{type:'text/csv;charset=utf-8'}))
@@ -83,6 +84,7 @@ const TIPOS = [
   { valor: 'sobrante', texto: 'Exceso localizado' },
   { valor: 'todas', texto: 'Todas' },
   { valor: 'sinDato', texto: 'Dux sin dato' },
+  { valor: 'local', texto: 'En el local' },
 ]
 let pedidoActual = 0
 
@@ -114,6 +116,7 @@ const signo = (n: number | null) => (n === null ? '—' : n > 0 ? `+${verCantida
     Lo que debería estar en las ubicaciones es el stock de Dux más lo pagado en Tienda Nube que todavía no se sacó del estante (Dux lo descuenta
     cuando se recibe el pago). Se descuentan devoluciones pendientes del saldo por localizar y salidas sin registrar del exceso localizado.
     Los faltantes y sobrantes físicos comparan cada conteo vigente con su ubicación. El sector filtra variantes y conserva sus totales del depósito.
+    La mercader?a marcada como Local se informa seg?n Dux y no cuenta como pendiente de localizar.
   </p>
   <dl v-if="datos" class="resumen">
     <div><dt>Sin ubicar</dt><dd>{{ datos.resumen.sinUbicar }} <small>{{ verCantidad(datos.resumen.unidadesSinUbicar) }} u.</small></dd></div>
@@ -121,6 +124,7 @@ const signo = (n: number | null) => (n === null ? '—' : n > 0 ? `+${verCantida
     <div><dt>Faltante físico</dt><dd>{{verCantidad(datos.resumen.faltantes)}} u.</dd></div>
     <div><dt>Sobrante físico</dt><dd>{{verCantidad(datos.resumen.sobrantes)}} u.</dd></div>
     <div><dt>Dux sin dato</dt><dd>{{ datos.resumen.sinDato }}</dd></div>
+    <div><dt>En el local</dt><dd>{{ datos.resumen.enLocal }} <small>{{ verCantidad(datos.resumen.unidadesEnLocal) }} u. según Dux</small></dd></div>
     <div v-if="datos.resumen.duxNegativo"><dt>Dux en negativo</dt><dd>{{ datos.resumen.duxNegativo }}</dd></div>
   </dl>
   <p v-if="datos">Última sincronización exitosa de Dux · {{fecha(datos.sincronizacion)}}</p>
@@ -157,7 +161,7 @@ const signo = (n: number | null) => (n === null ? '—' : n > 0 ? `+${verCantida
           <td><small v-if="f.pendiente">Pagado sin retirar {{verCantidad(f.pendiente)}}</small><small v-if="f.porDevolver">Por devolver {{verCantidad(f.porDevolver)}}</small><small v-if="f.salidaSinRegistrar">Salida sin registrar {{verCantidad(f.salidaSinRegistrar)}}</small></td>
           <td class="n">{{ f.esperado === null ? '—' : verCantidad(f.esperado) }}</td>
           <td class="n">{{ verCantidad(f.ubicado) }}</td>
-          <td>{{f.porLocalizar?'Pendiente '+verCantidad(f.porLocalizar):f.excesoLocalizado?'Exceso '+verCantidad(f.excesoLocalizado):f.dux===null?'Sin dato':'Sin desvío'}}<small>Esperado − ubicado {{signo(f.diferencia)}}</small></td>
+          <td><small v-if="f.enLocal" data-prueba="local">{{ f.local === null ? textoLocal({ cantidad: null, sobrante: 0, sinDato: true }) : textoLocal({ cantidad: f.local, sobrante: Math.max(0, -(f.diferencia ?? 0)), sinDato: false }) }}</small><template v-else>{{f.porLocalizar?'Pendiente '+verCantidad(f.porLocalizar):f.excesoLocalizado?'Exceso '+verCantidad(f.excesoLocalizado):f.dux===null?'Sin dato':'Sin desvío'}}<small>Esperado − ubicado {{signo(f.diferencia)}}</small></template></td>
           <td>{{f.verificado===null?'Sin conteo vigente':verCantidad(f.verificado)}}<small v-if="f.sinVerificar">Sin verificar {{verCantidad(f.sinVerificar)}}</small><small v-if="f.ultimaVerificacion">Última verificación {{fecha(f.ultimaVerificacion)}}</small></td>
           <td><small v-if="f.faltanteFisico">Faltan {{verCantidad(f.faltanteFisico)}}</small><small v-if="f.sobranteFisico">Sobran {{verCantidad(f.sobranteFisico)}}</small></td>
           <td><small v-if="f.revision">{{f.revision}} · {{f.responsable}} · {{fecha(f.revisadoEn)}}</small>

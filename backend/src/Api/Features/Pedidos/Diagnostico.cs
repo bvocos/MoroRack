@@ -30,6 +30,8 @@ public static class Diagnostico
 
         var ids = emparejadas.Values.Where(e => e.ArticuloId is not null).Select(e => e.ArticuloId!.Value).Distinct().ToList();
         var noSeGuardan = await db.Articulos.AsNoTracking().Where(a => ids.Contains(a.Id) && a.NoSeGuarda).Select(a => a.Id).ToListAsync(ct);
+        // Lo del local no está «sin ubicar»: tiene su lugar fuera del depósito.
+        var delLocal = await db.Articulos.AsNoTracking().Where(a => ids.Contains(a.Id) && a.EnLocal).Select(a => a.Id).ToListAsync(ct);
         var ubicados = await db.Movimientos.AsNoTracking().Where(m => ids.Contains(m.ArticuloId))
             .GroupBy(m => m.ArticuloId).Where(g => g.Sum(m => m.HaciaId != null ? m.Cantidad : 0) - g.Sum(m => m.DesdeId != null ? m.Cantidad : 0) > 0)
             .Select(g => g.Key).ToListAsync(ct);
@@ -50,7 +52,7 @@ public static class Diagnostico
             conArticulo.Count(l => emparejadas[l].Como == ComoSeEmparejo.Variante),
             conArticulo.Count(l => emparejadas[l].Como == ComoSeEmparejo.Elegido),
             conArticulo.Count(l => noSeGuardan.Contains(emparejadas[l].ArticuloId!.Value)),
-            conArticulo.Where(l => !noSeGuardan.Contains(emparejadas[l].ArticuloId!.Value)).Select(l => emparejadas[l].ArticuloId!.Value).Distinct().Count(a => !ubicados.Contains(a)),
+            conArticulo.Where(l => !noSeGuardan.Contains(emparejadas[l].ArticuloId!.Value)).Select(l => emparejadas[l].ArticuloId!.Value).Distinct().Count(a => !ubicados.Contains(a) && !delLocal.Contains(a)),
             Agrupar(EstadoLinea.SinEmparejar), Agrupar(EstadoLinea.Kit),
             listos, pedidos.Count - listos, pedidos.Count(p => !p.Retiro), pedidos.Count(p => p.Retiro),
             pedidos.Count(p => p.EmbaladoEnTienda), pedidos.Count(p => p.Anulado));

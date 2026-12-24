@@ -10,11 +10,17 @@ namespace Api.Features.Stock;
 
 /// <param name="DesdeId">De dónde sale; null = de afuera (guardar).</param>
 /// <param name="HaciaId">A dónde va; null = afuera (retirar).</param>
-/// <param name="OtroArticulo">Se sabe que la gaveta ya tiene otro artículo y se guarda igual (pide <c>stock.mezclar</c>).</param>
 /// <param name="IdLectura">Uno por lectura, generado por la web. Si llega repetido (un reintento tras un corte), se devuelve el movimiento ya registrado.</param>
-public sealed record PedidoMovimiento(Guid ArticuloId, decimal Cantidad, Guid? DesdeId, Guid? HaciaId, string? Nota, bool OtroArticulo = false, Guid? IdLectura = null, long? RevisionStock = null, Guid? SectorId = null);
+/// <param name="FaltaVista">
+/// Al guardar «todo lo que falta» en la carga inicial: lo que faltaba ubicar cuando se tocó el botón. Si otra persona ubicó
+/// algo en el medio, no se guarda y se devuelve lo que falta ahora.
+/// </param>
+public sealed record PedidoMovimiento(Guid ArticuloId, decimal Cantidad, Guid? DesdeId, Guid? HaciaId, string? Nota, Guid? IdLectura = null, long? RevisionStock = null, Guid? SectorId = null, decimal? FaltaVista = null);
 
 public sealed record PedidoConfiguracion(Guid? UbicacionFijaId, bool NoSeGuarda);
+
+/// <summary>Marcar o desmarcar «Local» de uno o varios artículos.</summary>
+public sealed record PedidoLocal(List<Guid>? Ids, bool EnLocal);
 
 /// <summary>Guardar, mover, retirar y consultar mercadería por ubicación. El saldo sale siempre de sumar movimientos.</summary>
 public static partial class StockEndpoints
@@ -35,6 +41,8 @@ public static partial class StockEndpoints
         grupo.MapGet("/ubicaciones/{id:guid}", Ubicacion).RequerirPermiso("stock.ver");
         grupo.MapGet("/articulos/{id:guid}", Articulo).RequerirPermiso("stock.ver");
         grupo.MapPut("/articulos/{id:guid}/configuracion", Configurar).RequerirPermiso("stock.configurar");
+        grupo.MapPut("/articulos/local", MarcarLocal).RequerirPermiso("stock.mover");
+        CargaInicial.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapPost("/movimientos", Mover).RequerirPermiso("stock.mover");
         grupo.MapPost("/movimientos/{id:long}/deshacer", Deshacer).RequerirPermiso("stock.mover");
@@ -42,7 +50,9 @@ public static partial class StockEndpoints
 
     // ——— Lo que devuelve ———
 
-    internal sealed record FichaUbicacion(Guid Id, string Codigo, string Tipo, string Descripcion, bool Activa, bool UnArticulo, Guid? EstanteriaId, Guid? ZonaId);
+    /// <param name="Tipo">rack, modular, cajones, zona, piso (piso o pallet) o sector.</param>
+    /// <param name="SectorId">Si es la ubicación de un sector.</param>
+    internal sealed record FichaUbicacion(Guid Id, string Codigo, string Tipo, string Descripcion, bool Activa, Guid? EstanteriaId, Guid? ZonaId, Guid? SectorId = null);
 
     internal static async Task<Dictionary<Guid, FichaUbicacion>> Fichas(AppDbContext db, IEnumerable<Guid> ids, CancellationToken ct)
     {
@@ -52,7 +62,7 @@ public static partial class StockEndpoints
                            from e in es.DefaultIfEmpty()
                            join z in db.Zonas.AsNoTracking() on u.ZonaId equals z.Id into zs
                            from z in zs.DefaultIfEmpty()
-                           select new { u, mueble = e == null ? null : e.ConfiguracionMueble, zona = z == null ? null : z.Nombre }).ToListAsync(ct);
+                           select new { u, mueble = e == null ? null : e.ConfiguracionMueble, zona = z == null ? null : z.Nombre, tipoZona = z == null ? (TipoZona?)null : z.Tipo, sector = z == null ? null : z.SectorId }).ToListAsync(ct);
         var moviles = await (from c in db.Contenedores.AsNoTracking().Where(c => lista.Contains(c.Id))
                              join padre in db.Ubicaciones on c.NichoId equals padre.Id into padres
                              from padre in padres.DefaultIfEmpty()
@@ -75,9 +85,15 @@ public static partial class StockEndpoints
             {
                 var detalle = movil.Padre == null ? "retirado del plano" : $"en {movil.Padre.Codigo}";
                 return new FichaUbicacion(u.Id, u.Codigo, "contenedor", $"{(movil.Tipo == "Cajon" ? "Cajón" : "Contenedor")} {detalle}",
-                    u.Activa, true, movil.Padre?.EstanteriaId, null);
+                    u.Activa, movil.Padre?.EstanteriaId, null);
             }
-            if (u.ZonaId is not null) return new FichaUbicacion(u.Id, u.Codigo, "zona", $"Zona {f.zona}", u.Activa, false, null, u.ZonaId);
+            if (u.ZonaId is not null)
+                return f.tipoZona switch
+                {
+                    TipoZona.Sector => new FichaUbicacion(u.Id, u.Codigo, "sector", $"Sector {f.zona}, sin estante exacto", u.Activa, null, u.ZonaId, f.sector),
+                    TipoZona.Piso => new FichaUbicacion(u.Id, u.Codigo, "piso", $"Piso o pallet {f.zona}", u.Activa, null, u.ZonaId),
+                    _ => new FichaUbicacion(u.Id, u.Codigo, "zona", $"Zona {f.zona}", u.Activa, null, u.ZonaId),
+                };
             var mueble = Mobiliario.Leer(f.mueble);
             var tipo = mueble?.Tipo ?? TipoMueble.Rack;
             var nombre = tipo switch { TipoMueble.Modular => "Mueble modular", TipoMueble.Cajones => "Mueble para cajones", _ => "Rack" };
@@ -93,7 +109,7 @@ public static partial class StockEndpoints
                     "B" => $", cara B, pasillo {acceso.PasilloB}",
                     _ => ", cara A"
                 };
-            return new FichaUbicacion(u.Id, u.Codigo, tipo.ToString().ToLowerInvariant(), $"{nombre}, {lugar}", u.Activa, true, u.EstanteriaId, null);
+            return new FichaUbicacion(u.Id, u.Codigo, tipo.ToString().ToLowerInvariant(), $"{nombre}, {lugar}", u.Activa, u.EstanteriaId, null);
         });
     }
 
@@ -110,6 +126,7 @@ public static partial class StockEndpoints
         stockDux = a.Stock,
         a.Activo,
         a.NoSeGuarda,
+        a.EnLocal,
         ubicacionFija = a.UbicacionFijaId is { } f ? new { id = f, codigo = codigoFija } : null,
     };
 
@@ -191,6 +208,7 @@ public static partial class StockEndpoints
             .Where(f => f.Activa || cantidades.ContainsKey(f.Id))
             .Select(f => new { ubicacion = f, cantidad = cantidades.GetValueOrDefault(f.Id), fija = f.Id == articulo.UbicacionFijaId, conteo = conteos.GetValueOrDefault(f.Id) })
             .OrderByDescending(x => x.fija).ThenBy(x => x.ubicacion.Codigo, StringComparer.Ordinal).ToList();
+        var existencia = await Existencias.De(db, articulo, ct);
         return Results.Ok(new
         {
             articulo = Datos(articulo, articulo.UbicacionFijaId is { } f ? fichas.GetValueOrDefault(f)?.Codigo : null),
@@ -201,6 +219,8 @@ public static partial class StockEndpoints
             pendiente = articulo.Stock is decimal dux ? Math.Max(0, dux - saldos.Sum(s=>s.Cantidad)) : (decimal?)null,
             diferencia = saldos.Sum(s=>s.Cantidad) - articulo.Stock,
             ubicado = saldos.Sum(s => s.Cantidad),
+            // «pendiente» es lo de José (Dux − ubicado); lo pagado sin retirar va con otro nombre para no pisarlo.
+            pagadoSinRetirar = existencia.Pendiente, existencia.Falta, existencia.Sobrante, local = existencia.DatosLocal(),
         });
     }
 
@@ -277,8 +297,14 @@ public static partial class StockEndpoints
         if (!articulo.Activo && motivo == MotivoMovimiento.Guardar)
             return Conflicto("inactivo", $"{articulo.Codigo} ya no está habilitado en Dux: no se puede guardar.");
 
+        // Lo que falta pudo cambiar desde que se vio la lista: otra persona guardó, hubo una venta o un pedido, o se sincronizó Dux.
+        // No se sabe cuál fue, así que el aviso no culpa a nadie. Con el cerrojo tomado, se compara y se avisa.
+        if (p.FaltaVista is { } vista && motivo == MotivoMovimiento.Guardar && (await Existencias.De(db, articulo, ct)).Falta is var falta && falta != vista)
+            return Conflicto("faltaCambio",
+                $"Cambió lo que falta ubicar de {articulo.Codigo}: ahora son {falta:0.###}, no {vista:0.###}. No se guardó nada.", new { falta });
+
         var resultado = await Registrar(db, persona, articulo, p.Cantidad, p.DesdeId, p.HaciaId, motivo, p.Nota?.Trim() is { Length: > 0 } n ? n : null, null,
-            p.OtroArticulo && persona.HasClaim(Autorizacion.ClaimPermiso, "stock.mezclar"), p.IdLectura, ct);
+            p.IdLectura, ct);
         if (resultado.Error is not null) return resultado.Error;
         await transaccion.CommitAsync(ct);
         return Results.Ok(resultado.Respuesta);
@@ -296,8 +322,7 @@ public static partial class StockEndpoints
         if (await db.Movimientos.AnyAsync(m => m.DeshaceId == id, ct)) return Conflicto("deshecho", "Ese movimiento ya se deshizo.");
         var articulo = await db.Articulos.SingleAsync(a => a.Id == original.ArticuloId, ct);
 
-        // Deshacer devuelve la mercadería a donde estaba aunque la gaveta tenga otro artículo: no pide stock.mezclar, pero queda registrado.
-        var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, true, null, ct,
+        var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, null, ct,
             original.LineaPedidoId);
         if (resultado.Error is not null) return resultado.Error;
         await transaccion.CommitAsync(ct);
@@ -306,9 +331,12 @@ public static partial class StockEndpoints
 
     internal sealed record Resultado(IResult? Error, object? Respuesta);
 
-    /// <summary>Controla las ubicaciones y el saldo, y escribe. Se llama con los cerrojos tomados.</summary>
+    /// <summary>
+    /// Controla las ubicaciones y el saldo, y escribe. Se llama con los cerrojos tomados. En un mismo lugar se guardan
+    /// productos distintos, sin aviso: la regla de un artículo por gaveta se sacó en la carga inicial.
+    /// </summary>
     internal static async Task<Resultado> Registrar(AppDbContext db, ClaimsPrincipal persona, Articulo articulo, decimal cantidad, Guid? desde, Guid? hacia,
-        MotivoMovimiento motivo, string? nota, long? deshace, bool saltearUnArticulo, Guid? idLectura, CancellationToken ct, Guid? lineaPedido = null)
+        MotivoMovimiento motivo, string? nota, long? deshace, Guid? idLectura, CancellationToken ct, Guid? lineaPedido = null)
     {
         var fichas = await Fichas(db, new[] { desde, hacia }.OfType<Guid>(), ct);
         foreach (var id in new[] { desde, hacia }.OfType<Guid>())
@@ -326,46 +354,13 @@ public static partial class StockEndpoints
                 return new(Conflicto("saldo", $"En {fichas[d].Codigo} hay {saldoDesde:0.###} de {articulo.Codigo}: no alcanza para sacar {cantidad:0.###}.",
                     new { disponible = saldoDesde }), null);
         }
-        var otro = false;
-        if (hacia is { } h && fichas[h].UnArticulo)
-        {
-            var otros = (await Saldos.Calcular(db, [h], ct: ct)).Where(s => s.ArticuloId != articulo.Id && s.Cantidad > 0).ToList();
-            if (otros.Count > 0)
-            {
-                if (!saltearUnArticulo)
-                {
-                    var ids = otros.Select(s => s.ArticuloId).ToList();
-                    var presentes = await db.Articulos.AsNoTracking().Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
-                    return new(Conflicto("otroArticulo", $"{fichas[h].Codigo} ya tiene otro artículo: va uno solo por gaveta.", new
-                    {
-                        puedeSaltear = persona.HasClaim(Autorizacion.ClaimPermiso, "stock.mezclar"),
-                        contenido = otros.Select(s => new { articulo = Datos(presentes[s.ArticuloId]), cantidad = s.Cantidad }),
-                    }), null);
-                }
-                otro = true;
-            }
-        }
-
         var movimiento = new Movimiento
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
             ArticuloId = articulo.Id, Cantidad = cantidad, DesdeId = desde, HaciaId = hacia, Motivo = motivo, Nota = nota, DeshaceId = deshace,
-            OtroArticuloEnLaGaveta = otro, IdLectura = idLectura, LineaPedidoId = lineaPedido,
+            IdLectura = idLectura, LineaPedidoId = lineaPedido,
         };
         db.Movimientos.Add(movimiento);
-        // Saltear la regla queda también en la auditoría, donde se revisan las excepciones.
-        if (otro)
-            db.RegistrosAuditoria.Add(new RegistroAuditoria
-            {
-                FechaHora = movimiento.FechaHora,
-                UsuarioId = movimiento.UsuarioId,
-                Usuario = movimiento.Usuario,
-                Accion = "Otro artículo en la gaveta",
-                Entidad = "Ubicacion",
-                EntidadId = hacia!.Value.ToString(),
-                Descripcion = $"{fichas[hacia.Value].Codigo}: {articulo.Codigo}{(motivo == MotivoMovimiento.Deshacer ? " (al deshacer)" : "")}",
-                DetalleJson = JsonSerializer.Serialize(new { articulo = articulo.Codigo, articulo.Talle, articulo.Color, cantidad }, Json),
-            });
         await db.SaveChangesAsync(ct);
         return new(null, await Respuesta(db, movimiento, repetido: false, ct));
     }
@@ -374,6 +369,8 @@ public static partial class StockEndpoints
     private static async Task<object> Respuesta(AppDbContext db, Movimiento m, bool repetido, CancellationToken ct)
     {
         var fichas = await Fichas(db, new[] { m.DesdeId, m.HaciaId }.OfType<Guid>(), ct);
+        // Al guardar, cuánto falta ubicar según Dux. Si se guardó de más, la web avisa sin frenar: Dux también puede estar mal.
+        var existencia = m.Motivo == MotivoMovimiento.Guardar ? await Existencias.De(db, await db.Articulos.AsNoTracking().SingleAsync(a => a.Id == m.ArticuloId, ct), ct) : null;
         return new
         {
             m.Id,
@@ -385,7 +382,50 @@ public static partial class StockEndpoints
             repetido,
             desde = m.DesdeId is { } x ? new { ubicacion = fichas[x], saldo = await Saldos.De(db, x, m.ArticuloId, ct) } : null,
             hacia = m.HaciaId is { } y ? new { ubicacion = fichas[y], saldo = await Saldos.De(db, y, m.ArticuloId, ct) } : null,
+            existencia = existencia is null ? null : new { dux = existencia.Dux, existencia.Falta, existencia.Sobrante, existencia.EnLocal },
         };
+    }
+
+    // ——— Local ———
+
+    public const int MaximoLocalPorVez = 500;
+
+    /// <summary>
+    /// Marca o desmarca «Local»: está físicamente en el local. Alcanza con poder mover mercadería. Lo que no se guarda en el
+    /// depósito no se puede marcar (no son productos del local). Queda en la auditoría, uno por artículo.
+    /// </summary>
+    private static async Task<IResult> MarcarLocal(PedidoLocal p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
+    {
+        var ids = (p.Ids ?? []).Distinct().ToList();
+        if (ids.Count is 0 or > MaximoLocalPorVez) return Invalido("ids", $"Elegí de 1 a {MaximoLocalPorVez} productos.");
+        var articulos = await db.Articulos.Where(a => ids.Contains(a.Id)).ToListAsync(ct);
+        if (articulos.Count != ids.Count) return Results.NotFound();
+        var omitidos = p.EnLocal ? articulos.Where(a => a.NoSeGuarda).ToList() : [];
+        var ahora = DateTimeOffset.UtcNow;
+        var cambiados = 0;
+        foreach (var a in articulos.Except(omitidos).Where(a => a.EnLocal != p.EnLocal))
+        {
+            a.EnLocal = p.EnLocal;
+            cambiados++;
+            // El artículo no es una Entidad (lo escribe la sincronización): el cambio se registra a mano.
+            db.RegistrosAuditoria.Add(new RegistroAuditoria
+            {
+                FechaHora = ahora,
+                UsuarioId = persona.IdUsuario(),
+                Usuario = persona.FindFirstValue("usuario") ?? "",
+                Accion = "Cambio",
+                Entidad = "Articulo",
+                EntidadId = a.Id.ToString(),
+                Descripcion = string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x))),
+                DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?> { ["EnLocal"] = new { antes = !p.EnLocal, ahora = p.EnLocal } }, Json),
+            });
+        }
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new
+        {
+            cambiados,
+            omitidos = omitidos.Select(a => new { a.Id, a.Codigo, a.Talle, a.Color, motivo = "Está marcado «no se guarda en el depósito»." }),
+        });
     }
 
     // ——— Configuración del artículo ———
@@ -399,10 +439,11 @@ public static partial class StockEndpoints
         if (p.UbicacionFijaId is { } fija)
         {
             if ((await Fichas(db, [fija], ct)).GetValueOrDefault(fija) is not { Activa: true } f) return Invalido("ubicacionFijaId", "Esa ubicación no existe en el plano.");
-            if (!f.UnArticulo) return Invalido("ubicacionFijaId", "La ubicación fija tiene que ser un nivel, un nicho o un cajón; no una zona.");
             if (p.NoSeGuarda) return Invalido("ubicacionFijaId", "Un artículo que no se guarda no tiene ubicación fija.");
             codigoFija = f.Codigo;
         }
+        if (p.NoSeGuarda && articulo.EnLocal)
+            return Conflicto("enLocal", $"{articulo.Codigo} está marcado «Local»: un producto del local no puede ser también «no se guarda». Sacale la marca primero.");
         if (p.NoSeGuarda && !articulo.NoSeGuarda && (await Saldos.Calcular(db, articulo: id, ct: ct)).Any(s => s.Cantidad > 0))
             return Conflicto("conStock", $"{articulo.Codigo} está guardado en el depósito: retiralo antes de marcarlo como «no se guarda».");
 

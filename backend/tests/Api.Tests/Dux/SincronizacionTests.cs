@@ -134,6 +134,25 @@ public sealed class SincronizacionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task La_sincronizacion_no_pisa_la_marca_de_local()
+    {
+        if (!datos.Disponible) return;
+        dux.Items.Add(ServidorDuxFalso.Item("EXHIBIDO", 100, 4, "Paleta en exhibición"));
+        await Conectar();
+        async Task<JsonElement> Articulo() => (await admin.GetFromJsonAsync<JsonElement>("/api/stock/lectura?codigo=EXHIBIDO")).GetProperty("articulos")[0];
+        var id = (await Articulo()).GetProperty("id").GetGuid();
+        (await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { id }, enLocal = true })).EnsureSuccessStatusCode();
+
+        dux.Poner(ServidorDuxFalso.Item("EXHIBIDO", 100, 6, "Paleta en exhibición, nuevo nombre"));
+        Assert.Equal(1, (await Sincronizar()).GetProperty("cambiados").GetInt32());
+        var leido = await Articulo();
+        Assert.Equal(6m, leido.GetProperty("stockDux").GetDecimal());
+        Assert.True(leido.GetProperty("enLocal").GetBoolean());
+        var producto = await admin.GetFromJsonAsync<JsonElement>($"/api/stock/articulos/{id}");
+        Assert.Equal(6m, producto.GetProperty("local").GetProperty("cantidad").GetDecimal());
+    }
+
+    [Fact]
     public async Task Cada_sincronizacion_deja_una_sola_linea_con_resultado_leidos_y_duracion()
     {
         if (!datos.Disponible) return;

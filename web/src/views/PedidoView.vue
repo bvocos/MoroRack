@@ -13,7 +13,7 @@ import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import type { Documento } from '@/deposito/modelo'
 import {
-  cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, verCantidad,
+  cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, textoLocal, verCantidad,
   type FichaUbicacion, type Lectura, type ResultadoLectura,
 } from '@/stock'
 import { accion, lineasVisibles, marcas, porResolver, textoEstado, ubicacionesPendientes, type DetallePedido, type LineaDetalle } from '@/pedidos'
@@ -450,7 +450,8 @@ const estadoLinea = (l: LineaDetalle) =>
               <Button v-if="l.ubicaciones.some(u=>u.disponible)" label="Retiro manual" size="small" outlined @click="manual=l;origenManual='';unidades=''"/>
               <Button label="Informar faltante" size="small" text @click="incidencia=l;notaFalta=''"/>
             </template>
-            <span v-if="!l.ubicaciones.length" class="ubicacion sin">Sin ubicar <small>Dux: {{ l.articulo.stockDux === null ? 's/d' : verCantidad(l.articulo.stockDux) }}</small></span>
+            <span v-if="l.local" class="ubicacion local" data-prueba="local">{{ textoLocal(l.local) }}</span>
+            <span v-else-if="!l.ubicaciones.length" class="ubicacion sin">Sin ubicar <small>Dux: {{ l.articulo.stockDux === null ? 's/d' : verCantidad(l.articulo.stockDux) }}</small></span>
           </template>
           <Button v-if="porResolver(l) && sesion.puede('pedidos.emparejar') && !pedido.cancelado" label="Elegir artículo" size="small" @click="abrirEleccion(l)" />
           <Button v-if="l.sobra > 0 && sesion.puede('pedidos.armar')" :label="`Devolver ${verCantidad(l.sobra)}`" size="small" severity="warn" @click="abrirDevolucion(l)" />
@@ -541,6 +542,7 @@ const estadoLinea = (l: LineaDetalle) =>
 .ubicacion { padding: .2rem .55rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; white-space: nowrap; }
 .ubicacion small { color: var(--suave); }
 .ubicacion.sin { background: #f1efe8; border-left-color: #b33; }
+.ubicacion.local { background: #fbf3df; border-left-color: #9e7b2f; }
 .historia { margin-top: 1rem; }
 .buscar { display: flex; gap: .5rem; margin-bottom: .75rem; }
 .candidatos { list-style: none; margin: 0 0 .75rem; padding: 0; max-height: 50vh; overflow: auto; }

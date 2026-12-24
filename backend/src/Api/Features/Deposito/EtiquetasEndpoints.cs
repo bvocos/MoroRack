@@ -77,7 +77,7 @@ public static class EtiquetasEndpoints
                     niveles = e?.Niveles,
                     posiciones = e?.PosicionesPorNivel,
                     sector = e?.SectorId is { } ids ? sectores.GetValueOrDefault(ids) : null,
-                    zona = z?.Nombre,
+                    zona = z is null ? null : z.Tipo == TipoZona.Sector ? $"Sector {z.Nombre}" : z.Nombre,
                     // Pendiente: nunca se imprimió, o la pegada tiene un código viejo.
                     impresa = u.CodigoImpreso == u.Codigo,
                     u.CodigoImpreso,

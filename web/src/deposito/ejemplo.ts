@@ -50,14 +50,15 @@ export function planoEjemplo(nuevoId: () => string): Documento {
   // Pasillo 4: contra la pared derecha, apoyadas en ella, mirando a la izquierda.
   for (let i = 0; i < 6; i++) agregar(4, i + 1, 6.65, 7 + i * 1.5, 90, 3)
 
-  const lugares: Record<TipoZona, [number, number, number, number]> = {
+  // El ejemplo no trae piso ni pallets: esos se agregan a mano donde hagan falta.
+  const lugares: Partial<Record<TipoZona, [number, number, number, number]>> = {
     Recepcion: [7.8, 18.6, 1.6, 2.6], // el saliente de abajo a la derecha, junto al portón
     Embalaje: [1.5, 18.75, 2.6, 2.3],
     Cuarentena: [4.5, 18.75, 2.2, 2.3],
     Salon: [2.8, 2.45, 3, 1.4],
   }
-  const zonas = (Object.keys(ZONAS) as TipoZona[]).map((tipo) => {
-    const [x, y, ancho, largo] = lugares[tipo]
+  const zonas = (Object.keys(lugares) as TipoZona[]).map((tipo) => {
+    const [x, y, ancho, largo] = lugares[tipo]!
     return { id: nuevoId(), tipo, nombre: ZONAS[tipo].nombre, codigo: ZONAS[tipo].codigo, x, y, ancho, largo, rotacion: 0 }
   })
   return {

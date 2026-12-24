@@ -28,9 +28,10 @@ export interface Croquis { tipo: string; anchoPx: number; altoPx: number; huella
 
 export interface Rectangulo { x: number; y: number; ancho: number; largo: number; rotacion: number }
 
-export interface Sector extends Rectangulo { id: string; nombre: string; color: string }
+/** codigo: el de su ubicación, para guardar «en el sector» sin estante exacto. Sin código, la API conserva el que tenía o genera uno. */
+export interface Sector extends Rectangulo { id: string; nombre: string; color: string; codigo?: string | null }
 
-export type TipoZona = 'Recepcion' | 'Embalaje' | 'Cuarentena' | 'Salon'
+export type TipoZona = 'Recepcion' | 'Embalaje' | 'Cuarentena' | 'Salon' | 'Piso'
 
 export interface Zona extends Rectangulo { id: string; tipo: TipoZona; nombre: string; codigo: string }
 
@@ -93,6 +94,7 @@ export const ZONAS: Record<TipoZona, { nombre: string; codigo: string; color: st
   Embalaje: { nombre: 'Embalaje', codigo: 'EMBALAJE', color: '#8d6e63' },
   Cuarentena: { nombre: 'Cuarentena', codigo: 'CUARENTENA', color: '#d81b60' },
   Salon: { nombre: 'Salón', codigo: 'SALON', color: '#7cb342' },
+  Piso: { nombre: 'Piso o pallet', codigo: 'PALLET', color: '#9e7b2f' },
 }
 
 const dos = (n: number) => String(n).padStart(2, '0')

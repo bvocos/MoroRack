@@ -5,7 +5,7 @@ import {
 } from './stock'
 
 const lugar = (codigo: string, tipo: FichaUbicacion['tipo'] = 'rack'): FichaUbicacion => ({
-  id: `id-${codigo}`, codigo, tipo, descripcion: '', activa: true, unArticulo: tipo !== 'zona', estanteriaId: null, zonaId: null,
+  id: `id-${codigo}`, codigo, tipo, descripcion: '', activa: true, estanteriaId: null, zonaId: null,
 })
 
 describe('cantidades', () => {
@@ -60,14 +60,14 @@ describe('pasos', () => {
     expect(pedidoDe(p, 'a', 1)).toBeNull()
     p = conUbicacion(p, lugar('P01-E01-N01'))
     expect(indicacion(p)).toBe('Escaneá los productos que guardás en P01-E01-N01.')
-    expect(pedidoDe(p, 'a', 2)).toEqual({ articuloId: 'a', cantidad: 2, desdeId: null, haciaId: 'id-P01-E01-N01', otroArticulo: false })
+    expect(pedidoDe(p, 'a', 2)).toEqual({ articuloId: 'a', cantidad: 2, desdeId: null, haciaId: 'id-P01-E01-N01' })
     p = conUbicacion(p, lugar('CUARENTENA', 'zona'))
     expect(pedidoDe(p, 'a', 1)?.haciaId).toBe('id-CUARENTENA')
   })
 
   it('retirar: sale de la ubicación escaneada', () => {
     const p = conUbicacion(pasoInicial('retirar'), lugar('P01-E03-N01-C02', 'cajones'))
-    expect(pedidoDe(p, 'a', 0.5)).toEqual({ articuloId: 'a', cantidad: 0.5, desdeId: 'id-P01-E03-N01-C02', haciaId: null, otroArticulo: false })
+    expect(pedidoDe(p, 'a', 0.5)).toEqual({ articuloId: 'a', cantidad: 0.5, desdeId: 'id-P01-E03-N01-C02', haciaId: null })
   })
 
   it('mover: de dónde sale, a dónde va, y una tercera ubicación empieza de nuevo', () => {

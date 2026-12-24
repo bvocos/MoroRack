@@ -72,7 +72,7 @@ it('sugiere vecinos por coordenadas y deja al final lo que no tiene posición',(
 
 describe('ubicaciones para el 3D', () => {
   it('sólo las de lo que falta sacar, sin repetir y ordenadas', () => {
-    const u = (codigo: string) => ({ ubicacion: { id: codigo, codigo, tipo: 'rack' as const, descripcion: '', activa: true, unArticulo: true, estanteriaId: null, zonaId: null }, cantidad: 1 })
+    const u = (codigo: string) => ({ ubicacion: { id: codigo, codigo, tipo: 'rack' as const, descripcion: '', activa: true, estanteriaId: null, zonaId: null }, cantidad: 1 })
     const p = detalle({ lineas: [
       linea({ id: 'a', ubicaciones: [u('P01-E02'), u('P01-E01')] }),
       linea({ id: 'b', falta: 0, ubicaciones: [u('P02-E01')] }),

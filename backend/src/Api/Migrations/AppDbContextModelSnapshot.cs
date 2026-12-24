@@ -51,6 +51,9 @@ namespace Api.Migrations
                     b.Property<string>("Color")
                         .HasColumnType("citext");
 
+                    b.Property<bool>("EnLocal")
+                        .HasColumnType("boolean");
+
                     b.Property<long?>("IdDetalle")
                         .HasColumnType("bigint");
 
@@ -1083,6 +1086,9 @@ namespace Api.Migrations
                     b.Property<double>("Rotacion")
                         .HasColumnType("double precision");
 
+                    b.Property<Guid?>("SectorId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Tipo")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -1095,6 +1101,10 @@ namespace Api.Migrations
                         .HasColumnType("double precision");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SectorId")
+                        .IsUnique()
+                        .HasFilter("\"SectorId\" IS NOT NULL");
 
                     b.ToTable("Zonas");
                 });
@@ -1225,6 +1235,14 @@ namespace Api.Migrations
                         .WithMany()
                         .HasForeignKey("ZonaId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Zona", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Sector", null)
+                        .WithMany()
+                        .HasForeignKey("SectorId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Pedido", b =>

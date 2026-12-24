@@ -8,6 +8,8 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
 import Checkbox from 'primevue/checkbox'
+import SelectorUbicacion from '@/views/SelectorUbicacion.vue'
+import CargaInicial from '@/views/CargaInicial.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { hace } from '@/dux'
@@ -15,7 +17,7 @@ import LoteStock from './LoteStock.vue'
 import type { Documento } from '@/deposito/modelo'
 import {
   cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, nuevoIdLectura, pasoInicial,
-  pedidoDe, variante, verCantidad, type ArticuloStock, type FichaUbicacion, type Lectura, type Modo, type Paso, type ResultadoLectura,
+  pedidoDe, textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal, type FichaUbicacion, type Lectura, type Modo, type Paso, type ResultadoLectura,
 } from '@/stock'
 
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
@@ -34,7 +36,8 @@ interface Movimiento {
 }
 type Consulta =
   | { tipo: 'ubicacion'; ubicacion: FichaUbicacion; contenido: { articulo: ArticuloStock; cantidad: number }[] }
-  | { tipo: 'articulo'; articulo: ArticuloStock; ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; fija: boolean; conteo: {cantidad:number;usuario:string;fechaHora:string}|null }[]; ubicado: number; revisionStock:number; verificado:number; sinVerificar:number; pendiente:number|null; diferencia:number|null }
+  | { tipo: 'articulo'; articulo: ArticuloStock; ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; fija: boolean; conteo: {cantidad:number;usuario:string;fechaHora:string}|null }[]; ubicado: number; revisionStock:number; verificado:number; sinVerificar:number; pendiente:number|null; diferencia:number|null
+    pagadoSinRetirar: number; falta: number; sobrante: number; local: DatosLocal | null }
 
 const ruta = useRoute()
 const router = useRouter()
@@ -69,11 +72,9 @@ type Lugares = { desde: string | null; hacia: string | null }
 /** Una lectura que espera que la persona elija algo. Mientras exista, no se toman lecturas nuevas. */
 type Eleccion =
   | { tipo: 'variante'; texto: string; articulos: ArticuloStock[]; cantidad: number | null; paso: Paso; idLectura: string }
-  | { tipo: 'mezclar'; articulo: ArticuloStock; contenido: { articulo: ArticuloStock; cantidad: number }[]; pedido: PedidoMovimiento; lugares: Lugares }
   | { tipo: 'red'; articulo: ArticuloStock; pedido: PedidoMovimiento; lugares: Lugares }
 const eleccion = ref<Eleccion | null>(null)
 const variantes = computed(() => eleccion.value?.tipo === 'variante' ? eleccion.value.articulos : [])
-const mezclar = computed(() => eleccion.value?.tipo === 'mezclar' ? eleccion.value : null)
 const sinConfirmar = computed(() => eleccion.value?.tipo === 'red' ? eleccion.value : null)
 
 const cantidad = computed(() => leerCantidad(cantidadTexto.value))
@@ -135,6 +136,7 @@ async function confirmarCarga() {
 }
 
 function limpiar() {
+  deLaLista.value = null
   aviso.value = null
   avisoCola.value = null
   eleccion.value = null
@@ -174,7 +176,6 @@ function queFalta(): string | null {
   const e = eleccion.value
   if (!e) return null
   if (e.tipo === 'variante') return `el talle o color de ${e.texto}`
-  if (e.tipo === 'mezclar') return `si guardás ${nombreCompleto(e.articulo)} en la gaveta con otro artículo`
   return `si reintentás ${queMovimiento(e.pedido.cantidad, e.articulo, e.lugares)}, que no se confirmó`
 }
 
@@ -217,7 +218,7 @@ async function procesarUna(texto: string): Promise<ResultadoLectura> {
   const idLectura = nuevoIdLectura()
   try {
     const { data } = await conReintentos(() => http.get<Lectura>('/stock/lectura', { params: { codigo: texto } }), esDeRed)
-    if (data.tipo === 'ubicacion') { await conLugar(data.ubicacion); return 'bien' }
+    if (data.tipo === 'ubicacion') return await conLugar(data.ubicacion)
     if (data.tipo === 'articulo') {
       if (data.articulos.length === 1) return await conArticulo(data.articulos[0]!, idLectura, cantidad.value, paso.value)
       eleccion.value = { tipo: 'variante', texto, articulos: data.articulos, cantidad: cantidad.value, paso: { ...paso.value }, idLectura }
@@ -234,11 +235,65 @@ async function procesarUna(texto: string): Promise<ResultadoLectura> {
 /** La respuesta no llegó: se cortó la red o tardó demasiado. Un error con respuesta (409, 400) no es de red. */
 const esDeRed = (e: unknown) => e instanceof AxiosError && !e.response
 
-async function conLugar(u: FichaUbicacion) {
+async function conLugar(u: FichaUbicacion): Promise<ResultadoLectura> {
   if(enCarga.value && paso.value.destino?.id!==u.id) listo.value=true
-  if (paso.value.modo === 'consultar') return consultarUbicacion(u.id)
+  if (paso.value.modo === 'consultar') { await consultarUbicacion(u.id); return 'bien' }
   paso.value = conUbicacion(paso.value, u)
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
+  // Se había tocado «Guardar» en la lista antes de elegir dónde: ahora que hay lugar, se guarda.
+  const p = deLaLista.value
+  if (p && !falta(paso.value)) { deLaLista.value = null; return guardarDeLaLista(p.articulo, p.cantidad, p.faltaVista) }
+  return 'bien'
+}
+
+// ——— Desde el selector y la lista de la carga inicial ———
+
+const selector = ref<{ refrescar: () => Promise<void> } | null>(null)
+const carga = ref<{ recargar: (ya?: boolean) => void } | null>(null)
+/** Lo tocado en la lista que espera que se elija dónde guardarlo. */
+const deLaLista = ref<{ articulo: ArticuloStock; cantidad: number; faltaVista: number | undefined } | null>(null)
+
+/** Qué se elige en el selector según el modo y lo que ya está. */
+const tituloSelector = computed(() => {
+  const p = paso.value
+  if (p.modo === 'guardar') return 'Dónde guardás'
+  if (p.modo === 'retirar') return 'De dónde sacás'
+  return !p.origen || p.destino ? 'De dónde sale' : 'A dónde va'
+})
+const elegidaEnSelector = computed(() => paso.value.destino?.id ?? paso.value.origen?.id ?? null)
+/** Con una elección pendiente o un movimiento sin confirmar, la ubicación no se cambia. */
+const bloqueoSelector = computed(() => {
+  const que = queFalta()
+  return que ? `Antes de cambiar de ubicación, decidí ${que}.` : null
+})
+
+async function elegirDelSelector(u: FichaUbicacion) {
+  if (bloqueoSelector.value) { aviso.value = { tipo: 'warn', texto: bloqueoSelector.value }; return }
+  await porLaCola(() => conLugar(u))
+}
+
+/** «Guardar 12» u otra cantidad desde la lista: va por la misma cola que la pistola, con su propio identificador. */
+async function guardarDesdeLista(a: ArticuloStock, n: number, faltaVista: number | undefined) {
+  if (paso.value.modo !== 'guardar') return
+  if (falta(paso.value)) {
+    deLaLista.value = { articulo: a, cantidad: n, faltaVista }
+    aviso.value = { tipo: 'info', texto: `Elegí dónde guardar ${verCantidad(n)} × ${nombreCompleto(a)}: tocá un lugar o escaneá su código.` }
+    enfocar()
+    return
+  }
+  await porLaCola(() => guardarDeLaLista(a, n, faltaVista))
+}
+
+function guardarDeLaLista(a: ArticuloStock, n: number, faltaVista: number | undefined): Promise<ResultadoLectura> {
+  const pedido = pedidoDe(paso.value, a.id, n, faltaVista)
+  if (!pedido) return Promise.resolve('mal')
+  return registrar(a, { ...pedido, idLectura: nuevoIdLectura() }, { desde: null, hacia: paso.value.destino?.codigo ?? null })
+}
+
+/** Después de cada movimiento: la lista, el avance y el frente del selector se ponen al día. */
+function alDia() {
+  carga.value?.recargar()
+  void selector.value?.refrescar()
 }
 
 /** Un producto leído, con las ubicaciones del momento de la lectura (no las que haya en pantalla después). */
@@ -269,17 +324,20 @@ async function registrar(a: ArticuloStock, pedido: PedidoMovimiento, lugares: Lu
     const { data } = await conReintentos(() => http.post('/stock/movimientos', pedido), esDeRed)
     const donde = data.hacia ?? data.desde
     const verbo = { Guardar: 'Guardaste', Mover: 'Moviste', Retirar: 'Sacaste' }[data.motivo as 'Guardar' | 'Mover' | 'Retirar']
-    aviso.value = { tipo: 'success', texto: `${verbo} ${verCantidad(pedido.cantidad)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.` }
+    const texto = `${verbo} ${verCantidad(pedido.cantidad)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.`
+    // Más de lo que dice Dux: se avisa sin frenar, porque Dux también puede estar mal.
+    const sobra = data.existencia?.sobrante as number | undefined
+    aviso.value = sobra && sobra > 0 && data.existencia.dux !== null
+      ? { tipo: 'warn', texto: `${texto} Ojo: ya hay ${verCantidad(sobra)} más de lo que dice Dux (${verCantidad(data.existencia.dux)}). Revisá el conteo o Dux.` }
+      : { tipo: 'success', texto }
     cantidadTexto.value = '1'
     if(pedido.revisionStock!==undefined) await refrescar(a.id)
     void cargarRecientes()
+    alDia()
     return 'bien'
   } catch (e) {
     const r = e instanceof AxiosError ? e.response : undefined
-    if (r?.status === 409 && r.data?.motivo === 'otroArticulo' && r.data.detalle?.puedeSaltear) {
-      eleccion.value = { tipo: 'mezclar', articulo: a, contenido: r.data.detalle.contenido, pedido, lugares }
-      return 'eleccion'
-    }
+    if (r?.status === 409 && r.data?.motivo === 'faltaCambio') carga.value?.recargar(true)
     if (esDeRed(e)) {
       // No se sabe si quedó registrado: reintentar con el mismo identificador nunca lo duplica.
       eleccion.value = { tipo: 'red', articulo: a, pedido, lugares }
@@ -289,13 +347,6 @@ async function registrar(a: ArticuloStock, pedido: PedidoMovimiento, lugares: Lu
     aviso.value = { tipo: r?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
     return 'mal'
   }
-}
-
-async function mezclarIgual() {
-  const e = mezclar.value
-  if (!e) return
-  eleccion.value = null
-  await porLaCola(() => registrar(e.articulo, { ...e.pedido, otroArticulo: true }, e.lugares))
 }
 
 /** El mismo pedido, con el mismo identificador: si ya había quedado registrado, la API devuelve el original. */
@@ -310,6 +361,7 @@ async function reintentar() {
 function descartarEleccion() {
   const e = eleccion.value
   eleccion.value = null
+  deLaLista.value = null
   if (e?.tipo === 'red') aviso.value = { tipo: 'warn', texto: 'Descartado. Revisá «Lo último que hiciste» antes de volver a escanearlo: puede haber quedado registrado.' }
   else if (e) aviso.value = { tipo: 'info', texto: 'Descartado: no se registró nada.' }
   enfocar()
@@ -360,6 +412,19 @@ async function configurar(cambio: { ubicacionFijaId?: string | null; noSeGuarda?
     })
     fijaTexto.value = ''
     await consultarArticulo(a.id)
+  } catch (e) {
+    aviso.value = { tipo: 'warn', texto: mensajeError(e) }
+  }
+}
+
+/** «Está en el local»: no se ubica en el depósito; lo que hay ahí se calcula con Dux. */
+async function marcarLocal(enLocal: boolean) {
+  if (consulta.value?.tipo !== 'articulo') return
+  const a = consulta.value.articulo
+  try {
+    await http.put('/stock/articulos/local', { ids: [a.id], enLocal })
+    await consultarArticulo(a.id)
+    carga.value?.recargar(true)
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
   }
@@ -421,6 +486,7 @@ async function deshacer(m: Movimiento) {
     }), esDeRed)
     aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.` }
     await cargarRecientes()
+    alDia()
     if (consulta.value?.tipo === 'ubicacion') await consultarUbicacion(consulta.value.ubicacion.id)
     else if(consulta.value?.tipo==='articulo') await consultarArticulo(consulta.value.articulo.id)
   } catch (e) {
@@ -488,7 +554,17 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       <Button label="Reintentar" icon="pi pi-refresh" @click="reintentar" />
       <Button label="Descartar" severity="secondary" text @click="descartarEleccion" />
     </div>
+    <div v-if="deLaLista" class="variantes" data-prueba="espera-lugar">
+      <span>Espera lugar: {{ verCantidad(deLaLista.cantidad) }} × {{ nombreCompleto(deLaLista.articulo) }}</span>
+      <Button label="Descartar" severity="secondary" text @mousedown.prevent @click="deLaLista = null; aviso = { tipo: 'info', texto: 'Descartado: no se registró nada.' }; enfocar()" />
+    </div>
   </section>
+
+  <SelectorUbicacion v-if="paso.modo !== 'consultar'" ref="selector" :titulo="tituloSelector" :elegida-id="elegidaEnSelector" :bloqueado="bloqueoSelector"
+    @elegir="elegirDelSelector" @reenfocar="enfocar" />
+
+  <!-- La carga progresiva de José y la carga inicial no se muestran juntas: cada una tiene su lista. -->
+  <CargaInicial v-if="paso.modo === 'guardar' && !enCarga" ref="carga" :bloqueado="!!bloqueoSelector" :puede-marcar="puedeMover" @guardar="guardarDesdeLista" @reenfocar="enfocar" />
 
   <section v-if="consulta?.tipo === 'ubicacion'" class="consulta">
     <header>
@@ -517,11 +593,14 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     </header>
     <p class="totales">
       <span>Ubicado: <b>{{ verCantidad(consulta.ubicado) }}</b></span>
-      <span>Pendiente de localizar: <b>{{ consulta.pendiente===null?'sin dato':verCantidad(consulta.pendiente) }}</b></span>
+      <span v-if="!consulta.local">Pendiente de localizar: <b>{{ consulta.pendiente===null?'sin dato':verCantidad(consulta.pendiente) }}</b></span>
       <span>Ubicado − Dux: <b>{{ consulta.diferencia===null?'sin dato':verCantidad(consulta.diferencia) }}</b></span>
       <span>Verificado físicamente: <b>{{ consulta.ubicaciones.some(u=>u.conteo)?verCantidad(consulta.verificado):'sin conteos' }}</b></span>
       <span>Ubicado sin verificar: <b>{{ verCantidad(consulta.sinVerificar) }}</b></span>
       <span>Dux: <b>{{ consulta.articulo.stockDux === null ? 'sin dato' : verCantidad(consulta.articulo.stockDux) }}</b></span>
+      <span v-if="consulta.pagadoSinRetirar">Pagado sin retirar: <b>{{ verCantidad(consulta.pagadoSinRetirar) }}</b></span>
+      <span v-if="consulta.local" data-prueba="local"><b>{{ textoLocal(consulta.local) }}</b></span>
+      <span v-else-if="consulta.falta && consulta.falta !== consulta.pendiente">Falta ubicar, con lo pagado sin retirar: <b>{{ verCantidad(consulta.falta) }}</b></span>
     </p>
     <Message v-if="consulta.articulo.noSeGuarda" severity="info">Marcado como «no se guarda en el depósito».</Message>
     <p v-else-if="!consulta.ubicaciones.length" class="nota">No está en ninguna ubicación.</p>
@@ -535,6 +614,9 @@ onMounted(() => { void cargarRecientes(); enfocar() })
         <b class="numero" :class="{ cero: !u.cantidad }">{{ verCantidad(u.cantidad) }}</b>
       </li>
     </ul>
+    <div v-if="puedeMover && !puedeConfigurar" class="configuracion">
+      <label class="tilde"><Checkbox :model-value="!!consulta.articulo.enLocal" binary :disabled="consulta.articulo.noSeGuarda" @update:model-value="marcarLocal($event)" /> Está en el local (no se ubica en el depósito)</label>
+    </div>
     <div v-if="puedeConfigurar" class="configuracion">
       <form class="fija" @submit.prevent="fijarEn">
         <label for="s-fija">Ubicación fija</label>
@@ -542,7 +624,8 @@ onMounted(() => { void cargarRecientes(); enfocar() })
         <Button type="submit" label="Fijar" :disabled="!fijaTexto.trim()" />
         <Button v-if="consulta.articulo.ubicacionFija" label="Quitar" severity="secondary" text @click="configurar({ ubicacionFijaId: null })" />
       </form>
-      <label class="tilde"><Checkbox :model-value="consulta.articulo.noSeGuarda" binary @update:model-value="configurar({ noSeGuarda: $event, ubicacionFijaId: $event ? null : undefined })" /> No se guarda en el depósito (servicios, envíos, insumos)</label>
+      <label class="tilde"><Checkbox :model-value="!!consulta.articulo.enLocal" binary :disabled="consulta.articulo.noSeGuarda" @update:model-value="marcarLocal($event)" /> Está en el local (no se ubica en el depósito)</label>
+      <label class="tilde"><Checkbox :model-value="consulta.articulo.noSeGuarda" binary :disabled="consulta.articulo.enLocal" @update:model-value="configurar({ noSeGuarda: $event, ubicacionFijaId: $event ? null : undefined })" /> No se guarda en el depósito (servicios, envíos, insumos)</label>
     </div>
   </section>
 
@@ -562,16 +645,6 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <template #footer>
       <Button label="Descartar y cambiar" severity="secondary" text @click="cambiarIgual" />
       <Button label="Reintentar primero" icon="pi pi-refresh" @click="reintentarAntes" />
-    </template>
-  </Dialog>
-
-  <Dialog :visible="!!mezclar" modal header="La gaveta ya tiene otro artículo" :style="{ width: '28rem', maxWidth: '94vw' }" @update:visible="descartarEleccion">
-    <p>Va un solo artículo por gaveta. Ahora tiene:</p>
-    <ul><li v-for="c in mezclar?.contenido" :key="c.articulo.id">{{ verCantidad(c.cantidad) }} × {{ nombreCompleto(c.articulo) }}</li></ul>
-    <p>Si lo guardás igual, queda registrado a tu nombre.</p>
-    <template #footer>
-      <Button label="No guardar" severity="secondary" text @click="descartarEleccion" />
-      <Button label="Guardar igual" severity="warn" @click="mezclarIgual" />
     </template>
   </Dialog>
 
@@ -595,7 +668,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 .cantidad :deep(input) { font-size: 1.2rem; padding: .7rem .8rem; text-align: right; font-variant-numeric: tabular-nums; }
 .ayuda { color: var(--suave); }
 .aviso { margin: 0; }
-.variantes { display: flex; flex-wrap: wrap; gap: .5rem; }
+.variantes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .consulta, .recientes { margin-top: 1.5rem; }
 .consulta header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .5rem 1rem; }
 h2 { font-size: 1.25rem; margin: 0; }

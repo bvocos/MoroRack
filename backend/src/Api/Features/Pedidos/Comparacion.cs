@@ -14,12 +14,13 @@ namespace Api.Features.Pedidos;
 /// el estante, así que no se suma. Lo que no se guarda en el depósito no se compara.
 /// - Sin ubicar: según Dux tendría que haber más de lo que está ubicado.
 /// - Sobrante: hay ubicado más de lo que dice Dux.
+/// - Local: lo marcado «Local» no queda sin ubicar: la diferencia está en el local (según Dux, no es un conteo).
 /// </summary>
 public static class Comparacion
 {
     public const int Maximo = 500;
 
-    public sealed record Fila(Guid Id, string Codigo, string Nombre, string? Talle, string? Color, decimal? Dux, decimal Pendiente, decimal Ubicado)
+    public sealed record Fila(Guid Id, string Codigo, string Nombre, string? Talle, string? Color, decimal? Dux, decimal Pendiente, decimal Ubicado, bool EnLocal = false)
     {
         /// <summary>Lo que tendría que estar en las ubicaciones. Null si Dux no informa stock.</summary>
         public decimal? Esperado => Dux is { } d ? d + Pendiente : null;
@@ -38,13 +39,19 @@ public static class Comparacion
         public string? Revision { get; init; }
         public string? Responsable { get; init; }
         public DateTimeOffset? RevisadoEn { get; init; }
-        public decimal? PorLocalizar => Diferencia is decimal d ? Math.Max(0,d-PorDevolver) : null;
+        public decimal? PorLocalizar => EnLocal && Diferencia.HasValue ? 0 : Diferencia is decimal d ? Math.Max(0,d-PorDevolver) : null;
         public decimal? ExcesoLocalizado => Diferencia is decimal d ? Math.Max(0,-d-SalidaSinRegistrar) : null;
         public bool ConDiferencia => Diferencia is not 0 || FaltanteFisico+SobranteFisico>0 || PorDevolver+SalidaSinRegistrar>0;
+        /// <summary>Lo que está en el local, si está marcado Local y Dux informa stock.</summary>
+        public decimal? Local => EnLocal && Diferencia is { } d ? Math.Max(0, d) : null;
+        public bool SinUbicar => PorLocalizar > 0;
     }
 
     private sealed record Transito(decimal PorRetirar, decimal PorDevolver, decimal SalidaSinRegistrar);
-    private static async Task<Dictionary<Guid, Transito>> Pendiente(AppDbContext db, CancellationToken ct)
+    public static async Task<Dictionary<Guid,decimal>> Pendiente(AppDbContext db, CancellationToken ct) =>
+        (await MovimientosPendientes(db,ct)).ToDictionary(x=>x.Key,x=>x.Value.PorRetirar);
+
+    private static async Task<Dictionary<Guid, Transito>> MovimientosPendientes(AppDbContext db, CancellationToken ct)
     {
         var pedidos = await db.Pedidos.AsNoTracking().Include(p => p.Lineas)
             .Where(p => p.Estado != EstadoPedido.Despachado || p.SalioSinRegistrar).ToListAsync(ct);
@@ -90,7 +97,7 @@ public static class Comparacion
 
     public static async Task<List<Fila>> Calcular(AppDbContext db, CancellationToken ct, Guid? sector = null)
     {
-        var pendiente = await Pendiente(db, ct);
+        var pendiente = await MovimientosPendientes(db, ct);
         var saldos = (await Saldos.Calcular(db,ct:ct)).ToLookup(s=>s.ArticuloId);
         var ultimas = new Dictionary<Guid,DateTimeOffset>();
         var conteos = await StockEndpoints.Verificaciones(db,null,ct,ultimas);
@@ -108,7 +115,7 @@ public static class Comparacion
                 .Select(c=>c.Id)).ToListAsync(ct)).ToHashSet();
         }
         var articulos = await db.Articulos.AsNoTracking().Where(a=>!a.NoSeGuarda)
-            .Select(a=>new {a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.Stock,a.MarcaLocal,a.CategoriaLocal,a.UbicacionFijaId}).ToListAsync(ct);
+            .Select(a=>new {a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.Stock,a.EnLocal,a.MarcaLocal,a.CategoriaLocal,a.UbicacionFijaId}).ToListAsync(ct);
         var filas = new List<Fila>();
         foreach (var a in articulos)
         {
@@ -122,7 +129,7 @@ public static class Comparacion
             var total = lugares.Values.Sum();
             if (total==0 && (a.Stock??0)==0 && medidos.Length==0 && revision==null && t.PorRetirar+t.PorDevolver+t.SalidaSinRegistrar==0) continue;
             var desvios = medidos.Select(c=>c.Value.Cantidad-lugares.GetValueOrDefault(c.Key)).ToArray();
-            filas.Add(new Fila(a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.Stock,t.PorRetirar,total) {
+            filas.Add(new Fila(a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.Stock,t.PorRetirar,total,a.EnLocal) {
                 Marca=a.MarcaLocal, Categoria=a.CategoriaLocal, PorDevolver=t.PorDevolver, SalidaSinRegistrar=t.SalidaSinRegistrar,
                 Verificado=medidos.Length==0 ? null : medidos.Sum(c=>c.Value.Cantidad),
                 SinVerificar=total-medidos.Sum(c=>lugares.GetValueOrDefault(c.Key)),
@@ -154,6 +161,7 @@ public static class Comparacion
             sinUbicar = filas.Count(f => f.PorLocalizar > 0), unidadesSinUbicar = filas.Sum(f=>f.PorLocalizar??0),
             sobrante = filas.Count(f => f.ExcesoLocalizado > 0), unidadesSobrantes = filas.Sum(f=>f.ExcesoLocalizado??0),
             faltantes = filas.Sum(f=>f.FaltanteFisico), sobrantes = filas.Sum(f=>f.SobranteFisico),
+            enLocal = filas.Count(f => f.Local > 0), unidadesEnLocal = filas.Sum(f => f.Local ?? 0),
             sinDato = filas.Count(f => f.Diferencia is null), duxNegativo = filas.Count(f => f.Dux < 0),
         };
         IEnumerable<Fila> lista = tipo switch
@@ -165,7 +173,8 @@ public static class Comparacion
             "todas" => filas,
             "diferencias" => filas.Where(f=>f.ConDiferencia),
             "sinDato" => filas.Where(f => f.Diferencia is null),
-            _ => filas.Where(f => f.PorLocalizar > 0),
+            "local" => filas.Where(f => f.Local > 0),
+            _ => filas.Where(f => f.SinUbicar),
         };
         if (exportar==true) lista=lista.Where(f=>f.ConDiferencia);
         var ordenada = lista.OrderByDescending(f => Math.Abs(f.Diferencia ?? f.Ubicado)).ThenBy(f => f.Codigo, StringComparer.Ordinal).ToList();

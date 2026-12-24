@@ -332,7 +332,8 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
 
         var v = await GuardarBien(admin, Pedido(await Version(admin), [Estanteria(id, 1, 1, niveles: 3)], [cuarentena], confirmar: true));
         var primeras = await Activas(admin);
-        Assert.Equal(["CUARENTENA", "P01-E01-N01", "P01-E01-N02", "P01-E01-N03"], primeras.Keys.Order(StringComparer.Ordinal));
+        // El sector del plano tiene también su ubicación (SEC-TENIS).
+        Assert.Equal(["CUARENTENA", "P01-E01-N01", "P01-E01-N02", "P01-E01-N03", "SEC-TENIS"], primeras.Keys.Order(StringComparer.Ordinal));
 
         // Cambia el pasillo: mismas ubicaciones, otro código.
         v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 3)], [cuarentena], confirmar: true));
@@ -343,17 +344,17 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         // Dos posiciones por nivel: las que había son la C01 y se agregan las C02.
         v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 3, posiciones: 2)], [cuarentena], confirmar: true));
         var conPosiciones = await Activas(admin);
-        Assert.Equal(7, conPosiciones.Count);
+        Assert.Equal(8, conPosiciones.Count);
         Assert.Equal(primeras["P01-E01-N03"], conPosiciones["P02-E01-N03-C01"]);
 
         // Menos niveles: el de arriba queda inactivo, no se borra.
         v = await GuardarBien(admin, Pedido(v, [Estanteria(id, 2, 1, niveles: 2, posiciones: 2)], [cuarentena], confirmar: true));
-        Assert.Equal(5, (await Activas(admin)).Count);
+        Assert.Equal(6, (await Activas(admin)).Count);
         Assert.Equal(7, (await TodasEnLaBase(api, id, zona)).Count);
 
         // Sin la estantería ni la zona: todo inactivo y todo sigue en la base.
         v = await GuardarBien(admin, Pedido(v, confirmar: true));
-        Assert.Empty(await Activas(admin));
+        Assert.Equal(["SEC-TENIS"], (await Activas(admin)).Keys);
         var todas = await TodasEnLaBase(api, id, zona);
         Assert.Equal(7, todas.Count);
         Assert.All(todas, u => Assert.False(u.Activa));
@@ -600,7 +601,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         var originales = await Activas(admin);
         v = await GuardarBien(admin, Pedido(v, [Rack(6, 5, 0.00001)]));
         var actuales = await Activas(admin);
-        Assert.Equal(30, actuales.Count);
+        Assert.Equal(31, actuales.Count);
         foreach (var (codigo, clave) in originales) Assert.Equal(clave, actuales[codigo]);
         var rack = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("estanterias")[0];
         Assert.Equal(8.5, rack.GetProperty("ancho").GetDouble());
@@ -610,7 +611,7 @@ public sealed class DepositoTests(BasePrueba datos) : IClassFixture<BasePrueba>
         Assert.Equal(HttpStatusCode.BadRequest, (await Guardar(admin, Pedido(v, [Rack(6, 5, 0)]))).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Guardar(admin, Pedido(v, [Rack(4, 3, 20)]))).StatusCode);
         Assert.Equal(v, await Version(admin));
-        Assert.Equal(30, (await Activas(admin)).Count);
+        Assert.Equal(31, (await Activas(admin)).Count);
     }
 
     [Fact]
