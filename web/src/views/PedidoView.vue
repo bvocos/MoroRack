@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { recorrido } from '@/pedidos'
+import DespachoPedidos from './DespachoPedidos.vue'
 import ControlEmbalaje from './ControlEmbalaje.vue'
 import { useRoute } from 'vue-router'
 import { AxiosError } from 'axios'
@@ -80,9 +81,10 @@ onMounted(cargar)
 
 const tomar = () => hacer('tomar', () => http.post(`/pedidos/${id.value}/tomar`), enfocar)
 const soltar = () => hacer('soltar', () => http.post(`/pedidos/${id.value}/soltar`), () => { ubicacion.value = null })
-const despachar = () => hacer('despachar', () => http.post(`/pedidos/${id.value}/despachar`), () => {
-  aviso.value = { tipo: 'success', texto: `El pedido #${pedido.value?.numero} quedó despachado.` }
-})
+function salidaRegistrada(p:DetallePedido) {
+  pedido.value=p
+  aviso.value={tipo:'success',texto:p.estado==='Despachado'?'El pedido #'+p.numero+' quedó despachado.':'Despacho actualizado.'}
+}
 
 // ——— Lecturas: armar, registrar de dónde salió y controlar ———
 
@@ -364,7 +366,7 @@ const estadoLinea = (l: LineaDetalle) =>
         <h1>Pedido #{{ pedido.numero }}</h1>
         <small v-if="pedido.inicioPicking">Inicio {{verFecha(pedido.inicioPicking)}} · {{pedido.armandoPor || pedido.armadoPor || 'Sin asignar'}} · {{pedido.armadoEn?'Armado':'Actividad'}} {{verFecha(pedido.armadoEn??pedido.ultimaActividad??null)}}</small>
         <p class="nota">
-          <span data-prueba="estado">{{ textoEstado(pedido.estado) }}</span> · {{ pedido.retiro ? 'Retira en el local' : 'Envío' }}
+          <span data-prueba="estado">{{ pedido.despacho?.parcial ? 'Parcialmente despachado' : textoEstado(pedido.estado) }}</span> · {{ pedido.retiro ? 'Retira en el local' : 'Envío' }}
           <template v-if="pedido.comprador"> · {{ pedido.comprador }}</template>
           · pagado {{ verFecha(pedido.pagadoEn ?? pedido.creadoEnTienda) }}
         </p>
@@ -419,10 +421,8 @@ const estadoLinea = (l: LineaDetalle) =>
     </section>
     <Message v-else-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
 
-    <section v-if="queHacer === 'despachar'" class="panel">
-      <p class="ayuda">Controlado por {{ pedido.controladoPor }}{{ pedido.controloQuienArmo ? ' (lo había armado la misma persona)' : '' }}.</p>
-      <Button label="Despachado" icon="pi pi-send" :loading="ocupado === 'despachar'" @click="despachar" />
-    </section>
+    <DespachoPedidos v-if="pedido.despacho" :pedidos="[pedido]" individual @actualizado="salidaRegistrada" @recargar="cargar"/>
+    <p v-else-if="pedido.estado==='Controlado'">Falta validar los bultos para despachar.</p>
 
     <ul class="lineas">
       <li v-for="l in lineas" :key="l.id" :class="{ completa: l.falta === 0 && l.requerido > 0, fuera: !l.vigente }" :data-sku="l.sku ?? ''">

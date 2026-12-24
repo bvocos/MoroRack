@@ -6,6 +6,7 @@ import Tag from 'primevue/tag'
 import Button from 'primevue/button'
 import { recorrido, type DetallePedido } from '@/pedidos'
 import { verCantidad } from '@/stock'
+import DespachoPedidos from './DespachoPedidos.vue'
 import PedidoView from './PedidoView.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
@@ -124,11 +125,17 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
     <Button :label="(operario?'Asignar':'Preparar')+' ('+seleccion.length+')'" :loading="procesando" @click="asignar"/>
     <Button label="Limpiar" text :disabled="procesando" @click="seleccion=[]"/>
   </div>
+  <details v-if="estado==='Controlado' && sesion.puede('pedidos.despachar')">
+    <summary>Despacho masivo por escaneo</summary>
+    <DespachoPedidos :pedidos="pedidos" @recargar="cargar"/>
+  </details>
   <ul v-if="pedidos.length" class="pedidos">
     <li v-for="p in pedidos" :key="p.id" :data-numero="p.numero">
       <label v-if="asignable && !p.cancelado && !p.salioSinRegistrar" class="seleccion"><input v-model="seleccion" :value="p.id" type="checkbox" :aria-label="'Seleccionar pedido '+p.numero" :disabled="procesando"></label>
       <RouterLink :to="`/pedidos/${p.id}`">
-        <span class="numero">#{{ p.numero }}</span>
+        <span class="numero">#{{ p.numero }}
+          <small v-if="p.despacho && p.estado==='Controlado'">{{p.despacho.parcial?'Parcial':'Pendiente'}} · {{p.despacho.pendientes.length}} por salir {{p.despacho.zona?.codigo}} {{p.despacho.incidenciaSalida?'⚠':''}}</small>
+        </span>
         <span class="dato ant"><small>Antigüedad</small>{{ antiguedad(p, ahora) }}</span>
         <span class="dato prod"><small>Productos</small>{{ p.productos }}</span>
         <span class="dato ent"><small>Entrega</small>{{ p.retiro ? 'Retira' : 'Envío' }}</span>

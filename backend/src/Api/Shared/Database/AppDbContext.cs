@@ -24,6 +24,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<MedidaArticulo> MedidasArticulos => Set<MedidaArticulo>();
     public DbSet<Contenedor> Contenedores => Set<Contenedor>();
     public DbSet<Ubicacion> Ubicaciones => Set<Ubicacion>();
+    public DbSet<Recepcion> Recepciones => Set<Recepcion>();
+    public DbSet<LineaRecepcion> LineasRecepcion => Set<LineaRecepcion>();
     public DbSet<Movimiento> Movimientos => Set<Movimiento>();
     public DbSet<ConexionTiendaNube> ConexionesTiendaNube => Set<ConexionTiendaNube>();
     public DbSet<RevisionTiendaNube> RevisionesTiendaNube => Set<RevisionTiendaNube>();
@@ -73,8 +75,20 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             a.Property(x => x.CodigosBarra).HasColumnType("text[]");
             a.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.UbicacionFijaId).OnDelete(DeleteBehavior.Restrict);
         });
+        b.Entity<Recepcion>(r =>
+        {
+            r.HasIndex(x => new { x.Origen, x.Referencia }).IsUnique();
+            r.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.UbicacionId).OnDelete(DeleteBehavior.Restrict);
+            r.HasMany(x => x.Lineas).WithOne().HasForeignKey(x => x.RecepcionId).OnDelete(DeleteBehavior.Restrict);
+        });
+        b.Entity<LineaRecepcion>(l =>
+        {
+            l.HasKey(x => new { x.RecepcionId, x.ArticuloId });
+            l.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+        });
         b.Entity<Movimiento>(m =>
         {
+            m.HasOne<Recepcion>().WithMany().HasForeignKey(x => x.RecepcionId).OnDelete(DeleteBehavior.Restrict);
             m.HasIndex(x => x.FechaHora);
             m.HasIndex(x => x.ArticuloId);
             m.HasIndex(x => x.DesdeId);

@@ -103,14 +103,30 @@ public static class CargaInicial
     /// El plano para elegir dónde guardar, con las ubicaciones activas por Id. La de cada sector trae su <c>sectorId</c>: en el 3D
     /// se elige tocando el piso del sector. Las que tienen algo guardado van marcadas.
     /// </summary>
-    private static async Task<IResult> Plano(AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Plano(Guid? articuloId, AppDbContext db, CancellationToken ct)
     {
+        await using var lectura = articuloId.HasValue
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct) : null;
         var documento = await PlanoEndpoints.Documento(db, ct);
         var ubicaciones = await (from u in db.Ubicaciones.AsNoTracking().Where(u => u.Activa)
                                  join z in db.Zonas.AsNoTracking() on u.ZonaId equals z.Id into zs
                                  from z in zs.DefaultIfEmpty()
                                  orderby u.Codigo
-                                 select new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, sectorId = z == null ? null : z.SectorId, u.Nivel, u.Posicion, u.CaraB }).ToListAsync(ct);
+                                 select new { u.Id, u.Codigo, u.EsContenedor, u.EstanteriaId, u.ZonaId, sectorId = z == null ? null : z.SectorId, u.Nivel, u.Posicion, u.CaraB }).ToListAsync(ct);
+        if (articuloId is Guid id)
+        {
+            var saldos = await Saldos.Calcular(db, ct: ct);
+            var ids = saldos.Select(s => s.ArticuloId).Append(id).Distinct().ToList();
+            var productos = await db.Articulos.Where(a => ids.Contains(a.Id))
+                .Select(a => new { a.Id, a.Codigo, a.MarcaLocal, a.CategoriaLocal, a.UbicacionFijaId, a.Activo, a.NoSeGuarda }).ToListAsync(ct);
+            var reservadas = await Api.Features.Pedidos.PedidosEndpoints.LugaresReservados(db, saldos, ct);
+            var fijas = await db.Articulos.Where(a => a.Activo && !a.NoSeGuarda && a.Id != id && a.UbicacionFijaId != null)
+                .Select(a => a.UbicacionFijaId!.Value).Distinct().ToListAsync(ct);
+            var medidas = await db.MedidasArticulos.Where(m => ids.Contains(m.Id))
+                .Select(m => new { m.Id, m.Ancho, m.Alto, m.Fondo, m.PesoKg, m.Origen, m.Giro, m.Capas }).ToListAsync(ct);
+            await lectura!.CommitAsync(ct);
+            return Results.Ok(new { documento, ubicaciones, saldos, medidas, fijas, reservadas, productos });
+        }
         var ocupadas = await Saldos.Ocupadas(db, ct);
         return Results.Ok(new { documento, ubicaciones = ubicaciones.Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.sectorId, u.Nivel, u.Posicion, u.CaraB, ocupada = ocupadas.Contains(u.Id) }) });
     }

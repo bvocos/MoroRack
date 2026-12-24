@@ -280,6 +280,51 @@ public sealed class StockTests : IAsyncLifetime
         Assert.Equal(1, await db.Movimientos.CountAsync(m => m.HaciaId == id || m.DesdeId == id));
     }
 
+    [Fact]
+    public async Task Recepcion_parcial_reserva_controla_y_traslada_sin_duplicar()
+    {
+        if (!datos.Disponible) return;
+        var plano = JsonSerializer.SerializeToNode(Plano())!;
+        plano["zonas"]!.AsArray().Add(JsonSerializer.SerializeToNode(new { id=Guid.NewGuid(),tipo="Recepcion",
+            nombre="Ingreso",codigo="ING",x=14,y=9,ancho=1,largo=1,rotacion=0 }));
+        version = await GuardarBien(plano,true);
+        lugares = await Activas();
+        const string url="/api/stock/recepciones";
+        var inicio=new { origen="Dux", referencia=" FC-12 ", ubicacionId=lugares["ING"] };
+        var creada=await admin.PostAsJsonAsync(url,inicio);
+        Assert.True(creada.IsSuccessStatusCode,await creada.Content.ReadAsStringAsync());
+        var ruta=url+"/"+(await Cuerpo(creada)).GetProperty("id").GetGuid();
+        Assert.Equal("duplicada",await Motivo(await admin.PostAsJsonAsync(url,inicio)));
+        var articuloId=articulos["PELOTAS"];
+        var revision=1;
+        object Paso(string accion, int cantidad=1, string? destino=null, string? nota=null) =>
+            new { accion, cantidad, articuloId, version=revision, codigo="779000000003", idLectura=Guid.NewGuid(),
+                destinoId=destino==null?(Guid?)null:lugares[destino],nota };
+        async Task Enviar(object paso)
+        {
+            var respuesta=await admin.PostAsJsonAsync(ruta,paso);
+            Assert.True(respuesta.IsSuccessStatusCode,await respuesta.Content.ReadAsStringAsync());
+            revision++;
+        }
+        await Enviar(Paso("esperar",5));
+        var entrada=Paso("recibir",3);
+        await Enviar(entrada);
+        Assert.Equal("estado",await Motivo(await admin.PostAsJsonAsync(ruta,entrada)));
+        Assert.Equal("exceso",await Motivo(await admin.PostAsJsonAsync(ruta,Paso("recibir",4))));
+        Assert.Equal("recepcion",await Motivo(await Mover(admin,"PELOTAS",1,"ING",null)));
+        await Enviar(Paso("pausar"));
+        Assert.Equal("estado",await Motivo(await admin.PostAsJsonAsync(ruta,Paso("controlar"))));
+        await Enviar(Paso("continuar"));
+        await Enviar(Paso("controlar",2));
+        await Enviar(Paso("daño",1,"CUARENTENA","Rota"));
+        Assert.Equal("saldo",await Motivo(await admin.PostAsJsonAsync(ruta,Paso("guardar",3,"P01-E01-N01"))));
+        await Enviar(Paso("guardar",2,"P01-E01-N01"));
+        await Enviar(Paso("cerrar",nota:"Dos faltantes y una rota"));
+        Assert.Empty(await Contenido("ING"));
+        Assert.Equal(1,(await Contenido("CUARENTENA"))[articuloId]);
+        Assert.Equal(2,(await Contenido("P01-E01-N01"))[articuloId]);
+    }
+
     private Task<HttpResponseMessage> GuardarPlano(object plano, bool confirmar)
     {
         var p = JsonSerializer.SerializeToNode(plano)!.AsObject();
@@ -728,6 +773,10 @@ public sealed class StockTests : IAsyncLifetime
         var armador = await api.Sesion("sin-plano", Provisoria);
         await MoverBien(admin, "PELOTAS", 2, null, "P01-E02-N02-C01");
         var plano = await armador.GetFromJsonAsync<JsonElement>("/api/stock/plano");
+        var opciones = await armador.GetFromJsonAsync<JsonElement>($"/api/stock/plano?articuloId={articulos["PELOTAS"]}");
+        Assert.Contains(opciones.GetProperty("productos").EnumerateArray(), a => a.GetProperty("id").GetGuid() == articulos["PELOTAS"]);
+        Assert.Contains(opciones.GetProperty("saldos").EnumerateArray(), s => s.GetProperty("cantidad").GetDecimal() == 2m);
+        Assert.Empty(opciones.GetProperty("reservadas").EnumerateArray());
         Assert.Equal(4, plano.GetProperty("documento").GetProperty("estanterias").GetArrayLength());
         var ubicaciones = plano.GetProperty("ubicaciones").EnumerateArray().ToList();
         Assert.Equal(lugares.Count, ubicaciones.Count);

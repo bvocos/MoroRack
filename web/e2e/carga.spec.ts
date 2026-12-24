@@ -17,6 +17,20 @@ test.use({ storageState: sesionDe('armador') })
 const CUBRE_1 = '7790000120201'
 const CUBRE_2 = '7790000120202'
 
+test('sugerencias al escanear producto primero sin registrar movimientos', async ({ page }) => {
+  await irAStock(page, 'guardar')
+  const movimientos:string[]=[]
+  page.on('request',r=>{ if(r.method()==='POST' && r.url().includes('/movimientos')) movimientos.push(r.url()) })
+  await escanear(page, CUBRE_1)
+  const panel=page.getByLabel('Sugerencias para guardar')
+  const primera=panel.getByRole('button',{name:/Recomendada/})
+  await expect(primera).toBeVisible()
+  const codigo=(await primera.locator('strong').innerText()).split(' · ')[1]!
+  await primera.click()
+  await expect(destino(page)).toHaveText(codigo)
+  expect(movimientos).toEqual([])
+})
+
 /** Los muebles de la fila 1 (y = 2), a media altura. */
 const P01 = (x: number) => ({ x, y: 2 })
 

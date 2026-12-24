@@ -35,6 +35,8 @@ public static partial class PedidosEndpoints
         g.MapPost("/{id:guid}/retiros", Retirar).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/devoluciones", Devolver).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/controles", Controlar).RequerirPermiso("pedidos.controlar");
+        g.MapGet("/zonas-despacho", ZonasDespacho).RequerirPermiso("pedidos.despachar");
+        g.MapPost("/despachar", DespacharLote).RequerirPermiso("pedidos.despachar");
         g.MapPost("/{id:guid}/despachar", Despachar).RequerirPermiso("pedidos.despachar");
         g.MapGet("/comparacion", Comparacion.Ver).RequerirPermiso("stock.ver");
         g.MapPost("/comparacion/{id:guid}/revision", Comparacion.Revisar).RequerirPermiso("stock.mover");
@@ -68,6 +70,7 @@ public static partial class PedidosEndpoints
             return new
             {
                 p.Id, p.Numero, p.Comprador, p.PagadoEn, p.CreadoEnTienda, p.Retiro, p.Estado, p.Cancelado, p.SalioSinRegistrar, p.ArmandoPor,
+                despacho = ResumenDespacho(p),
                 hayQueDevolver = Preparacion.HayQueDevolver(avance),
                 productos = p.Lineas.Where(l => l.Vigente).Sum(l => l.Cantidad),
                 porResolver = p.Lineas.Count(l => l.Vigente && l.Estado is EstadoLinea.SinEmparejar or EstadoLinea.Kit),
@@ -112,7 +115,7 @@ public static partial class PedidosEndpoints
             armandoPor = tomado ? p.ArmandoPor : null, tomadoPorMi = tomado && p.ArmandoPorId == yo.IdUsuario(),
             inicioPicking=inicio, ultimaActividad=p.ArmandoDesde,
             p.ArmadoPor, p.ArmadoEn, armadoPorMi = p.ArmadoPorId == yo.IdUsuario(), p.ControladoPor, p.ControladoEn, p.ControloQuienArmo, p.DespachadoPor, p.DespachadoEn,
-            embalaje = EstadoEmbalaje(p)?.Vista(),
+            embalaje = EstadoEmbalaje(p)?.Vista(), despacho = ResumenDespacho(p),
             hayQueDevolver = Preparacion.HayQueDevolver(avance),
             completo = Preparacion.Completo(p, avance),
             lineas = p.Lineas.OrderByDescending(l => l.Vigente).ThenBy(l => l.Sku).ThenBy(l => l.Nombre).Select(l =>
@@ -310,12 +313,4 @@ public static partial class PedidosEndpoints
 
     // El control de bultos está en Embalaje.cs.
 
-    private static async Task<IResult> Despachar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
-    {
-        if (await Buscar(db, id, ct) is not { } p) return Results.NotFound();
-        if (p.Estado != EstadoPedido.Controlado) return Conflicto("estado", "Se despacha un pedido controlado.");
-        (p.Estado, p.DespachadoEn, p.DespachadoPor) = (EstadoPedido.Despachado, DateTimeOffset.UtcNow, Nombre(yo));
-        await db.SaveChangesAsync(ct);
-        return Results.Ok(await Detalle(db, p, yo, ct));
-    }
 }

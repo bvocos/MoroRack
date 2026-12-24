@@ -136,6 +136,8 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         // Las líneas nuevas todavía no tienen movimientos: no hace falta que estén guardadas para calcular.
         var avance = await Preparacion.Avance(db, pedido, ct);
         var completo = Preparacion.Completo(pedido, avance);
+        // Una salida física parcial conserva los bultos incluso si cambia el pedido comercial.
+        if (PedidosEndpoints.TieneSalidas(pedido)) return;
         if (!completo && pedido.Estado is EstadoPedido.Armado or EstadoPedido.Controlado)
         {
             pedido.Estado = EstadoPedido.PorPreparar;
@@ -150,7 +152,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
             if (!pedido.SalioSinRegistrar) log.LogWarning("El pedido {Numero} se embaló en Tienda Nube sin retiro registrado en MoroRack.", pedido.Numero);
             pedido.SalioSinRegistrar = true;
         }
-        if (leido.DespachadoEnTienda && completo && pedido.Estado is EstadoPedido.Armado or EstadoPedido.Controlado)
+        if (pedido.EmbalajeJson == null && leido.DespachadoEnTienda && completo && pedido.Estado is EstadoPedido.Armado or EstadoPedido.Controlado)
         {
             pedido.Estado = EstadoPedido.Despachado;
             pedido.DespachadoEn = DateTimeOffset.UtcNow;

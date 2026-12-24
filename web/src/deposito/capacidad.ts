@@ -9,6 +9,13 @@ export function medidaPositiva(texto: string) {
 }
 
 // Evitar perder una caja cuando la división exacta cae apenas por debajo de un entero.
+type Caja = {ancho:number; fondo:number; alto:number}
+export function unidadesEn(espacio:Caja, frente:number, profundidad:number|null, alto:number|null, giro:boolean, capas:number) {
+  const normal=enteras(espacio.ancho,frente)*(profundidad?enteras(espacio.fondo,profundidad):1)
+  const girada=giro&&profundidad?enteras(espacio.ancho,profundidad)*enteras(espacio.fondo,frente):0
+  return Math.max(normal,girada)*(alto?Math.min(capas,enteras(espacio.alto,alto)):1)
+}
+
 function enteras(disponible: number, medida: number) {
   const n = disponible / medida
   return Math.floor(n + n * Number.EPSILON * 2)
@@ -39,9 +46,7 @@ export function capacidad(e: Rack & Pick<Estanteria, 'profundidad' | 'mueble'>, 
       const actual=e.distribucion?.nichos?.[indice]
       const mismoNivel=destino.nivel===(actual?.nivel??nivel) && (actual || Math.floor(destino.posicion/100)===indice)
       for(const u of unidades) {
-        const normal=enteras(u.ancho,frente)*(profundidad?enteras(u.fondo,profundidad):1)
-        const girada=giro&&profundidad?enteras(u.ancho,profundidad)*enteras(u.fondo,frente):0
-        const cantidad=Math.max(normal,girada)*(alto?Math.min(capas,enteras(u.alto,alto)):1)
+        const cantidad=unidadesEn(u,frente,profundidad,alto,giro,capas)
         total+=cantidad
         if(mismoNivel) {
           porNivel+=cantidad

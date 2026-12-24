@@ -490,6 +490,36 @@ namespace Api.Migrations
                     b.ToTable("LineasPedido", (string)null);
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.LineaRecepcion", b =>
+                {
+                    b.Property<Guid>("RecepcionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ArticuloId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Almacenada")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Controlada")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Danada")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Esperada")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Recibida")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("RecepcionId", "ArticuloId");
+
+                    b.HasIndex("ArticuloId");
+
+                    b.ToTable("LineasRecepcion");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.MedidaArticulo", b =>
                 {
                     b.Property<Guid>("Id")
@@ -573,6 +603,9 @@ namespace Api.Migrations
                     b.Property<bool>("OtroArticuloEnLaGaveta")
                         .HasColumnType("boolean");
 
+                    b.Property<Guid?>("RecepcionId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Usuario")
                         .IsRequired()
                         .HasColumnType("text");
@@ -597,6 +630,8 @@ namespace Api.Migrations
                         .IsUnique();
 
                     b.HasIndex("LineaPedidoId");
+
+                    b.HasIndex("RecepcionId");
 
                     b.HasIndex("UsuarioId", "FechaHora");
 
@@ -779,6 +814,47 @@ namespace Api.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Planos");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Recepcion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("Actualizada")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Origen")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Referencia")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Responsable")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<Guid>("UbicacionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UbicacionId");
+
+                    b.HasIndex("Origen", "Referencia")
+                        .IsUnique();
+
+                    b.ToTable("Recepciones");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.RegistroAuditoria", b =>
@@ -1181,6 +1257,21 @@ namespace Api.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.LineaRecepcion", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Articulo", null)
+                        .WithMany()
+                        .HasForeignKey("ArticuloId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Api.Shared.Database.Recepcion", null)
+                        .WithMany("Lineas")
+                        .HasForeignKey("RecepcionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Api.Shared.Database.MedidaArticulo", b =>
                 {
                     b.HasOne("Api.Shared.Database.Articulo", null)
@@ -1218,10 +1309,24 @@ namespace Api.Migrations
                         .HasForeignKey("LineaPedidoId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Api.Shared.Database.Recepcion", null)
+                        .WithMany()
+                        .HasForeignKey("RecepcionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Api.Shared.Database.Usuario", null)
                         .WithMany()
                         .HasForeignKey("UsuarioId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Recepcion", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Ubicacion", null)
+                        .WithMany()
+                        .HasForeignKey("UbicacionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Ubicacion", b =>
@@ -1246,6 +1351,11 @@ namespace Api.Migrations
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Pedido", b =>
+                {
+                    b.Navigation("Lineas");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Recepcion", b =>
                 {
                     b.Navigation("Lineas");
                 });

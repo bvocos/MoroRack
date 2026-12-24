@@ -55,7 +55,12 @@ export function estado(i:Indicador) {
   const proporcion=i.ocupada/i.util
   return proporcion>=1-1e-9?'lleno':proporcion>.8?'alto':'parcial'
 }
-export function informe(d:Documento, datos:Inventario) {
+export interface Espacio {
+  id:string; padre:string; sector:string|null; indicador:Indicador
+  medidas:{ ancho:number; alto:number; fondo:number }
+  contenido:Inventario['saldos']
+}
+export function informe(d:Documento, datos:Inventario, visitar?:(espacio:Espacio)=>void) {
   const total=fila('Depósito')
   const muebles=new Map<string,Indicador>()
   const colores=new Map<string,string>()
@@ -128,6 +133,8 @@ export function informe(d:Documento, datos:Inventario) {
           }
           r.ocupada+=ocupado
         }
+        if(id && padre && !invalida && volumen>0 && Number.isFinite(volumen))
+          visitar?.({id,padre,sector:e.sectorId??null,indicador:hoja,medidas:u,contenido})
         colores.set(u.codigo,leyenda[estado(hoja)][1])
       }
       colores.set(h.codigo,leyenda[estado(nicho)][1])

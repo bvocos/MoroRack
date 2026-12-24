@@ -93,6 +93,9 @@ public static partial class PedidosEndpoints
         public decimal Disponible(Guid linea,Guid articulo,Guid lugar)=>De(linea,lugar)+Libres.GetValueOrDefault((articulo,lugar));
     }
 
+    internal static async Task<Guid[]> LugaresReservados(AppDbContext db, List<Saldo> saldos, CancellationToken ct) =>
+        (await Reservar(db, saldos, ct)).Lineas.Where(r => r.Value > 0).Select(r => r.Key.Lugar).Distinct().ToArray();
+
     private static async Task<Reservas> Reservar(AppDbContext db,List<Saldo> saldos,CancellationToken ct)
     {
         var reservas=new Reservas();

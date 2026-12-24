@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import SugerenciasGuardar from './SugerenciasGuardar.vue'
+import type { DatosGuardar } from '@/sugerencias'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
@@ -18,6 +20,9 @@ import type { ArticuloStock, FichaUbicacion } from '@/stock'
  */
 const props = defineProps<{
   /** Lo que se está eligiendo, para el título: «dónde guardar», «de dónde sale»… */
+  producto?:string
+  cantidad:number
+  sector:string
   titulo: string
   /** La ubicación elegida ahora (por Id), para marcarla. */
   elegidaId: string | null
@@ -45,7 +50,16 @@ const porCodigo = computed(() => new Map((datos.value?.ubicaciones ?? []).map(u 
 const porId = computed(() => new Map((datos.value?.ubicaciones ?? []).map(u => [u.id, u])))
 const idDe = (codigo: string) => porCodigo.value.get(codigo)?.id
 const elegida = computed(() => (props.elegidaId && porId.value.get(props.elegidaId)) || null)
-const resaltados = computed(() => elegida.value ? [elegida.value.codigo] : [])
+const recomendada=ref('')
+const revision=ref(0)
+watch(()=>props.producto,()=>{recomendada.value=''})
+const resaltados = computed(() => recomendada.value ? [recomendada.value] : elegida.value ? [elegida.value.codigo] : [])
+function actualizarPlano(d:DatosGuardar) {
+  const ocupadas=new Set(d.saldos.filter(s=>s.cantidad>0).map(s=>s.ubicacionId))
+  datos.value={documento:d.documento.plano?d.documento:null,ubicaciones:d.ubicaciones.map(u=>({
+    ...u,ocupada:ocupadas.has(u.id)
+  }))}
+}
 const secciones = computed(() => frente.value ? armarFrente(frente.value.mueble, frente.value.lugares, frente.value.lado) : [])
 const doble = computed(() => !!frente.value && !!accesoDe(frente.value.mueble))
 
@@ -70,8 +84,9 @@ async function cargar() {
   cargando.value = true
   try {
     const { data } = await http.get('/stock/plano')
+    if(datos.value) return
     const d = data.documento
-    datos.value = { documento: d.plano ? { plano: d.plano, sectores: d.sectores, estanterias: d.estanterias, zonas: d.zonas } : null, ubicaciones: data.ubicaciones }
+    datos.value = { documento: d.plano ? { plano: d.plano, sectores: d.sectores, estanterias: d.estanterias, zonas: d.zonas, contenedores:d.contenedores } : null, ubicaciones: data.ubicaciones }
   } catch (e) {
     aviso.value = { tipo: 'error', texto: mensajeError(e) }
   } finally {
@@ -124,6 +139,7 @@ async function elegirPorId(id: string) {
 
 /** Después de guardar, lo que muestra el frente (y lo elegido) se pone al día. */
 async function refrescar() {
+  revision.value++
   if (frente.value) {
     try { frente.value.lugares = (await http.get<Lugar[]>('/stock/lugares', { params: { estanteriaId: frente.value.mueble.id } })).data } catch { /* es una ayuda */ }
   }
@@ -146,6 +162,8 @@ onMounted(() => {
 
 <template>
   <section class="selector" data-prueba="selector">
+    <SugerenciasGuardar v-if="producto" :producto="producto" :cantidad="cantidad" :sector="sector"
+      :bloqueado="!!bloqueado" :revision="revision" @marcar="recomendada=$event" @plano="actualizarPlano" @elegir="elegirPorId" />
     <header>
       <Button :label="abierto ? 'Cerrar el plano' : 'Elegir en el plano'" :icon="abierto ? 'pi pi-chevron-up' : 'pi pi-box'" text size="small"
         :aria-expanded="abierto" data-prueba="abrir-plano" @mousedown.prevent @click="alternar" />

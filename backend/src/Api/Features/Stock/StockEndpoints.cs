@@ -44,6 +44,10 @@ public static partial class StockEndpoints
         grupo.MapPut("/articulos/local", MarcarLocal).RequerirPermiso("stock.mover");
         CargaInicial.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
+        grupo.MapGet("/recepciones", Recepciones).RequerirPermiso("stock.mover");
+        grupo.MapGet("/recepciones/{id:guid}", VerRecepcion).RequerirPermiso("stock.mover");
+        grupo.MapPost("/recepciones", CrearRecepcion).RequerirPermiso("stock.mover");
+        grupo.MapPost("/recepciones/{id:guid}", OperarRecepcion).RequerirPermiso("stock.mover");
         grupo.MapPost("/movimientos", Mover).RequerirPermiso("stock.mover");
         grupo.MapPost("/movimientos/{id:long}/deshacer", Deshacer).RequerirPermiso("stock.mover");
     }
@@ -145,6 +149,13 @@ public static partial class StockEndpoints
     /// Lo que se escaneó o escribió: una ubicación, uno o varios artículos (un mismo código con talles o colores), o por qué
     /// no sirve. Sin distinguir mayúsculas en las ubicaciones; los códigos de Dux, tal cual.
     /// </summary>
+    private static async Task<List<Articulo>> PorCodigo(AppDbContext db, string texto, CancellationToken ct)
+    {
+        var porBarras = await db.Articulos.AsNoTracking().Where(a => a.Activo && a.CodigosBarra.Contains(texto)).ToListAsync(ct);
+        return porBarras.Count > 0 ? porBarras
+            : await db.Articulos.AsNoTracking().Where(a => a.Activo && a.Codigo == texto).OrderBy(a => a.Talle).ThenBy(a => a.Color).ToListAsync(ct);
+    }
+
     private static async Task<IResult> Lectura(string? codigo, AppDbContext db, CancellationToken ct)
     {
         var texto = codigo?.Trim() ?? "";
@@ -153,9 +164,7 @@ public static partial class StockEndpoints
         var ubicacion = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa && u.Codigo == texto).Select(u => u.Id).FirstOrDefaultAsync(ct);
         if (ubicacion != Guid.Empty) return Results.Ok(new { tipo = "ubicacion", ubicacion = (await Fichas(db, [ubicacion], ct))[ubicacion] });
 
-        var porBarras = await db.Articulos.AsNoTracking().Where(a => a.Activo && a.CodigosBarra.Contains(texto)).ToListAsync(ct);
-        var articulos = porBarras.Count > 0 ? porBarras
-            : await db.Articulos.AsNoTracking().Where(a => a.Activo && a.Codigo == texto).OrderBy(a => a.Talle).ThenBy(a => a.Color).ToListAsync(ct);
+        var articulos = await PorCodigo(db, texto, ct);
         if (articulos.Count > 0)
         {
             var fijas = await CodigosDe(db, articulos.Select(a => a.UbicacionFijaId), ct);
@@ -315,6 +324,7 @@ public static partial class StockEndpoints
         await using var transaccion = await db.Database.BeginTransactionAsync(ct);
         await Cerrar(db, ct);
         if (await db.Movimientos.AsNoTracking().SingleOrDefaultAsync(m => m.Id == id, ct) is not { } original) return Results.NotFound();
+        if (original.RecepcionId != null) return Conflicto("recepcion", "El movimiento pertenece a una recepción.");
         if (original.UsuarioId != persona.IdUsuario()) return Conflicto("ajeno", "Sólo se deshace un movimiento propio.");
         if (original.Motivo == MotivoMovimiento.Deshacer) return Conflicto("deshacer", "Un «deshacer» no se deshace: hacé el movimiento de nuevo.");
         if (original.FechaHora < DateTimeOffset.UtcNow.AddMinutes(-MinutosParaDeshacer))
@@ -336,7 +346,7 @@ public static partial class StockEndpoints
     /// productos distintos, sin aviso: la regla de un artículo por gaveta se sacó en la carga inicial.
     /// </summary>
     internal static async Task<Resultado> Registrar(AppDbContext db, ClaimsPrincipal persona, Articulo articulo, decimal cantidad, Guid? desde, Guid? hacia,
-        MotivoMovimiento motivo, string? nota, long? deshace, Guid? idLectura, CancellationToken ct, Guid? lineaPedido = null)
+        MotivoMovimiento motivo, string? nota, long? deshace, Guid? idLectura, CancellationToken ct, Guid? lineaPedido = null, Guid? recepcionId = null)
     {
         var fichas = await Fichas(db, new[] { desde, hacia }.OfType<Guid>(), ct);
         foreach (var id in new[] { desde, hacia }.OfType<Guid>())
@@ -350,6 +360,8 @@ public static partial class StockEndpoints
         if (desde is { } d)
         {
             saldoDesde = await Saldos.De(db, d, articulo.Id, ct);
+            if (fichas[d].ZonaId != null && recepcionId == null && saldoDesde >= cantidad && saldoDesde - cantidad < await EnRecepcion(db, d, articulo.Id, ct))
+                return new(Conflicto("recepcion", "Hay unidades pendientes de almacenamiento. Completá el traslado desde Recepciones."), null);
             if (saldoDesde < cantidad)
                 return new(Conflicto("saldo", $"En {fichas[d].Codigo} hay {saldoDesde:0.###} de {articulo.Codigo}: no alcanza para sacar {cantidad:0.###}.",
                     new { disponible = saldoDesde }), null);
@@ -358,7 +370,7 @@ public static partial class StockEndpoints
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
             ArticuloId = articulo.Id, Cantidad = cantidad, DesdeId = desde, HaciaId = hacia, Motivo = motivo, Nota = nota, DeshaceId = deshace,
-            IdLectura = idLectura, LineaPedidoId = lineaPedido,
+            IdLectura = idLectura, LineaPedidoId = lineaPedido, RecepcionId = recepcionId,
         };
         db.Movimientos.Add(movimiento);
         await db.SaveChangesAsync(ct);

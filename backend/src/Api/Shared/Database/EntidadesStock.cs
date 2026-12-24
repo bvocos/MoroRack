@@ -19,6 +19,7 @@ public enum MotivoMovimiento
 /// </summary>
 public sealed class Movimiento
 {
+    public Guid? RecepcionId { get; set; }
     public long Id { get; set; }
     public DateTimeOffset FechaHora { get; set; }
     public Guid? UsuarioId { get; set; }

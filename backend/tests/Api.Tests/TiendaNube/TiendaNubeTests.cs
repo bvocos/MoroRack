@@ -431,7 +431,11 @@ public sealed class TiendaNubeTests : IAsyncLifetime
             new {accion="finalizar",version=version+1,idLectura=Guid.NewGuid()}));
         Assert.Equal(("Controlado", "embalador1", false), (controlado.GetProperty("estado").GetString(), controlado.GetProperty("controladoPor").GetString(),
             controlado.GetProperty("controloQuienArmo").GetBoolean()));
-        var despachado = await Cuerpo(await embalador.PostAsync($"/api/pedidos/{id}/despachar", null));
+        var salida = new { accion="salida", transportista="Retiro", pedidos=new[] { new { pedidoId=id,
+            version=controlado.GetProperty("despacho").GetProperty("version").GetInt32(),
+            codigos=new[]{"#"+controlado.GetProperty("numero").GetInt64()} } } };
+        var despachado = await Cuerpo(await embalador.PostAsJsonAsync($"/api/pedidos/{id}/despachar", salida));
+        Assert.Equal("cambio",await Motivo(await embalador.PostAsJsonAsync($"/api/pedidos/{id}/despachar", salida)));
         Assert.Equal("Despachado", despachado.GetProperty("estado").GetString());
     }
 
@@ -473,6 +477,22 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         await Enviar(manual);
         var final=await Enviar(new {accion="finalizar",version=5,idLectura=Guid.NewGuid()});
         Assert.Equal("Controlado",final.GetProperty("estado").GetString());
+        const string url="/api/pedidos/despachar";
+        object Operar(string accion,int revision,string codigo) => new { accion,transportista="Correo", seguimiento="TR1",motivo="Revisión",
+            pedidos=new[]{new {pedidoId=id, version=revision, codigos=new[]{codigo}}} };
+        var revision=final.GetProperty("despacho").GetProperty("version").GetInt32();
+        Assert.Equal("bulto",await Motivo(await admin.PostAsJsonAsync(url,Operar("salida",revision,"OTRO"))));
+        var parcial=await Cuerpo(await admin.PostAsJsonAsync(url,Operar("salida",revision++,bulto!)));
+        Assert.True(parcial.GetProperty("despacho").GetProperty("parcial").GetBoolean());
+        Assert.Equal("bulto",await Motivo(await admin.PostAsJsonAsync(url,Operar("salida",revision,bulto!))));
+        await Cuerpo(await admin.PostAsJsonAsync(url,Operar("incidencia",revision++,"")));
+        Assert.Equal("estado",await Motivo(await admin.PostAsJsonAsync(url,Operar("salida",revision,"1"))));
+        await Cuerpo(await admin.PostAsJsonAsync(url,Operar("resolver",revision++,"")));
+        var completo=await Cuerpo(await admin.PostAsJsonAsync(url,Operar("salida",revision++,"1")));
+        Assert.Equal("Despachado",completo.GetProperty("estado").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden,(await otro.PostAsJsonAsync(url,Operar("anular",revision,bulto!))).StatusCode);
+        var anulado=await Cuerpo(await admin.PostAsJsonAsync(url,Operar("anular",revision,bulto!)));
+        Assert.True(anulado.GetProperty("despacho").GetProperty("parcial").GetBoolean());
         Assert.Equal(2,final.GetProperty("embalaje").GetProperty("bultos")[1].GetProperty("contenido").GetProperty(lineaId.ToString()).GetDecimal());
         Assert.Equal(movimientos,await EnBase(db=>db.Movimientos.CountAsync()));
     }
@@ -500,6 +520,24 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         (await Retirar(admin, dos, "P01-E01-N02", "BP1028")).EnsureSuccessStatusCode();
         var c = await Cuerpo(await admin.PostAsJsonAsync($"/api/pedidos/{dos}/controles", new { codigo = "BP1028" }));
         Assert.True(c.GetProperty("controloQuienArmo").GetBoolean());
+
+        var zonaId = await EnBase(async db => {
+            var zona = new Zona { Codigo="SAL", Nombre="Salida", Tipo=TipoZona.Piso, Ancho=1, Largo=1 };
+            db.Zonas.Add(zona);
+            await db.SaveChangesAsync();
+            return zona.Id;
+        });
+        var primero = new { pedidoId=uno, version=propio.GetProperty("despacho").GetProperty("version").GetInt32(), codigos=new[]{"1"} };
+        var segundo = new { pedidoId=dos, version=c.GetProperty("despacho").GetProperty("version").GetInt32(), codigos=new[]{"2"} };
+        var asignado = await Cuerpo(await admin.PostAsJsonAsync("/api/pedidos/despachar",new { accion="zona",zonaId,pedidos=new[]{primero} }));
+        Assert.Equal("SAL",asignado.GetProperty("despacho").GetProperty("zona").GetProperty("codigo").GetString());
+        primero = primero with {version=primero.version+1};
+        var lote = new { accion="salida", transportista="Correo", pedidos=new[]{primero,segundo} };
+        var invalido = lote with {pedidos=new[]{primero,segundo with {codigos=new[]{"OTRO"}}}};
+        Assert.Equal("bulto",await Motivo(await admin.PostAsJsonAsync("/api/pedidos/despachar",invalido)));
+        Assert.Equal(0,await EnBase(db=>db.Pedidos.CountAsync(p=>p.Estado==EstadoPedido.Despachado)));
+        (await admin.PostAsJsonAsync("/api/pedidos/despachar",lote)).EnsureSuccessStatusCode();
+        Assert.Equal(2,await EnBase(db=>db.Pedidos.CountAsync(p=>p.Estado==EstadoPedido.Despachado)));
         Assert.Equal(2, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == "Controló lo que armó")));
     }
 

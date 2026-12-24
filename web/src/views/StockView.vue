@@ -8,6 +8,7 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
 import Checkbox from 'primevue/checkbox'
+import RecepcionesStock from './RecepcionesStock.vue'
 import SelectorUbicacion from '@/views/SelectorUbicacion.vue'
 import CargaInicial from '@/views/CargaInicial.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
@@ -41,6 +42,12 @@ type Consulta =
 
 const ruta = useRoute()
 const router = useRouter()
+const enRecepcion=ref(false)
+function volverDeRecepcion(){
+  enRecepcion.value=false
+  void cargarRecientes()
+  enfocar()
+}
 const puedeMover = computed(() => sesion.puede('stock.mover'))
 const puedeConfigurar = computed(() => sesion.puede('stock.configurar'))
 const modos = computed(() => [
@@ -135,7 +142,9 @@ async function confirmarCarga() {
   })
 }
 
+const previewGuardar=ref<ArticuloStock|null>(null)
 function limpiar() {
+  previewGuardar.value=null
   deLaLista.value = null
   aviso.value = null
   avisoCola.value = null
@@ -238,6 +247,7 @@ const esDeRed = (e: unknown) => e instanceof AxiosError && !e.response
 async function conLugar(u: FichaUbicacion): Promise<ResultadoLectura> {
   if(enCarga.value && paso.value.destino?.id!==u.id) listo.value=true
   if (paso.value.modo === 'consultar') { await consultarUbicacion(u.id); return 'bien' }
+  previewGuardar.value=null
   paso.value = conUbicacion(paso.value, u)
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
   // Se había tocado «Guardar» en la lista antes de elegir dónde: ahora que hay lugar, se guarda.
@@ -303,6 +313,11 @@ async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null
     return listo.value?'bien':'mal'
   }
   if (donde.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
+  if(donde.modo==='guardar' && !donde.destino && !deLaLista.value) {
+    previewGuardar.value=a
+    aviso.value={tipo:'info',texto:a.codigo+' · Elegí ubicación y volvé a escanear para guardar.'}
+    return 'bien'
+  }
   if (falta(donde)) { aviso.value = { tipo: 'warn', texto: falta(donde)! }; return 'mal' }
   if (n === null) { aviso.value = { tipo: 'error', texto: 'La cantidad no es válida: usá números con coma, hasta tres decimales.' }; return 'mal' }
   const pedido = pedidoDe(donde, a.id, n)
@@ -509,7 +524,10 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 </script>
 
 <template>
+  <RecepcionesStock v-if="enRecepcion && puedeMover" @volver="volverDeRecepcion"/>
+  <template v-else>
   <h1>Stock</h1>
+  <Button v-if="puedeMover" label="Recepciones" icon="pi pi-inbox" :disabled="bloqueado || !!deLaLista" @click="enRecepcion=true" />
   <RouterLink to="/stock/comparacion">Conciliar inventario con Dux</RouterLink>
   <p class="nota">Lo que hay en cada ubicación del depósito, según lo que se guarda y se saca con la pistola.</p>
 
@@ -560,7 +578,9 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     </div>
   </section>
 
-  <SelectorUbicacion v-if="paso.modo !== 'consultar'" ref="selector" :titulo="tituloSelector" :elegida-id="elegidaEnSelector" :bloqueado="bloqueoSelector"
+  <SelectorUbicacion
+    :producto="paso.modo==='guardar' ? (enCarga ? (accion==='asignar' ? seleccionado?.articulo.id : undefined) : (deLaLista?.articulo.id ?? previewGuardar?.id)) : undefined"
+    :cantidad="deLaLista?.cantidad ?? cantidad ?? 0" :sector="enCarga ? sector : ''" v-if="paso.modo !== 'consultar'" ref="selector" :titulo="tituloSelector" :elegida-id="elegidaEnSelector" :bloqueado="bloqueoSelector"
     @elegir="elegirDelSelector" @reenfocar="enfocar" />
 
   <!-- La carga progresiva de José y la carga inicial no se muestran juntas: cada una tiene su lista. -->
@@ -651,6 +671,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
   <Dialog v-model:visible="viendo3D" modal :header="resaltados.join(', ')" class="dialogo3d" :style="{ width: '64rem', maxWidth: '98vw' }" @hide="enfocar">
     <div class="marco3d"><Vista3D v-if="documento && viendo3D" :documento="documento" :resaltados="resaltados" /></div>
   </Dialog>
+  </template>
 </template>
 
 <style scoped>

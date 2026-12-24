@@ -14,7 +14,15 @@ export const ESTADOS: { valor: EstadoPedido; texto: string }[] = [
 
 export const textoEstado = (e: EstadoPedido) => ESTADOS.find(x => x.valor === e)?.texto ?? e
 
+export interface ZonaDespacho {id:string;codigo:string;nombre:string}
+interface Salida {transportista:string;seguimiento:string|null;responsable:string;fecha:string;zona:ZonaDespacho|null}
+export interface Despacho {
+  version:number; zona:ZonaDespacho|null; incidenciaSalida:string|null
+  pendientes:string[]; salidas:Record<string,Salida>; parcial:boolean
+  historialSalida:{accion:string; responsable:string;fecha:string;motivo:string|null;zona:ZonaDespacho|null;bultos:string[];salida:Salida|null}[]
+}
 export interface FilaPedido {
+  despacho?:Despacho|null
   id: string
   numero: number
   comprador: string | null
@@ -80,6 +88,7 @@ export function recorrido(pedidos:DetallePedido[]) {
 }
 
 export interface DetallePedido {
+  despacho?:Despacho|null
   embalaje?: {
     inicio:string; actualizado:string; operario:string; version:number; pausado:boolean
     incidencias:string[]

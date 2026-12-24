@@ -25,6 +25,10 @@ public static partial class PedidosEndpoints
         public string Operario { get; set; } = "";
         public bool Pausado { get; set; }
         public int Version { get; set; }
+        public ZonaSalida? Zona { get; set; }
+        public string? IncidenciaSalida { get; set; }
+        public Dictionary<string,Salida> Salidas { get; init; } = [];
+        public List<EventoSalida> HistorialSalida { get; init; } = [];
         public List<Bulto> Bultos { get; init; } = [new()];
         public List<string> Incidencias { get; init; } = [];
         public Dictionary<Guid,PedidoControl> Lecturas { get; init; } = [];
