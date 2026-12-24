@@ -254,7 +254,7 @@ onMounted(() => { void cargar(); void cargarAvance() })
     </div>
     <section v-if="puedeElegir && revisando && elegidos.size" class="revision" data-prueba="revision" aria-labelledby="titulo-revision">
       <h3 id="titulo-revision">Revisá los elegidos: {{ elegidos.size === 1 ? '1 producto' : `${elegidos.size} productos` }}</h3>
-      <p>Salen de lo que falta ubicar. <b>Local</b>: están en el local, no se ubican en el depósito.<template v-if="puedeConfigurar"> <b>No se guarda</b>: no son mercadería del depósito (envíos, servicios, fletes).</template> Sacá los que no correspondan.</p>
+      <p>Salen de lo que falta ubicar. <b>Local</b>: están en el local, no se ubican en el depósito.<template v-if="puedeConfigurar">{{ ' ' }}<b>No se guarda</b>: no son mercadería del depósito (envíos, servicios, fletes).</template> Sacá los que no correspondan.</p>
       <ul>
         <li v-for="e in elegidos.values()" :key="e.id" data-prueba="elegido" :data-codigo="e.codigo">
           <span><strong>{{ e.nombre }}</strong> <small>{{ [e.codigo, e.variante].filter(Boolean).join(' · ') }}</small>
