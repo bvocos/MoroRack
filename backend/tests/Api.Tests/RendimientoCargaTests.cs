@@ -108,7 +108,7 @@ public sealed class RendimientoCargaTests(ITestOutputHelper salida) : IAsyncLife
         var (lista, datosLista) = await Medir("/api/stock/carga?lista=faltan&orden=falta&pagina=1&porPagina=20");
         Assert.True(datosLista.GetProperty("total").GetInt32() > 15_000);
         var (pagina, _) = await Medir("/api/stock/carga?lista=faltan&orden=nombre&pagina=500&porPagina=20");
-        var (busqueda, datosBusqueda) = await Medir("/api/stock/carga?lista=todos&buscar=munequera%20negro&pagina=1&porPagina=20");
+        var (busqueda, datosBusqueda) = await Medir("/api/stock/carga?lista=todos&buscar=munequera%20verde&pagina=1&porPagina=20");
         Assert.True(datosBusqueda.GetProperty("total").GetInt32() > 0);
         var (avance, _) = await Medir("/api/stock/carga/avance");
         var (planoMs, _) = await Medir("/api/stock/plano");
