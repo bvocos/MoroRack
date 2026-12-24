@@ -174,6 +174,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Sector>(s => s.Property(x => x.Color).HasColumnType("text"));
         // Los códigos repetidos los frena la validación del guardado; la base lo asegura en las ubicaciones.
         b.Entity<Estanteria>(e => e.HasOne<Sector>().WithMany().HasForeignKey(x => x.SectorId).OnDelete(DeleteBehavior.SetNull));
+        // La ubicación de un sector: una por sector. Si el sector se quita, la zona queda inactiva y sin él (su historial sigue).
+        b.Entity<Zona>(z =>
+        {
+            z.HasIndex(x => x.SectorId).IsUnique().HasFilter("\"SectorId\" IS NOT NULL");
+            z.HasOne<Sector>().WithMany().HasForeignKey(x => x.SectorId).OnDelete(DeleteBehavior.SetNull);
+        });
         b.Entity<Ubicacion>(u =>
         {
             u.ToTable("Ubicaciones");

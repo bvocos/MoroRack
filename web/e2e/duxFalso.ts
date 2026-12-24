@@ -8,7 +8,7 @@ interface Item { cod: string; nombre: string; stock?: number; barras?: string[];
 
 /**
  * El catálogo de las pruebas: los casos del pedido (JO002 en tres talles, ULTRA102 en dos colores, BP1027 y BP1028 con un
- * SKU por talle), un servicio que no se guarda y césped por metro.
+ * SKU por talle), un servicio que no se guarda y césped por metro. Los últimos son de la carga inicial: nadie más los toca.
  */
 export const ITEMS: Item[] = [
   { cod: 'JO002', nombre: 'Zapatilla Joma Slam', detalles: [
@@ -25,6 +25,17 @@ export const ITEMS: Item[] = [
   { cod: 'PEL-3', nombre: 'Pelotas x3', stock: 40, barras: ['7790000000003'] },
   { cod: 'CESPED', nombre: 'Césped sintético por metro', stock: 25.5, barras: ['7790000009999'] },
   { cod: 'ENVIO', nombre: 'Envío a domicilio', stock: 0 },
+  { cod: 'BOLSO-12', nombre: 'Bolso Carga Inicial', stock: 12, barras: ['7790000120012'] },
+  { cod: 'MUNEQ-7', nombre: 'Muñequera Ñandú', stock: 7, barras: ['7790000120007'] },
+  { cod: 'VISERA-R', nombre: 'Visera del Local Roja', stock: 4, barras: ['7790000120101'] },
+  { cod: 'VISERA-A', nombre: 'Visera del Local Azul', stock: 6, barras: ['7790000120102'] },
+  { cod: 'CUBRE-1', nombre: 'Cubregrip Elegido Uno', stock: 50, barras: ['7790000120201'] },
+  { cod: 'CUBRE-2', nombre: 'Cubregrip Elegido Dos', stock: 50, barras: ['7790000120202'] },
+  { cod: 'TOALLA', nombre: 'Toalla por Pantalla', detalles: [
+    { id: 31, talle: null, color: 'computadora', stock: 5, barras: '7790000120301' },
+    { id: 32, talle: null, color: 'tablet', stock: 5, barras: '7790000120302' },
+    { id: 33, talle: null, color: 'celular', stock: 5, barras: '7790000120303' },
+  ] },
 ]
 
 /** Responde como la API v2 de Dux (datos + paginacion + id_solicitud), sólo lo que la sincronización lee. */

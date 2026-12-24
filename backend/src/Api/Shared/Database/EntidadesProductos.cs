@@ -27,6 +27,11 @@ public sealed class Articulo
     public Guid? UbicacionFijaId { get; set; }
     /// <summary>Servicios, envíos e insumos: no ocupan lugar en el depósito, no se guardan y no cuentan contra Dux.</summary>
     public bool NoSeGuarda { get; set; }
+    /// <summary>
+    /// Está físicamente en el local. No tiene ubicación en el plano ni movimientos: lo que hay ahí se calcula (stock de Dux, más
+    /// lo pagado que falta sacar, menos lo ubicado). Puede estar a la vez en el depósito. No va junto con <see cref="NoSeGuarda"/>.
+    /// </summary>
+    public bool EnLocal { get; set; }
 }
 
 /// <summary>Conexión con Dux: una sola fila.</summary>

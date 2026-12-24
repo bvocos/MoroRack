@@ -31,6 +31,10 @@ public static class Saldos
             .ToListAsync(ct);
     }
 
+    /// <summary>Las ubicaciones que tienen algo guardado (de cualquier artículo).</summary>
+    public static async Task<HashSet<Guid>> Ocupadas(AppDbContext db, CancellationToken ct = default) =>
+        (await Calcular(db, ct: ct)).Where(s => s.Cantidad > 0).Select(s => s.UbicacionId).ToHashSet();
+
     public static async Task<decimal> De(AppDbContext db, Guid ubicacion, Guid articulo, CancellationToken ct = default) =>
         (await Calcular(db, [ubicacion], articulo, ct)).SingleOrDefault()?.Cantidad ?? 0;
 }

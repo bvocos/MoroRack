@@ -89,6 +89,8 @@ public static class PedidosEndpoints
         var saldos = new List<Saldo>();
         foreach (var a in ids) saldos.AddRange((await Saldos.Calcular(db, articulo: a, ct: ct)).Where(s => s.Cantidad > 0));
         var fichas = await StockEndpoints.Fichas(db, saldos.Select(s => s.UbicacionId), ct);
+        // Lo del local: «Local: 4 (según Dux)». Retirarlo del local al armar queda para después (ver docs/plan.md).
+        var locales = await Existencias.De(db, articulos.Values.Where(a => a.EnLocal), ct);
         var tomado = p.ArmandoPorId is not null && p.ArmandoDesde > DateTimeOffset.UtcNow - TomadoSinActividad;
         return new
         {
@@ -107,6 +109,7 @@ public static class PedidosEndpoints
                     l.Id, l.Sku, l.Nombre, l.Variante, l.Cantidad, l.Vigente, l.Estado, l.Como, l.Motivo, l.Controlado, l.IdVariante,
                     av.Requerido, av.Retirado, av.Falta, av.Sobra,
                     articulo = a is null ? null : StockEndpoints.Datos(a),
+                    local = a is null ? null : locales.GetValueOrDefault(a.Id)?.DatosLocal(),
                     ubicaciones = a is null ? [] : saldos.Where(s => s.ArticuloId == a.Id).Select(s => new { ubicacion = fichas[s.UbicacionId], s.Cantidad })
                         .OrderBy(u => u.ubicacion.Codigo, StringComparer.Ordinal).ToList(),
                 };
@@ -235,7 +238,7 @@ public static class PedidosEndpoints
             return Conflicto("deMas", $"Del pedido falta sacar {avance[linea.Id].Falta:0.###} de {linea.Sku}, no {r.Cantidad:0.###}.");
         var articulo = await db.Articulos.SingleAsync(a => a.Id == linea.ArticuloId, ct);
         var resultado = await StockEndpoints.Registrar(db, yo, articulo, r.Cantidad, r.UbicacionId, null, MotivoMovimiento.Retirar,
-            $"Pedido {p.Numero}", null, false, r.IdLectura, ct, linea.Id);
+            $"Pedido {p.Numero}", null, r.IdLectura, ct, linea.Id);
         if (resultado.Error is not null) return resultado.Error;
 
         avance = await Preparacion.Avance(db, p, ct);
@@ -274,9 +277,9 @@ public static class PedidosEndpoints
         var sobra = (await Preparacion.Avance(db, p, ct))[linea.Id].Sobra;
         if (d.Cantidad > sobra) return Conflicto("deMas", sobra == 0 ? "De este producto no hay nada para devolver." : $"Para devolver hay {sobra:0.###}, no {d.Cantidad:0.###}.");
         var articulo = await db.Articulos.SingleAsync(a => a.Id == articuloId, ct);
-        // Vuelve a donde se elija: la regla de un artículo por gaveta vale igual (salvo con el permiso de mezclar).
+        // Vuelve a donde se elija, aunque ahí haya otros productos.
         var resultado = await StockEndpoints.Registrar(db, yo, articulo, d.Cantidad, null, d.UbicacionId, MotivoMovimiento.Guardar,
-            $"Devuelto del pedido {p.Numero}", null, false, d.IdLectura, ct, linea.Id);
+            $"Devuelto del pedido {p.Numero}", null, d.IdLectura, ct, linea.Id);
         if (resultado.Error is not null) return resultado.Error;
         await transaccion.CommitAsync(ct);
         return Results.Ok(new { repetido = false, movimiento = resultado.Respuesta, pedido = await Detalle(db, p, yo, ct) });

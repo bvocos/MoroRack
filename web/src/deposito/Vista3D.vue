@@ -15,20 +15,28 @@ import { accesoDe, type Cara } from './acceso'
 import { frenteCajon, partesDe, type Parte } from './muebles3d'
 import { almacena, conCajones, ficha } from './mobiliario'
 import { formaDelPlano } from './contorno'
-import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
+import { codigoEstanteria, ZONAS, type Documento, type Sector, type Zona } from './modelo'
 
 /**
  * El depósito en 3D, armado con el mismo documento que el editor (guardado o no). Usa instancias (pocas llamadas de
  * dibujo aunque haya miles de ubicaciones) y dibuja sólo cuando algo cambia: quieto no gasta batería.
  */
 import type { PreviaMovimiento } from './movimiento'
-/** resaltados: códigos de ubicaciones o zonas a marcar (dónde está un producto); la cámara va a la primera. */
-const props = defineProps<{ movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
+/**
+ * resaltados: códigos de ubicaciones, zonas o sectores a marcar (dónde está un producto); la cámara va a la primera.
+ * elegir: para elegir dónde guardar desde Stock, sin editar nada. Tocar un mueble avisa el mueble y, si se tocó una caja, la
+ * ubicación por Id; tocar el piso de una zona o un sector avisa esa ubicación (si hay un mueble encima, gana el mueble). No
+ * le saca el foco al campo de la pistola ni mueve la cámara al cambiar lo elegido. idDe: el Id de la ubicación de un código.
+ */
+const props = defineProps<{ movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null
+  elegir?: boolean; idDe?: (codigo: string) => string | undefined }>()
 const emit = defineEmits<{
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
   arrastreFin: [id: string, movido: boolean]
-  seleccionar: [id: string | null] }>()
+  seleccionar: [id: string | null]
+  elegirMueble: [estanteriaId: string, ubicacionId: string | null]
+  elegirUbicacion: [ubicacionId: string] }>()
 
 const contenedor = ref<HTMLDivElement | null>(null)
 const sinWebGL = ref(false)
@@ -66,6 +74,7 @@ let piezas: Object3D[] = []
 let cajas: InstancedMesh | null = null
 let tablas: InstancedMesh | null = null
 let zonasMallas: Mesh[] = []
+let sectoresMallas: Mesh[] = []
 let paredes: InstancedMesh | null = null
 let resaltada = -1
 const geometriaCaja = new BoxGeometry(1, 1, 1)
@@ -85,7 +94,16 @@ const colorParte = (p: Parte, id?: string | null) => {
 const tablaElegida = new Color('#d16f21')
 
 // Medición (sólo en desarrollo): cuánto tarda en armarse y cuántas veces dibuja.
-const medicion = { armado: 0, dibujos: 0, ultimoDibujo: 0 }
+// `pantalla`: dónde cae en la pantalla un punto del plano (metros; z, la altura), para que las pruebas toquen el 3D de verdad.
+const medicion = {
+  armado: 0, dibujos: 0, ultimoDibujo: 0,
+  pantalla(x: number, y: number, z = 0): { x: number; y: number } | null {
+    if (!renderer || !camara) return null
+    const p = new Vector3(x, z, y).project(camara)
+    const caja = renderer.domElement.getBoundingClientRect()
+    return { x: caja.left + ((p.x + 1) / 2) * caja.width, y: caja.top + ((1 - p.y) / 2) * caja.height }
+  },
+}
 if (import.meta.env.DEV) (window as unknown as { __vista3d: typeof medicion }).__vista3d = medicion
 
 function pedirCuadro() {
@@ -184,7 +202,12 @@ function armar() {
   paredes.visible = verParedes.value
   paredes.renderOrder = 1
   agregar(paredes)
-  for (const s of d.sectores) agregar(piso(s, s.color, 0.16, 0.004))
+  sectoresMallas = d.sectores.map((s) => {
+    const malla = s.codigo && marcados.value.has(s.codigo) ? piso(s, naranja.getStyle(), 0.55, 0.004) : piso(s, s.color, 0.16, 0.004)
+    malla.userData.sector = s.id
+    agregar(malla)
+    return malla
+  })
   zonasMallas = d.zonas.map((z) => {
     const malla = marcados.value.has(z.codigo) ? piso(z, naranja.getStyle(), 0.7, 0.005) : piso(z, ZONAS[z.tipo].color, 0.35, 0.005)
     malla.userData.zona = z.id
@@ -243,15 +266,24 @@ function aplicarResaltados(ir: boolean) {
     material.color.set(color)
     material.opacity = opacidad
   }
+  for (const malla of sectoresMallas) {
+    const s = props.documento.sectores.find((x) => x.id === malla.userData.sector)
+    if (!s) continue
+    const marcado = !!s.codigo && marcados.value.has(s.codigo)
+    const material = malla.material as MeshBasicMaterial
+    material.color.set(marcado ? naranja.getStyle() : s.color)
+    material.opacity = marcado ? 0.55 : 0.16
+  }
   pedirCuadro()
   pintadas.value = [
     ...escena.value.ubicaciones.filter(u => marcados.value.has(u.codigo)).map(u => u.codigo),
     ...props.documento.zonas.filter(z => marcados.value.has(z.codigo)).map(z => z.codigo),
+    ...props.documento.sectores.filter(s => s.codigo && marcados.value.has(s.codigo)).map(s => s.codigo!),
   ]
   const primero = props.resaltados?.[0]
   if (!ir || !primero) return
   const u = escena.value.porCodigo.get(primero)
-  const z = props.documento.zonas.find((x) => x.codigo === primero)
+  const z = props.documento.zonas.find((x) => x.codigo === primero) ?? props.documento.sectores.find((x) => x.codigo === primero)
   if (u) { mostrarUbicacion(u); irA(u) }
   else if (z) { mostrarZona(z); irA({ x: z.x, y: z.y, z: 0, rotacion: z.rotacion }, Math.max(z.ancho, z.largo) + 2) }
 }
@@ -288,8 +320,9 @@ function mostrarUbicacion(u: Ubicacion3D) {
   }
 }
 
-function mostrarZona(z: Zona) {
-  elegida.value = { titulo: z.codigo, detalle: [`Zona ${z.nombre}`, `${z.ancho.toLocaleString('es-AR')} × ${z.largo.toLocaleString('es-AR')} m`] }
+function mostrarZona(z: Zona | Sector) {
+  const nombre = 'tipo' in z ? `Zona ${z.nombre}` : `Sector ${z.nombre}`
+  elegida.value = { titulo: z.codigo ?? z.nombre, detalle: [nombre, `${z.ancho.toLocaleString('es-AR')} × ${z.largo.toLocaleString('es-AR')} m`] }
 }
 
 // ——— Cámara ———
@@ -383,7 +416,8 @@ function buscarCodigo() {
 // ——— Tocar ———
 const rayo = new Raycaster()
 function impacto() {
-  const hits = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas], false)
+  // Para elegir, también el piso de los sectores: queda debajo de las zonas y de los muebles, que ganan si están encima.
+  const hits = rayo.intersectObjects([...(cajas ? [cajas] : []), ...(tablas ? [tablas] : []), ...zonasMallas, ...(props.elegir ? sectoresMallas : [])], false)
   return primerVisible(hits,filtro.ocultos,h=>h.instanceId==null ? undefined :
     h.object===tablas ? partes[h.instanceId]?.id : escena.value.ubicaciones[h.instanceId]?.estanteriaId)
 }
@@ -469,6 +503,7 @@ function alSoltar(e: PointerEvent) {
   puntero.set(((e.clientX - caja.left) / caja.width) * 2 - 1, -((e.clientY - caja.top) / caja.height) * 2 + 1)
   rayo.setFromCamera(puntero, camara)
   const golpe = impacto()
+  if (props.elegir) { elegirCon(golpe); return }
   if (golpe?.object === cajas && golpe.instanceId !== undefined) {
     const u = escena.value.ubicaciones[golpe.instanceId]!
     resaltar(golpe.instanceId)
@@ -487,6 +522,32 @@ function alSoltar(e: PointerEvent) {
   } else {
     resaltar(-1)
     elegida.value = null
+  }
+}
+
+/** Modo elegir: el mueble tocado (con la ubicación, si se le acertó a una caja), o la zona o el sector del piso. */
+function elegirCon(golpe: ReturnType<typeof impacto>) {
+  const id = (codigo: string | null | undefined) => (codigo && props.idDe?.(codigo)) || null
+  if (golpe?.object === cajas && golpe.instanceId !== undefined) {
+    const u = escena.value.ubicaciones[golpe.instanceId]!
+    resaltar(golpe.instanceId)
+    mostrarUbicacion(u)
+    emit('elegirMueble', u.estanteriaId, id(u.codigo))
+  } else if (golpe?.object === tablas && golpe.instanceId !== undefined) {
+    const parte = partes[golpe.instanceId]!
+    const u = parte.codigo ? escena.value.porCodigo.get(parte.codigo) : undefined
+    resaltar(u ? escena.value.ubicaciones.indexOf(u) : -1)
+    if (u) mostrarUbicacion(u)
+    else mostrarMueble(parte.id)
+    emit('elegirMueble', parte.id, id(u?.codigo))
+  } else if (golpe?.object.userData.zona) {
+    const z = props.documento.zonas.find((x) => x.id === golpe.object.userData.zona)
+    const ubicacion = id(z?.codigo)
+    if (z && ubicacion) { mostrarZona(z); emit('elegirUbicacion', ubicacion) }
+  } else if (golpe?.object.userData.sector) {
+    const s = props.documento.sectores.find((x) => x.id === golpe.object.userData.sector)
+    const ubicacion = id(s?.codigo)
+    if (s && ubicacion) { mostrarZona(s); emit('elegirUbicacion', ubicacion) }
   }
 }
 
@@ -565,7 +626,8 @@ watch(() => props.documento, () => {
   }, 60)
 }, { deep: true })
 watch(() => props.seleccion, (id) => marcarEstanteria(id))
-watch(() => props.resaltados, () => aplicarResaltados(true), { deep: true })
+// Eligiendo, la cámara se queda donde la dejó la persona: marcar lo elegido no la mueve.
+watch(() => props.resaltados, () => aplicarResaltados(!props.elegir), { deep: true })
 
 onBeforeUnmount(() => {
   window.clearTimeout(espera)
@@ -593,10 +655,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="vista3d" :data-resaltadas="pintadas.join(' ')">
+  <!-- Eligiendo, tocar el 3D no le saca el foco al campo de la pistola. -->
+  <div class="vista3d" :class="{ elegir }" :data-resaltadas="pintadas.join(' ')" @mousedown="elegir && $event.preventDefault()">
     <div ref="contenedor" class="lienzo3d" :class="{ oculto: sinWebGL }" />
     <template v-if="!sinWebGL">
-      <form class="buscador" role="search" @submit.prevent="buscarCodigo">
+      <form v-if="!elegir" class="buscador" role="search" @submit.prevent="buscarCodigo">
         <label for="b3d-codigo" class="oculto-visual">Ubicación a buscar</label>
         <input id="b3d-codigo" v-model="buscado" class="p-inputtext" placeholder="Escribí o escaneá un código" autocomplete="off" autocapitalize="characters" enterkeyhint="search" />
         <span v-if="noEncontrado" class="no-encontrado" role="status">{{ noEncontrado }}</span>
@@ -619,7 +682,7 @@ onBeforeUnmount(() => {
         </div>
         <span v-for="(d, i) in elegida.detalle" :key="i">{{ d }}</span>
       </div>
-      <p class="ayuda">Arrastrá el fondo para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
+      <p class="ayuda"><template v-if="elegir">Tocá un mueble para abrir su frente, o el piso de una zona o un sector. </template>Arrastrá el fondo para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
     </template>
     <slot v-else name="sin-webgl" />
   </div>
@@ -633,6 +696,7 @@ onBeforeUnmount(() => {
 .buscador { position: absolute; top: .6rem; left: .6rem; display: grid; gap: .3rem; width: min(20rem, calc(100% - 1.2rem)); }
 .buscador input { width: 100%; font: inherit; padding: .5rem .7rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; box-shadow: 0 1px 3px #0002; }
 .no-encontrado { background: #ffebee; color: #b71c1c; padding: .3rem .55rem; border-radius: 6px; font-size: .88rem; }
+.elegir .camaras { max-width: calc(100% - 1.2rem); }
 .camaras { position: absolute; top: .6rem; right: .6rem; display: flex; flex-wrap: wrap; justify-content: end; gap: .3rem; max-width: calc(100% - min(21rem, 48%)); }
 .caras { display: flex; gap: .4rem; margin: .25rem 0; }
 .caras button, .camaras button, .camaras select { font: inherit; font-size: .9rem; padding: .4rem .65rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: var(--tinta); cursor: pointer; box-shadow: 0 1px 3px #0002; }

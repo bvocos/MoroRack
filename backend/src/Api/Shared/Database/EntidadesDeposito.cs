@@ -94,7 +94,8 @@ public sealed class Estanteria : Entidad
     public override string Etiqueta => CodigosUbicacion.DeEstanteria(Pasillo, Numero);
 }
 
-public enum TipoZona { Recepcion, Embalaje, Cuarentena, Salon }
+/// <summary><c>Piso</c>: piso o pallet. <c>Sector</c>: la ubicación propia de un sector (ver <see cref="Zona.SectorId"/>).</summary>
+public enum TipoZona { Recepcion, Embalaje, Cuarentena, Salon, Piso, Sector }
 
 /// <summary>Un lugar del piso que no es una estantería, con su propio código escaneable. Al quitarla queda inactiva.</summary>
 public sealed class Zona : Entidad
@@ -108,8 +109,13 @@ public sealed class Zona : Entidad
     public double Largo { get; set; }
     public double Rotacion { get; set; }
     public bool Activa { get; set; } = true;
+    /// <summary>
+    /// Si es la ubicación de un sector: para guardar «en el sector» sin un estante exacto. No se dibuja como zona; el plano la
+    /// sincroniza con su sector (nombre, medidas y giro) y queda inactiva si se quita el sector.
+    /// </summary>
+    public Guid? SectorId { get; set; }
 
-    public override string Etiqueta => $"Zona {Nombre}";
+    public override string Etiqueta => SectorId is null ? $"Zona {Nombre}" : $"Sector {Nombre}";
 }
 
 /// <summary>

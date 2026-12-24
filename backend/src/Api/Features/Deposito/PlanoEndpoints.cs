@@ -8,7 +8,8 @@ namespace Api.Features.Deposito;
 /// <param name="Contorno">La forma real, en orden. Null: el rectángulo de ancho por largo. Con contorno, ancho y largo salen de sus puntos.</param>
 public sealed record DatosPlano(string? Nombre, double Ancho, double Largo, double Alto, double CroquisEscala, double CroquisX, double CroquisY, double CroquisOpacidad,
     List<Punto>? Contorno = null, List<List<Punto>>? Exclusiones = null);
-public sealed record DatosSector(Guid Id, string? Nombre, string? Color, double X, double Y, double Ancho, double Largo, double Rotacion);
+/// <param name="Codigo">El de su ubicación (para guardar «en el sector»). Sin código se conserva el que tenía o se genera uno.</param>
+public sealed record DatosSector(Guid Id, string? Nombre, string? Color, double X, double Y, double Ancho, double Largo, double Rotacion, string? Codigo = null);
 public sealed record DatosEstanteria(Guid Id, int Pasillo, int Numero, double X, double Y, double Rotacion, double Ancho, double Profundidad, double Alto,
     int Niveles, int PosicionesPorNivel, Guid? SectorId, double? AnchoUtilCm = null, double? AlturaUtilCm = null,
     DistribucionRack? Distribucion = null, Mobiliario? Mueble = null);
@@ -63,10 +64,16 @@ public static class PlanoEndpoints
         grupo.MapGet("/ubicaciones", Ubicaciones).RequerirPermiso("deposito.ver");
     }
 
-    private static async Task<IResult> Leer(AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Leer(AppDbContext db, CancellationToken ct) => Results.Ok(await Documento(db, ct));
+
+    /// <summary>El plano como lo arma el editor. También lo usa el selector de ubicaciones de Stock.</summary>
+    internal static async Task<object> Documento(AppDbContext db, CancellationToken ct)
     {
         var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
-        return Results.Ok(new
+        // La ubicación de cada sector va como una zona propia, que no se dibuja: acá sólo aporta el código.
+        var codigosSectores = await db.Zonas.AsNoTracking().Where(z => z.SectorId != null)
+            .ToDictionaryAsync(z => z.SectorId!.Value, z => z.Codigo, ct);
+        return new
         {
             version = plano?.Version ?? 0,
             plano = plano is null ? null : new
@@ -83,14 +90,14 @@ public static class PlanoEndpoints
                 exclusiones = Perimetro.Leer(plano.Exclusiones),
             },
             croquis = plano?.CroquisTipo is null ? null : new { tipo = plano.CroquisTipo, anchoPx = plano.CroquisAnchoPx, altoPx = plano.CroquisAltoPx, huella = plano.CroquisHuella },
-            sectores = await db.Sectores.AsNoTracking().OrderBy(s => s.Nombre)
-                .Select(s => new DatosSector(s.Id, s.Nombre, s.Color, s.X, s.Y, s.Ancho, s.Largo, s.Rotacion)).ToListAsync(ct),
+            sectores = (await db.Sectores.AsNoTracking().OrderBy(s => s.Nombre).ToListAsync(ct))
+                .Select(s => new DatosSector(s.Id, s.Nombre, s.Color, s.X, s.Y, s.Ancho, s.Largo, s.Rotacion, codigosSectores.GetValueOrDefault(s.Id))).ToList(),
             estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).OrderBy(e => e.Pasillo).ThenBy(e => e.Numero)
                 .Select(e => new DatosEstanteria(e.Id, e.Pasillo, e.Numero, e.X, e.Y, e.Rotacion, e.Ancho, e.Profundidad, e.Alto, e.Niveles, e.PosicionesPorNivel, e.SectorId, e.AnchoUtilCm, e.AlturaUtilCm, DistribucionRack.Leer(e.DistribucionInterna), Mobiliario.Leer(e.ConfiguracionMueble)))
                 .ToListAsync(ct),
-            zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).OrderBy(z => z.Codigo)
+            zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa && z.SectorId == null && z.Tipo != TipoZona.Sector).OrderBy(z => z.Codigo)
                 .Select(z => new DatosZona(z.Id, z.Tipo, z.Nombre, z.Codigo, z.X, z.Y, z.Ancho, z.Largo, z.Rotacion)).ToListAsync(ct),
-        });
+        };
     }
 
     private static async Task<IResult> Ubicaciones(AppDbContext db, CancellationToken ct) =>
@@ -141,6 +148,8 @@ public static class PlanoEndpoints
             if (s.Color is null || !System.Text.RegularExpressions.Regex.IsMatch(s.Color, "^#[0-9a-fA-F]{6}$")) Error("sectores", $"El color del sector «{s.Nombre}» no es válido.");
             if (!Coordenada(s.X) || !Coordenada(s.Y) || !Medida(s.Ancho, MedidaMaxima) || !Medida(s.Largo, MedidaMaxima) || !double.IsFinite(s.Rotacion))
                 Error("sectores", $"Las medidas del sector «{s.Nombre}» no son válidas.");
+            if (s.Codigo?.Trim() is { Length: > 0 } codigoSector && CodigosUbicacion.ErrorCodigoZona(codigoSector.ToUpperInvariant()) is { } errorSector)
+                Error("sectores", $"Sector «{s.Nombre}»: {errorSector}");
         }
 
         if (estanterias.Count > MaximoEstanterias) Error("estanterias", $"Puede haber hasta {MaximoEstanterias} estanterías.");
@@ -189,16 +198,43 @@ public static class PlanoEndpoints
         foreach (var z in zonas)
         {
             if (z.Nombre?.Trim() is not { Length: > 0 and <= 50 }) Error("zonas", "Cada zona necesita un nombre de hasta 50 caracteres.");
-            if (!Enum.IsDefined(z.Tipo)) Error("zonas", $"La zona «{z.Nombre}» no tiene un tipo válido.");
+            if (!Enum.IsDefined(z.Tipo) || z.Tipo == TipoZona.Sector) Error("zonas", $"La zona «{z.Nombre}» no tiene un tipo válido.");
             if (CodigosUbicacion.ErrorCodigoZona(z.Codigo?.Trim() ?? "") is { } error) Error("zonas", error);
             if (!Coordenada(z.X) || !Coordenada(z.Y) || !Medida(z.Ancho, MedidaMaxima) || !Medida(z.Largo, MedidaMaxima) || !double.IsFinite(z.Rotacion))
                 Error("zonas", $"Las medidas de la zona «{z.Nombre}» no son válidas.");
         }
-        foreach (var repetida in zonas.GroupBy(z => z.Codigo?.Trim().ToUpperInvariant()).Where(g => g.Count() > 1))
-            Error("zonas", $"Hay {repetida.Count()} zonas con el código {repetida.Key}.");
+        // Los sectores y las zonas comparten códigos: los dos se escanean como una ubicación.
+        foreach (var repetida in zonas.Select(z => z.Codigo).Concat(sectores.Select(s => s.Codigo)).Select(c => c?.Trim().ToUpperInvariant())
+                     .Where(c => !string.IsNullOrEmpty(c)).GroupBy(c => c).Where(g => g.Count() > 1))
+            Error("zonas", $"Hay {repetida.Count()} zonas o sectores con el código {repetida.Key}.");
         return Cerrar();
 
         Dictionary<string, string[]> Cerrar() => errores.ToDictionary(e => e.Key, e => e.Value.ToArray());
+    }
+
+    /// <summary>
+    /// Cada sector tiene su ubicación: una zona que no se dibuja, con el nombre, las medidas y el giro del sector. Mover, girar
+    /// o renombrar el sector no cambia su Id ni su código (el stock sigue ahí). La de un sector quitado queda inactiva, y si
+    /// tiene mercadería el guardado se frena como con cualquier ubicación.
+    /// </summary>
+    private static void UbicacionesDeSectores(IEnumerable<DatosSector> sectores, List<Zona> zonas, IEnumerable<DatosZona> zonasPedidas, AppDbContext db)
+    {
+        var pedidos = sectores.ToList();
+        var propias = zonas.Where(z => z.SectorId != null || z.Tipo == TipoZona.Sector).ToList();
+        foreach (var z in propias.Where(z => z.Activa && (z.SectorId is not { } id || pedidos.All(s => s.Id != id)))) z.Activa = false;
+        // Lo que ya está tomado: los códigos de las zonas y los de los sectores que lo traen o lo conservan.
+        var usados = zonasPedidas.Select(z => z.Codigo!.Trim().ToUpperInvariant()).ToHashSet();
+        string? Conservado(DatosSector s) => s.Codigo?.Trim() is { Length: > 0 } c ? c.ToUpperInvariant() : propias.FirstOrDefault(z => z.SectorId == s.Id)?.Codigo;
+        foreach (var s in pedidos) if (Conservado(s) is { } c) usados.Add(c);
+        foreach (var s in pedidos)
+        {
+            var zona = propias.FirstOrDefault(z => z.SectorId == s.Id);
+            if (zona is null) { db.Add(zona = new Zona { SectorId = s.Id, Tipo = TipoZona.Sector }); zonas.Add(zona); }
+            zona.Codigo = Conservado(s) ?? CodigosUbicacion.DeSector(s.Nombre!, usados);
+            usados.Add(zona.Codigo);
+            (zona.Nombre, zona.Activa) = (s.Nombre!.Trim(), true);
+            (zona.X, zona.Y, zona.Ancho, zona.Largo, zona.Rotacion) = (s.X, s.Y, s.Ancho, s.Largo, Giro(s.Rotacion));
+        }
     }
 
     /// <summary>Giro entre 0 y 360, sin decimales de más.</summary>
@@ -272,7 +308,7 @@ public static class PlanoEndpoints
 
         var zonas = await db.Zonas.ToListAsync(ct);
         var pedidasZonas = (p.Zonas ?? []).ToDictionary(z => z.Id);
-        foreach (var quitada in zonas.Where(z => z.Activa && !pedidasZonas.ContainsKey(z.Id))) quitada.Activa = false;
+        foreach (var quitada in zonas.Where(z => z.Activa && z.SectorId == null && z.Tipo != TipoZona.Sector && !pedidasZonas.ContainsKey(z.Id))) quitada.Activa = false;
         foreach (var z in pedidasZonas.Values)
         {
             var zona = zonas.FirstOrDefault(x => x.Id == z.Id);
@@ -281,6 +317,7 @@ public static class PlanoEndpoints
             (zona.Tipo, zona.Nombre, zona.Codigo) = (z.Tipo, z.Nombre!.Trim(), z.Codigo!.Trim().ToUpperInvariant());
             (zona.X, zona.Y, zona.Ancho, zona.Largo, zona.Rotacion) = (z.X, z.Y, z.Ancho, z.Largo, Giro(z.Rotacion));
         }
+        UbicacionesDeSectores(pedidosSectores.Values, zonas, pedidasZonas.Values, db);
 
         var deseadas = estanterias.Where(e => e.Activa).SelectMany(CodigosUbicacion.DeEstanteria)
             .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);

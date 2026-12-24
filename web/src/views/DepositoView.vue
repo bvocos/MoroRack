@@ -432,7 +432,7 @@ function duplicar() {
     copiaE.y = libre.y
     if (!cambiar(d => d.estanterias.push(copiaE))) return
   } else if (actual.tipo === 'sector') {
-    cambiar((d) => d.sectores.push({ ...actual.pieza, id, nombre: `${actual.pieza.nombre} (copia)`, x: ajustar(actual.pieza.x + 0.5), y: ajustar(actual.pieza.y + 0.5) }))
+    cambiar((d) => d.sectores.push({ ...actual.pieza, id, codigo: null, nombre: `${actual.pieza.nombre} (copia)`, x: ajustar(actual.pieza.x + 0.5), y: ajustar(actual.pieza.y + 0.5) }))
   } else {
     const usados = new Set(doc.value!.zonas.map((z) => z.codigo))
     let codigo = `${actual.pieza.codigo}-2`
@@ -493,6 +493,12 @@ function texto<T extends object>(pieza: T, clave: keyof T, valor: string) {
 
 function codigoZona(z: Zona, valor: string) {
   texto(z, 'codigo', valor.trim().toUpperCase().replace(/\s+/g, '-'))
+}
+
+/** El código de la ubicación del sector (para guardar «en el sector»). Vacío: la API conserva el que tenía o genera uno. */
+function codigoSector(s: Sector, valor: string) {
+  const nuevo = valor.trim().toUpperCase().replace(/\s+/g, '-') || null
+  if ((s.codigo ?? null) !== nuevo) cambiar(() => { s.codigo = nuevo })
 }
 
 function sectorDe(e: Estanteria, id: string) {
@@ -1159,6 +1165,7 @@ const rangoCodigos = (e: Estanteria) => {
             <h2>Sector {{ elegido.pieza.nombre }}</h2>
             <fieldset :disabled="!editable" class="grilla-campos">
               <div class="campo ancho"><label for="s-nombre">Nombre</label><InputText id="s-nombre" maxlength="50" :model-value="elegido.pieza.nombre" @change="texto(elegido.pieza, 'nombre', ($event.target as HTMLInputElement).value.trim() || elegido.pieza.nombre)" /></div>
+              <div class="campo ancho"><label for="s-codigo">Código para guardar en el sector</label><InputText id="s-codigo" maxlength="20" autocapitalize="characters" placeholder="Se genera al guardar" :model-value="elegido.pieza.codigo ?? ''" @change="codigoSector(elegido.pieza, ($event.target as HTMLInputElement).value)" /></div>
               <div class="campo"><label for="s-color">Color</label><input id="s-color" type="color" class="color" :value="elegido.pieza.color" @change="texto(elegido.pieza, 'color', ($event.target as HTMLInputElement).value)" /></div>
               <div class="campo"><label for="s-giro">Giro (°)</label><InputText id="s-giro" inputmode="decimal" :model-value="fmt(elegido.pieza.rotacion)" @change="campo(elegido.pieza, 'rotacion', ($event.target as HTMLInputElement).value)" /></div>
               <div class="campo"><label for="s-ancho">Ancho (m)</label><InputText id="s-ancho" inputmode="decimal" :model-value="fmt(elegido.pieza.ancho)" @change="campo(elegido.pieza, 'ancho', ($event.target as HTMLInputElement).value, { grilla: true, minimo: 0.1 })" /></div>

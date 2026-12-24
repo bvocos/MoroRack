@@ -65,3 +65,53 @@ export function retener(page: Page, patron: string | RegExp | ((url: URL) => boo
 
 /** El POST de movimientos (sin el GET de «lo último», que va a la misma ruta con parámetros). */
 export const esPostMovimientos = (u: URL) => u.pathname.endsWith('/api/stock/movimientos') && u.search === ''
+
+// ——— El selector de ubicación (Stock) ———
+
+export const selector = (page: Page) => page.locator('[data-prueba="selector"]')
+
+/** Abre el plano del selector si está cerrado (en el celular arranca cerrado). */
+export async function abrirPlano(page: Page) {
+  const boton = selector(page).locator('[data-prueba="abrir-plano"]')
+  if ((await boton.getAttribute('aria-expanded')) !== 'true') await boton.click()
+  await expect(boton).toHaveAttribute('aria-expanded', 'true')
+}
+
+/** Elige ver el plano en 3D o como lista (queda guardado en el navegador). */
+export async function vistaDelPlano(page: Page, vista: '3D' | 'Lista') {
+  await abrirPlano(page)
+  await selector(page).getByRole('button', { name: vista, exact: true }).click()
+  if (vista === '3D') await expect(selector(page).locator('canvas')).toBeVisible()
+  else await expect(selector(page).locator('[data-prueba="lista-lugares"]')).toBeVisible()
+}
+
+/**
+ * Toca un punto del plano (metros; z, la altura) en el 3D chico del selector, como con el dedo o el mouse. La cámara puede
+ * estar todavía acomodándose: se repite hasta que pase `luego`, que verifica lo que se tenía que abrir o elegir.
+ */
+export async function tocarEn3D(page: Page, punto: { x: number; y: number }, z: number, luego: () => Promise<void>) {
+  const lienzo = selector(page).locator('canvas')
+  await expect(lienzo).toBeVisible()
+  await lienzo.scrollIntoViewIfNeeded()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __vista3d?: { dibujos: number } }).__vista3d?.dibujos ?? 0)).toBeGreaterThan(0)
+  await expect(async () => {
+    const p = await page.evaluate(([x, y, alto]) =>
+      (window as unknown as { __vista3d: { pantalla: (x: number, y: number, z: number) => { x: number; y: number } | null } }).__vista3d.pantalla(x, y, alto),
+    [punto.x, punto.y, z] as const)
+    expect(p).not.toBeNull()
+    await page.mouse.click(p!.x, p!.y)
+    await luego()
+  }).toPass({ timeout: 20_000 })
+}
+
+/** El frente abierto en el selector y uno de sus lugares. */
+export const frente = (page: Page) => selector(page).locator('[data-prueba="frente"]')
+export const lugarDelFrente = (page: Page, codigo: string) => frente(page).locator(`[data-prueba="lugar"][data-codigo="${codigo}"]`)
+
+/** «Guardás en …», «Sale de …»: lo elegido como ubicación del paso. */
+export const destino = (page: Page) => page.locator('.lector .lugares .lugar').last().locator('b')
+
+// ——— La carga inicial ———
+
+export const carga = (page: Page) => page.locator('[data-prueba="carga"]')
+export const filaDe = (page: Page, sku: string) => carga(page).locator(`[data-prueba="fila"][data-codigo="${sku}"]`)

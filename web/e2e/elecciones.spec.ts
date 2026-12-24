@@ -35,38 +35,19 @@ test.describe('elegir variante', () => {
   })
 })
 
-test.describe('otro artículo en la gaveta', () => {
-  test('el armador no puede mezclar', async ({ browser }) => {
+test.describe('productos distintos en la misma gaveta', () => {
+  test.use({ storageState: sesionDe('armador') })
+
+  test('se guardan sin preguntar y la gaveta muestra los dos', async ({ page }) => {
     const api = await apiDe('armador')
     await guardarPorApi(api, 'P01-E02-N03-C01', '7790000102700', 1)
-    const page = await (await browser.newContext({ storageState: sesionDe('armador') })).newPage()
     await irAStock(page, 'guardar')
     await enUbicacion(page, 'P01-E02-N03-C01')
     await escanear(page, '7790000102800')
-    await expect(aviso(page)).toHaveText('P01-E02-N03-C01 ya tiene otro artículo: va uno solo por gaveta.')
+    await expect(aviso(page)).toHaveText('Guardaste 1 × BP1028. En P01-E02-N03-C01 quedan 1.')
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    expect(await saldo(api, 'P01-E02-N03-C01', '7790000102800')).toBe(0)
-  })
-
-  test('el encargado guarda igual, y mientras se registra no toma lecturas nuevas', async ({ browser }) => {
-    const api = await apiDe('encargado')
-    await guardarPorApi(api, 'P01-E02-N03-C02', '7790000102700', 1)
-    const page = await (await browser.newContext({ storageState: sesionDe('encargado') })).newPage()
-    await irAStock(page, 'guardar')
-    await enUbicacion(page, 'P01-E02-N03-C02')
-    await escanear(page, '7790000102800')
-    const dialogo = page.getByRole('dialog', { name: 'La gaveta ya tiene otro artículo' })
-    await expect(dialogo).toContainText('1 × BP1027')
-
-    const lento = retener(page, esPostMovimientos)
-    await dialogo.getByRole('button', { name: 'Guardar igual' }).click()
-    await expect(dialogo).toBeHidden()
-    await escanear(page, PELOTAS)
-    await expect(avisoCola(page)).toHaveText(`Se está registrando lo que elegiste. La lectura «${PELOTAS}» no se tomó: repetila.`)
-    lento.soltar()
-    await expect(aviso(page)).toHaveText('Guardaste 1 × BP1028. En P01-E02-N03-C02 quedan 1.')
-    await expect(page.locator('.recientes li').first()).toContainText('con otro artículo en la gaveta')
-    expect(await saldo(api, 'P01-E02-N03-C02', PELOTAS)).toBe(0)
+    expect(await saldo(api, 'P01-E02-N03-C01', '7790000102700')).toBe(1)
+    expect(await saldo(api, 'P01-E02-N03-C01', '7790000102800')).toBe(1)
   })
 })
 

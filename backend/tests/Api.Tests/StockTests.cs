@@ -16,7 +16,7 @@ public sealed class StockTests : IAsyncLifetime
 {
     private const string Provisoria = "Provisoria-123";
     private static readonly Guid SectorTenis = Guid.Parse("00000000-0000-0000-0000-00000000a001");
-    private static readonly Guid Rack = Guid.NewGuid(), Modular = Guid.NewGuid(), Cajones = Guid.NewGuid(), Mesa = Guid.NewGuid(), Zona = Guid.NewGuid();
+    private static readonly Guid Rack = Guid.NewGuid(), Modular = Guid.NewGuid(), Cajones = Guid.NewGuid(), Mesa = Guid.NewGuid(), Zona = Guid.NewGuid(), Pallet = Guid.NewGuid();
 
     private readonly BasePrueba datos = new();
     private ApiPrueba api = null!;
@@ -59,7 +59,7 @@ public sealed class StockTests : IAsyncLifetime
 
     // ——— El plano de prueba: un rack, un modular, un mueble de cajones, una mesa y una zona ———
 
-    private static object Pieza(Guid id, int numero, int niveles, int posiciones, object? mueble, int pasillo = 1) => new
+    private static object Pieza(Guid id, int numero, int niveles, int posiciones, object? mueble, int pasillo = 1, bool conSector = true) => new
     {
         id,
         pasillo,
@@ -72,11 +72,12 @@ public sealed class StockTests : IAsyncLifetime
         profundidad = 0.6,
         niveles,
         posicionesPorNivel = posiciones,
-        sectorId = SectorTenis,
+        sectorId = conSector ? SectorTenis : (Guid?)null,
         mueble,
     };
 
-    private static object Plano(int nivelesRack = 3, int pasilloRack = 1, int nivelesCajones = 2, string codigoZona = "CUARENTENA", object? rack = null) => new
+    private static object Plano(int nivelesRack = 3, int pasilloRack = 1, int nivelesCajones = 2, string codigoZona = "CUARENTENA", object? rack = null,
+        bool conSector = true, bool conPallet = true, string nombreSector = "Tenis", double xSector = 5, string? codigoSector = null) => new
     {
         nombre = "Depósito",
         ancho = 20,
@@ -86,15 +87,16 @@ public sealed class StockTests : IAsyncLifetime
         croquisX = 0,
         croquisY = 0,
         croquisOpacidad = 0.5,
-        sectores = new[] { new { id = SectorTenis, nombre = "Tenis", color = "#2e7d32", x = 5, y = 5, ancho = 6, largo = 4, rotacion = 0 } },
+        sectores = conSector ? new object[] { new { id = SectorTenis, nombre = nombreSector, color = "#2e7d32", x = xSector, y = 5, ancho = 6, largo = 4, rotacion = 0, codigo = codigoSector } } : [],
         estanterias = new[]
         {
-            Pieza(Rack, 1, nivelesRack, 1, rack, pasilloRack),
-            Pieza(Modular, 2, 2, 3, new { tipo = "Modular" }),
-            Pieza(Cajones, 3, nivelesCajones, 2, new { tipo = "Cajones", mostrarCajones = true }),
-            Pieza(Mesa, 4, 0, 0, new { tipo = "Mesa", colorSuperficie = "#1745ac", estanteInferior = false }),
+            Pieza(Rack, 1, nivelesRack, 1, rack, pasilloRack, conSector),
+            Pieza(Modular, 2, 2, 3, new { tipo = "Modular" }, conSector: conSector),
+            Pieza(Cajones, 3, nivelesCajones, 2, new { tipo = "Cajones", mostrarCajones = true }, conSector: conSector),
+            Pieza(Mesa, 4, 0, 0, new { tipo = "Mesa", colorSuperficie = "#1745ac", estanteInferior = false }, conSector: conSector),
         },
-        zonas = new[] { new { id = Zona, tipo = "Cuarentena", nombre = "Cuarentena", codigo = codigoZona, x = 17, y = 9, ancho = 2, largo = 2, rotacion = 0 } },
+        zonas = new object[] { new { id = Zona, tipo = "Cuarentena", nombre = "Cuarentena", codigo = codigoZona, x = 17, y = 9, ancho = 2, largo = 2, rotacion = 0 } }
+            .Concat(conPallet ? [(object)new { id = Pallet, tipo = "Piso", nombre = "Pallet 1", codigo = "PALLET-1", x = 17, y = 5, ancho = 1.2, largo = 1, rotacion = 0 }] : []).ToArray(),
     };
 
     [Fact]
@@ -240,20 +242,20 @@ public sealed class StockTests : IAsyncLifetime
 
     // ——— Movimientos ———
 
-    private Task<HttpResponseMessage> Mover(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false, Guid? idLectura = null) =>
+    private Task<HttpResponseMessage> Mover(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, Guid? idLectura = null, decimal? faltaVista = null) =>
         c.PostAsJsonAsync("/api/stock/movimientos", new
         {
             articuloId = articulos[articulo],
             cantidad,
             desdeId = desde is null ? (Guid?)null : lugares[desde],
             haciaId = hacia is null ? (Guid?)null : lugares[hacia],
-            otroArticulo,
             idLectura,
+            faltaVista,
         });
 
-    private async Task<long> MoverBien(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, bool otroArticulo = false, Guid? idLectura = null)
+    private async Task<long> MoverBien(HttpClient c, string articulo, decimal cantidad, string? desde, string? hacia, Guid? idLectura = null)
     {
-        var r = await Mover(c, articulo, cantidad, desde, hacia, otroArticulo, idLectura);
+        var r = await Mover(c, articulo, cantidad, desde, hacia, idLectura);
         Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
         return (await Cuerpo(r)).GetProperty("id").GetInt64();
     }
@@ -381,70 +383,270 @@ public sealed class StockTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Va_un_solo_articulo_por_gaveta_salvo_con_permiso_y_queda_registrado()
+    public async Task Se_guardan_productos_distintos_en_el_mismo_lugar_sin_aviso()
     {
         if (!datos.Disponible) return;
         var armador = await Persona("armador-gav", "armador");
-        var encargado = await Persona("encargado-gav", "encargado");
-        await MoverBien(armador, "JO002-41.5", 2, null, "P01-E02-N01-C01");
-        // Mismo artículo: suma sin problema.
-        await MoverBien(armador, "JO002-41.5", 1, null, "P01-E02-N01-C01");
+        const string gaveta = "P01-E02-N01-C01";
+        await MoverBien(armador, "JO002-41.5", 2, null, gaveta);
+        await MoverBien(armador, "JO002-42", 1, null, gaveta);
+        await MoverBien(armador, "ULTRA102", 1, null, gaveta);
+        await MoverBien(armador, "PELOTAS", 3, null, "P01-E01-N01");
+        await MoverBien(armador, "PELOTAS", 1, "P01-E01-N01", gaveta);
+        Assert.Equal(new Dictionary<Guid, decimal>
+        {
+            [articulos["JO002-41.5"]] = 2, [articulos["JO002-42"]] = 1, [articulos["ULTRA102"]] = 1, [articulos["PELOTAS"]] = 1,
+        }, await Contenido(gaveta));
 
-        var r = await Mover(armador, "JO002-42", 1, null, "P01-E02-N01-C01", otroArticulo: true);
-        Assert.Equal("otroArticulo", await Motivo(r));
-        var detalle = (await Cuerpo(r)).GetProperty("detalle");
-        Assert.False(detalle.GetProperty("puedeSaltear").GetBoolean());
-        Assert.Equal(3, detalle.GetProperty("contenido")[0].GetProperty("cantidad").GetDecimal());
-        Assert.True((await Cuerpo(await Mover(encargado, "JO002-42", 1, null, "P01-E02-N01-C01")))
-            .GetProperty("detalle").GetProperty("puedeSaltear").GetBoolean());
+        // Deshacer devuelve a donde estaba, aunque ahí haya otros productos.
+        var retiro = await MoverBien(armador, "JO002-42", 1, gaveta, null);
+        Assert.True((await armador.PostAsync($"/api/stock/movimientos/{retiro}/deshacer", null)).IsSuccessStatusCode);
+        Assert.Equal(1, await Saldo(gaveta, "JO002-42"));
 
-        await MoverBien(encargado, "JO002-42", 1, null, "P01-E02-N01-C01", otroArticulo: true);
-        Assert.Equal(2, (await Contenido("P01-E02-N01-C01")).Count);
-        var historial = await encargado.GetFromJsonAsync<JsonElement[]>($"/api/stock/movimientos?ubicacionId={lugares["P01-E02-N01-C01"]}");
-        Assert.True(historial![0].GetProperty("otroArticuloEnLaGaveta").GetBoolean());
+        var historial = await armador.GetFromJsonAsync<JsonElement[]>($"/api/stock/movimientos?ubicacionId={lugares[gaveta]}");
+        Assert.All(historial!, m => Assert.False(m.GetProperty("otroArticuloEnLaGaveta").GetBoolean()));
         await using var alcance = api.Services.CreateAsyncScope();
-        var auditoria = await alcance.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria.AsNoTracking()
-            .SingleAsync(a => a.Accion == "Otro artículo en la gaveta");
-        Assert.Equal("encargado-gav", auditoria.Usuario);
-        Assert.Contains("JO002", auditoria.Descripcion);
-
-        // Mover también respeta la regla; en una zona se mezcla sin problema.
-        Assert.Equal("otroArticulo", await Motivo(await Mover(armador, "ULTRA102", 1, null, "P01-E02-N01-C01")));
-        await MoverBien(armador, "ULTRA102", 1, null, "CUARENTENA");
-        await MoverBien(armador, "PELOTAS", 1, null, "CUARENTENA");
-        await MoverBien(armador, "JO002-41.5", 1, "P01-E02-N01-C01", "CUARENTENA");
-        Assert.Equal(3, (await Contenido("CUARENTENA")).Count);
+        Assert.False(await alcance.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria.AnyAsync(r => r.Accion == "Otro artículo en la gaveta"));
+        // El permiso para mezclar ya no existe.
+        var opciones = await admin.GetStringAsync("/api/usuarios/opciones");
+        Assert.DoesNotContain("stock.mezclar", opciones);
     }
 
     [Fact]
-    public async Task Deshacer_devuelve_a_una_gaveta_mezclada_sin_permiso_de_mezclar_y_queda_registrado()
+    public async Task Se_guarda_en_un_sector_y_en_el_piso_y_mover_o_renombrar_el_sector_no_cambia_el_stock()
     {
         if (!datos.Disponible) return;
-        var armador = await Persona("armador-mezcla", "armador");
-        var encargado = await Persona("encargado-mezcla", "encargado");
-        await MoverBien(encargado, "JO002-41.5", 2, null, "P01-E02-N02-C01");
-        await MoverBien(encargado, "JO002-42", 1, null, "P01-E02-N02-C01", otroArticulo: true);
+        // El sector del plano tiene su ubicación, con código sacado del nombre; el pallet es una zona de tipo piso.
+        var sector = await admin.GetFromJsonAsync<JsonElement>("/api/stock/lectura?codigo=sec-tenis");
+        Assert.Equal("ubicacion", sector.GetProperty("tipo").GetString());
+        Assert.Equal("sector", sector.GetProperty("ubicacion").GetProperty("tipo").GetString());
+        Assert.Equal(SectorTenis, sector.GetProperty("ubicacion").GetProperty("sectorId").GetGuid());
+        var pallet = await admin.GetFromJsonAsync<JsonElement>("/api/stock/lectura?codigo=PALLET-1");
+        Assert.Equal("piso", pallet.GetProperty("ubicacion").GetProperty("tipo").GetString());
 
-        // El armador saca por error uno del 41.5: guardarlo de nuevo a mano está frenado (no tiene stock.mezclar), deshacer no.
-        var retiro = await MoverBien(armador, "JO002-41.5", 1, "P01-E02-N02-C01", null);
-        Assert.Equal("otroArticulo", await Motivo(await Mover(armador, "JO002-41.5", 1, null, "P01-E02-N02-C01")));
-        var deshacerRetiro = await armador.PostAsync($"/api/stock/movimientos/{retiro}/deshacer", null);
-        Assert.True(deshacerRetiro.IsSuccessStatusCode, await deshacerRetiro.Content.ReadAsStringAsync());
-        Assert.True((await Cuerpo(deshacerRetiro)).GetProperty("otroArticuloEnLaGaveta").GetBoolean());
+        await MoverBien(admin, "PELOTAS", 4, null, "SEC-TENIS");
+        await MoverBien(admin, "ULTRA102", 2, null, "SEC-TENIS");
+        await MoverBien(admin, "JO002-42", 6, null, "PALLET-1");
+        await MoverBien(admin, "PELOTAS", 1, "SEC-TENIS", "PALLET-1");
+        Assert.Equal(3, await Saldo("SEC-TENIS", "PELOTAS"));
+        Assert.Equal(2, (await Contenido("PALLET-1")).Count);
 
-        // Lo mismo con un traslado: el 42 vuelve de la zona a la gaveta.
-        var traslado = await MoverBien(armador, "JO002-42", 1, "P01-E02-N02-C01", "CUARENTENA");
-        Assert.Equal("otroArticulo", await Motivo(await Mover(armador, "JO002-42", 1, "CUARENTENA", "P01-E02-N02-C01")));
-        var deshacerTraslado = await armador.PostAsync($"/api/stock/movimientos/{traslado}/deshacer", null);
-        Assert.True(deshacerTraslado.IsSuccessStatusCode, await deshacerTraslado.Content.ReadAsStringAsync());
-        Assert.True((await Cuerpo(deshacerTraslado)).GetProperty("otroArticuloEnLaGaveta").GetBoolean());
-        Assert.Equal(new Dictionary<Guid, decimal> { [articulos["JO002-41.5"]] = 2, [articulos["JO002-42"]] = 1 }, await Contenido("P01-E02-N02-C01"));
+        // Mover y renombrar el sector: misma ubicación, mismo código, mismo stock. El plano lo devuelve con su código.
+        var id = lugares["SEC-TENIS"];
+        version = await GuardarBien(Plano(nombreSector: "Calzado", xSector: 6), confirmar: false);
+        var ahora = await Activas();
+        Assert.Equal(id, ahora["SEC-TENIS"]);
+        Assert.Equal(3, await Saldo("SEC-TENIS", "PELOTAS"));
+        var plano = await admin.GetFromJsonAsync<JsonElement>("/api/deposito");
+        Assert.Equal("SEC-TENIS", plano.GetProperty("sectores")[0].GetProperty("codigo").GetString());
+        // La zona del sector no se dibuja como zona.
+        Assert.DoesNotContain(plano.GetProperty("zonas").EnumerateArray(), z => z.GetProperty("codigo").GetString() == "SEC-TENIS");
+        Assert.Contains("Calzado", (await admin.GetFromJsonAsync<JsonElement>($"/api/stock/ubicaciones/{id}")).GetProperty("ubicacion").GetProperty("descripcion").GetString());
 
+        // El código se puede cambiar, como el de una zona; con stock, pide confirmación y el stock sigue en la misma ubicación.
+        Assert.Equal("reimprimir", await Motivo(await GuardarPlano(Plano(nombreSector: "Calzado", xSector: 6, codigoSector: "CALZADO"), false)));
+        version = await GuardarBien(Plano(nombreSector: "Calzado", xSector: 6, codigoSector: "CALZADO"), confirmar: true);
+        lugares = await Activas();
+        Assert.Equal(id, lugares["CALZADO"]);
+        // No puede repetir el código de una zona.
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(Plano(codigoSector: "CUARENTENA"), true)).StatusCode);
+
+        // La ubicación fija puede ser un sector o un piso.
+        var fija = await admin.PutAsJsonAsync($"/api/stock/articulos/{articulos["PELOTAS"]}/configuracion", new { ubicacionFijaId = lugares["PALLET-1"], noSeGuarda = false });
+        Assert.Equal(HttpStatusCode.OK, fija.StatusCode);
+    }
+
+    [Fact]
+    public async Task Quitar_un_sector_o_una_zona_con_stock_se_frena_y_vacios_se_quitan()
+    {
+        if (!datos.Disponible) return;
+        await MoverBien(admin, "PELOTAS", 2, null, "SEC-TENIS");
+        await MoverBien(admin, "ULTRA102", 1, null, "PALLET-1");
+        var sinSector = await GuardarPlano(Plano(conSector: false), confirmar: true);
+        Assert.Equal("stock", await Motivo(sinSector));
+        Assert.Equal("SEC-TENIS", (await Cuerpo(sinSector)).GetProperty("stock")[0].GetProperty("codigo").GetString());
+        Assert.Equal("stock", await Motivo(await GuardarPlano(Plano(conPallet: false), confirmar: true)));
+        Assert.Contains("SEC-TENIS", (await Activas()).Keys);
+
+        // Vacíos, se quitan: la ubicación queda inactiva y su historial sigue.
+        await MoverBien(admin, "PELOTAS", 2, "SEC-TENIS", null);
+        await MoverBien(admin, "ULTRA102", 1, "PALLET-1", null);
+        version = await GuardarBien(Plano(conSector: false, conPallet: false), confirmar: true);
+        var activas = await Activas();
+        Assert.DoesNotContain("SEC-TENIS", activas.Keys);
+        Assert.DoesNotContain("PALLET-1", activas.Keys);
+        Assert.Equal("inactiva", (await admin.GetFromJsonAsync<JsonElement>("/api/stock/lectura?codigo=SEC-TENIS")).GetProperty("tipo").GetString());
+        var historial = await admin.GetFromJsonAsync<JsonElement[]>($"/api/stock/movimientos?ubicacionId={lugares["SEC-TENIS"]}");
+        Assert.Equal(2, historial!.Length);
+    }
+
+    /// <summary>Pone el stock de Dux de un artículo, como lo dejaría la sincronización.</summary>
+    private async Task Dux(string articulo, decimal? stock)
+    {
         await using var alcance = api.Services.CreateAsyncScope();
-        var auditoria = await alcance.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria.AsNoTracking()
-            .Where(a => a.Accion == "Otro artículo en la gaveta" && a.Usuario == "armador-mezcla").Select(a => a.Descripcion).ToListAsync();
-        Assert.Equal(2, auditoria.Count);
-        Assert.All(auditoria, d => Assert.EndsWith("(al deshacer)", d));
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Articulos.Where(a => a.Id == articulos[articulo]).ExecuteUpdateAsync(s => s.SetProperty(a => a.Stock, stock));
+    }
+
+    private async Task<JsonElement> Producto(string articulo) => await admin.GetFromJsonAsync<JsonElement>($"/api/stock/articulos/{articulos[articulo]}");
+
+    [Fact]
+    public async Task Local_se_calcula_con_Dux_lo_pagado_sin_retirar_y_lo_ubicado()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador-local", "armador");
+        var consulta = await Persona("consulta-local", "consulta");
+        var marcar = new { ids = new[] { articulos["PELOTAS"], articulos["ULTRA102"], articulos["JO002-42"] }, enLocal = true };
+        Assert.Equal(HttpStatusCode.Forbidden, (await consulta.PutAsJsonAsync("/api/stock/articulos/local", marcar)).StatusCode);
+        // Alcanza con poder mover mercadería, y se marcan varios a la vez.
+        var r = await armador.PutAsJsonAsync("/api/stock/articulos/local", marcar);
+        Assert.Equal(3, (await Cuerpo(r)).GetProperty("cambiados").GetInt32());
+
+        // Dux 10, ubicado 3: en el local hay 7.
+        await MoverBien(admin, "PELOTAS", 3, null, "P01-E01-N01");
+        var pelotas = await Producto("PELOTAS");
+        Assert.True(pelotas.GetProperty("articulo").GetProperty("enLocal").GetBoolean());
+        Assert.Equal(7m, pelotas.GetProperty("local").GetProperty("cantidad").GetDecimal());
+        Assert.Equal(0m, pelotas.GetProperty("falta").GetDecimal());
+
+        // Un pedido pagado sin retirar: Dux ya lo descontó (8), pero sigue acá. En el local siguen 7.
+        await Dux("PELOTAS", 8);
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Pedidos.Add(new Pedido
+            {
+                IdTiendaNube = 900, Numero = 900, EstadoTienda = "open", PagoTienda = "paid", Estado = EstadoPedido.PorPreparar,
+                Lineas = [new LineaPedido { IdTiendaNube = 1, Sku = "PEL-3", Nombre = "Pelotas", Cantidad = 2, Estado = EstadoLinea.Emparejada, ArticuloId = articulos["PELOTAS"] }],
+            });
+            await db.SaveChangesAsync();
+        }
+        pelotas = await Producto("PELOTAS");
+        Assert.Equal(7m, pelotas.GetProperty("local").GetProperty("cantidad").GetDecimal());
+        Assert.Equal(2m, pelotas.GetProperty("pendiente").GetDecimal());
+
+        // Ubicado de más: Local 0 y la diferencia como sobrante.
+        await Dux("ULTRA102", 1);
+        await MoverBien(admin, "ULTRA102", 3, null, "CUARENTENA");
+        var ultra = (await Producto("ULTRA102")).GetProperty("local");
+        Assert.Equal((0m, 2m), (ultra.GetProperty("cantidad").GetDecimal(), ultra.GetProperty("sobrante").GetDecimal()));
+
+        // Dux no informa stock: sin dato.
+        await Dux("JO002-42", null);
+        var jo = (await Producto("JO002-42")).GetProperty("local");
+        Assert.Equal(JsonValueKind.Null, jo.GetProperty("cantidad").ValueKind);
+        Assert.True(jo.GetProperty("sinDato").GetBoolean());
+
+        // Lo marcado Local no está «sin ubicar»: ni en la lista de la carga ni en la comparación.
+        var faltan = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?porPagina=100");
+        Assert.DoesNotContain(faltan.GetProperty("articulos").EnumerateArray(), x => x.GetProperty("articulo").GetProperty("enLocal").GetBoolean());
+        var comparacion = await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion");
+        Assert.DoesNotContain(comparacion.GetProperty("filas").EnumerateArray(), f => f.GetProperty("id").GetGuid() == articulos["PELOTAS"]);
+        var enLocal = await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion?tipo=local");
+        Assert.Equal(7m, enLocal.GetProperty("filas").EnumerateArray().Single(f => f.GetProperty("id").GetGuid() == articulos["PELOTAS"]).GetProperty("local").GetDecimal());
+
+        // «No se guarda» y «Local» no van juntos, para ningún lado; y queda en la auditoría.
+        var url = $"/api/stock/articulos/{articulos["JO002-42"]}/configuracion";
+        Assert.Equal("enLocal", await Motivo(await admin.PutAsJsonAsync(url, new { ubicacionFijaId = (Guid?)null, noSeGuarda = true })));
+        await armador.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["JO002-42"] }, enLocal = false });
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync(url, new { ubicacionFijaId = (Guid?)null, noSeGuarda = true })).StatusCode);
+        var omitidos = await Cuerpo(await armador.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["JO002-42"] }, enLocal = true }));
+        Assert.Equal((0, "JO002"), (omitidos.GetProperty("cambiados").GetInt32(), omitidos.GetProperty("omitidos")[0].GetProperty("codigo").GetString()));
+        await using var alcance2 = api.Services.CreateAsyncScope();
+        var auditoria = await alcance2.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria.AsNoTracking()
+            .Where(a => a.Entidad == "Articulo" && a.Usuario == "armador-local" && a.DetalleJson.Contains("EnLocal")).CountAsync();
+        Assert.Equal(4, auditoria);
+    }
+
+    [Fact]
+    public async Task La_lista_de_lo_que_falta_ubicar_busca_sin_acentos_ordena_pagina_y_muestra_el_avance()
+    {
+        if (!datos.Disponible) return;
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Articulos.Where(a => a.Id == articulos["ULTRA102"]).ExecuteUpdateAsync(s => s.SetProperty(a => a.Busqueda, "ultra102 paleta ultra chocolate"));
+            db.Articulos.Add(new Articulo { Codigo = "BOLSO", Nombre = "Bolso Pádel", Stock = 30, Busqueda = "bolso bolso padel" });
+            db.Articulos.Add(new Articulo { Codigo = "ENVIO", Nombre = "Envío", Stock = 50, NoSeGuarda = true, Busqueda = "envio" });
+            await db.SaveChangesAsync();
+        }
+        await MoverBien(admin, "PELOTAS", 4, null, "P01-E01-N01");
+        var lista = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?porPagina=2");
+        Assert.Equal(5, lista.GetProperty("total").GetInt32());
+        var primera = lista.GetProperty("articulos").EnumerateArray().ToList();
+        Assert.Equal(2, primera.Count);
+        // De lo que más falta a lo que menos: el bolso (30) primero.
+        Assert.Equal(("BOLSO", 30m), (primera[0].GetProperty("articulo").GetProperty("codigo").GetString(), primera[0].GetProperty("falta").GetDecimal()));
+        var ultima = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?porPagina=2&pagina=3");
+        Assert.Equal(("PEL-3", 6m), (ultima.GetProperty("articulos")[0].GetProperty("articulo").GetProperty("codigo").GetString(), ultima.GetProperty("articulos")[0].GetProperty("falta").GetDecimal()));
+        // Sin acentos: «padel» encuentra «Pádel»; lo que no se guarda no aparece.
+        var bolso = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?buscar=PADEL");
+        Assert.Equal("BOLSO", Assert.Single(bolso.GetProperty("articulos").EnumerateArray()).GetProperty("articulo").GetProperty("codigo").GetString());
+        Assert.Equal(0, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?buscar=envio")).GetProperty("total").GetInt32());
+        // La búsqueda muestra cada variante por separado, aunque no le falte nada.
+        await MoverBien(admin, "JO002-42", 10, null, "P01-E01-N02");
+        var talles = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?buscar=jo002&lista=todos&orden=codigo");
+        Assert.Equal([("41.5", 10m), ("42", 0m)], talles.GetProperty("articulos").EnumerateArray()
+            .Select(x => (x.GetProperty("articulo").GetProperty("talle").GetString(), x.GetProperty("falta").GetDecimal())));
+        var nombres = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?orden=nombre");
+        Assert.Equal("Artículo JO002", nombres.GetProperty("articulos")[0].GetProperty("articulo").GetProperty("nombre").GetString());
+
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["ULTRA102"] }, enLocal = true });
+        var avance = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga/avance");
+        Assert.Equal((2, 14m), (avance.GetProperty("ubicados").GetProperty("productos").GetInt32(), avance.GetProperty("ubicados").GetProperty("unidades").GetDecimal()));
+        Assert.Equal((1, 10m), (avance.GetProperty("enLocal").GetProperty("productos").GetInt32(), avance.GetProperty("enLocal").GetProperty("unidades").GetDecimal()));
+        Assert.Equal((3, 46m), (avance.GetProperty("porUbicar").GetProperty("productos").GetInt32(), avance.GetProperty("porUbicar").GetProperty("unidades").GetDecimal()));
+    }
+
+    [Fact]
+    public async Task Dos_personas_guardando_lo_que_falta_del_mismo_producto_no_lo_ubican_dos_veces()
+    {
+        if (!datos.Disponible) return;
+        var una = await Persona("recepcion-una", "recepcion");
+        var otra = await Persona("recepcion-otra", "recepcion");
+        // Las dos ven «Guardar 10» y lo tocan a la vez: sólo una guarda, la otra recibe lo que falta ahora.
+        var respuestas = await Task.WhenAll(
+            Mover(una, "PELOTAS", 10, null, "P01-E01-N01", faltaVista: 10),
+            Mover(otra, "PELOTAS", 10, null, "P01-E01-N02", faltaVista: 10));
+        Assert.Single(respuestas, x => x.IsSuccessStatusCode);
+        var rechazo = respuestas.Single(x => !x.IsSuccessStatusCode);
+        Assert.Equal("faltaCambio", await Motivo(rechazo));
+        Assert.Equal(0m, (await Cuerpo(rechazo)).GetProperty("detalle").GetProperty("falta").GetDecimal());
+        Assert.Equal(10m, (await Producto("PELOTAS")).GetProperty("ubicado").GetDecimal());
+
+        // Con la cantidad nueva, guarda. Guardar más de lo que dice Dux no se frena: se avisa con el sobrante.
+        await MoverBien(una, "ULTRA102", 4, null, "P01-E01-N01");
+        Assert.Equal("faltaCambio", await Motivo(await Mover(otra, "ULTRA102", 10, null, "P01-E01-N02", faltaVista: 10)));
+        var bien = await Cuerpo(await Mover(otra, "ULTRA102", 6, null, "P01-E01-N02", faltaVista: 6));
+        Assert.Equal(0m, bien.GetProperty("existencia").GetProperty("falta").GetDecimal());
+        var demas = await Cuerpo(await Mover(otra, "ULTRA102", 2, null, "P01-E01-N02"));
+        Assert.Equal(2m, demas.GetProperty("existencia").GetProperty("sobrante").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Quien_guarda_ve_el_plano_para_elegir_sin_poder_editarlo()
+    {
+        if (!datos.Disponible) return;
+        // Un armador al que se le quitó «deposito.ver»: igual elige la ubicación en el plano de Stock.
+        var r = await admin.PostAsJsonAsync("/api/usuarios", new { nombre = "sin-plano", nombreUsuario = "sin-plano", password = Provisoria, perfil = "armador", activo = true, ajustes = new Dictionary<string, bool> { ["deposito.ver"] = false } });
+        Assert.Equal(HttpStatusCode.Created, r.StatusCode);
+        var armador = await api.Sesion("sin-plano", Provisoria);
+        await MoverBien(admin, "PELOTAS", 2, null, "P01-E02-N02-C01");
+        var plano = await armador.GetFromJsonAsync<JsonElement>("/api/stock/plano");
+        Assert.Equal(4, plano.GetProperty("documento").GetProperty("estanterias").GetArrayLength());
+        var ubicaciones = plano.GetProperty("ubicaciones").EnumerateArray().ToList();
+        Assert.Equal(lugares.Count, ubicaciones.Count);
+        Assert.True(ubicaciones.Single(u => u.GetProperty("codigo").GetString() == "P01-E02-N02-C01").GetProperty("ocupada").GetBoolean());
+        Assert.Equal(SectorTenis, ubicaciones.Single(u => u.GetProperty("codigo").GetString() == "SEC-TENIS").GetProperty("sectorId").GetGuid());
+        var frente = await armador.GetFromJsonAsync<JsonElement[]>($"/api/stock/lugares?estanteriaId={Modular}");
+        Assert.Equal(6, frente!.Length);
+        Assert.Equal(2m, frente.Single(l => l.GetProperty("ubicacion").GetProperty("codigo").GetString() == "P01-E02-N02-C01").GetProperty("contenido")[0].GetProperty("cantidad").GetDecimal());
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.GetAsync("/api/deposito")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PutAsJsonAsync("/api/deposito", new { version })).StatusCode);
+        // Quien sólo consulta no lo pide.
+        var consulta = await Persona("consulta-plano", "consulta");
+        Assert.Equal(HttpStatusCode.Forbidden, (await consulta.GetAsync("/api/stock/plano")).StatusCode);
     }
 
     [Fact]
@@ -588,7 +790,8 @@ public sealed class StockTests : IAsyncLifetime
         async Task<HttpResponseMessage> Configurar(string articulo, string? fija, bool noSeGuarda = false) =>
             await encargado.PutAsJsonAsync($"/api/stock/articulos/{articulos[articulo]}/configuracion", new { ubicacionFijaId = fija is null ? (Guid?)null : lugares[fija], noSeGuarda });
 
-        Assert.Equal(HttpStatusCode.BadRequest, (await Configurar("JO002-41.5", "CUARENTENA")).StatusCode);
+        // Cualquier lugar sirve de ubicación fija, también una zona.
+        Assert.Equal(HttpStatusCode.OK, (await Configurar("JO002-41.5", "CUARENTENA")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Configurar("JO002-41.5", "P01-E03-N02-C01")).StatusCode);
         await MoverBien(admin, "JO002-41.5", 1, null, "P01-E01-N01");
         var producto = await admin.GetFromJsonAsync<JsonElement>($"/api/stock/articulos/{articulos["JO002-41.5"]}");

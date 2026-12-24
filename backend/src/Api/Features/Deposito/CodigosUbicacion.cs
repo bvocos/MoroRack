@@ -56,6 +56,25 @@ public static partial class CodigosUbicacion
 
     public static UbicacionDeseada DeZona(Zona z) => new(null, z.Id, null, null, z.Codigo);
 
+    /// <summary>
+    /// El código de un sector nuevo, sacado de su nombre: «Calzado» → <c>SEC-CALZADO</c>. Sin acentos, hasta 12 letras del
+    /// nombre y, si ya existe, <c>-2</c>, <c>-3</c>… Se puede cambiar en el editor, como el de una zona.
+    /// </summary>
+    public static string DeSector(string nombre, ISet<string> usados)
+    {
+        var sinAcentos = new string(nombre.Normalize(System.Text.NormalizationForm.FormD)
+            .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
+        var letras = NoAlfanumerico().Replace(sinAcentos.ToUpperInvariant(), "-").Trim('-');
+        if (letras.Length > 12) letras = letras[..12].TrimEnd('-');
+        var base_ = letras.Length > 0 ? $"SEC-{letras}" : "SECTOR";
+        var codigo = base_;
+        for (var n = 2; usados.Contains(codigo); n++) codigo = $"{base_}-{n}";
+        return codigo;
+    }
+
+    [GeneratedRegex("[^A-Z0-9]+")]
+    private static partial Regex NoAlfanumerico();
+
     /// <summary>Mayúsculas, números y guiones; empieza con letra o número. No puede parecerse a uno de estantería.</summary>
     public static string? ErrorCodigoZona(string codigo)
     {
