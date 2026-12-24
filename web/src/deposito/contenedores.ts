@@ -67,36 +67,43 @@ export function huecos(e:Estanteria):Hueco[] {
 }
 
 export function errorContenedores(lista:Contenedor[],espacios:Hueco[]) {
+  return problemasContenedores(lista,espacios).next().value?.texto ?? null
+}
+
+export function* problemasContenedores(lista:Contenedor[],espacios:Hueco[]): Generator<{texto:string; afectados:Contenedor[]},void> {
   const eps=1e-8
   const porClave=new Map(espacios.map(h=>[claveDestino(h.destino),h]))
   const grupos=new Map<string,Contenedor[]>()
-  const codigos=new Set<string>()
+  const codigos=new Map<string,Contenedor>()
   for(const c of lista){
     if(!/^[A-Z0-9][A-Z0-9-]{1,19}$/.test(c.codigo)||/^P\d{2}-E\d{2}/.test(c.codigo))
-      return 'Usá de 2 a 20 letras, números o guiones y evitá códigos de estantería.'
-    if(codigos.has(c.codigo)) return 'El código ya está en uso.'
-    codigos.add(c.codigo)
+      yield {texto:'Usá de 2 a 20 letras, números o guiones y evitá códigos de estantería.', afectados:[c]}
+    const previo=codigos.get(c.codigo)
+    if(previo) yield {texto:'El código ya está en uso.', afectados:[previo,c]}
+    else codigos.set(c.codigo,c)
     if(![c.ancho,c.alto,c.fondo,c.x,c.z].every(Number.isFinite)||Math.min(c.ancho,c.alto,c.fondo)<=0||Math.min(c.x,c.z)<0)
-      return 'Ingresá medidas positivas y coordenadas desde cero.'
+      yield {texto:'Ingresá medidas positivas y coordenadas desde cero.', afectados:[c]}
     if(!c.destino) continue
     const clave=claveDestino(c.destino)
     const h=porClave.get(clave)
-    if(!h) return 'Reubicá o retirá '+c.codigo+' antes de eliminar su nicho.'
+    if(!h) {
+      yield {texto:'Reubicá o retirá '+c.codigo+' antes de eliminar su nicho.', afectados:[c]}
+      continue
+    }
     if(c.x+c.ancho>h.ancho+eps||c.z+c.alto>h.alto+eps||c.fondo>h.fondo+eps)
-      return c.codigo+' excede las medidas de '+h.codigo+'.'
+      yield {texto:c.codigo+' excede las medidas de '+h.codigo+'.', afectados:[c]}
     if(!grupos.has(clave)) grupos.set(clave,[])
     grupos.get(clave)!.push(c)
   }
-  for(const grupo of grupos.values()) for(const c of grupo){
+  for(const grupo of grupos.values()) for(const [i,c] of grupo.entries()){
     let apoyo=c.z===0
-    for(const b of grupo){
+    for(const [j,b] of grupo.entries()){
       if(c.id===b.id) continue
-      if(c.x<b.x+b.ancho-eps && b.x<c.x+c.ancho-eps && c.z<b.z+b.alto-eps && b.z<c.z+c.alto-eps)
-        return c.codigo+' y '+b.codigo+' se superponen.'
+      if(i<j && c.x<b.x+b.ancho-eps && b.x<c.x+c.ancho-eps && c.z<b.z+b.alto-eps && b.z<c.z+c.alto-eps)
+        yield {texto:c.codigo+' y '+b.codigo+' se superponen.', afectados:[c,b]}
       if(c.apilable && b.apilable && b.z<c.z && Math.abs(c.z-b.z-b.alto)<=eps && c.x>=b.x-eps &&
         c.x+c.ancho<=b.x+b.ancho+eps && c.fondo<=b.fondo+eps) apoyo=true
     }
-    if(!apoyo) return c.codigo+' necesita apoyo completo. Ambos contenedores deben admitir apilamiento.'
+    if(!apoyo) yield {texto:c.codigo+' necesita apoyo completo. Ambos contenedores deben admitir apilamiento.', afectados:[c]}
   }
-  return null
 }

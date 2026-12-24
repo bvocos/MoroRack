@@ -1,14 +1,27 @@
 # MoroRack · Guía de trabajo
 
-## Reglas permanentes
+## Exploración mínima
 
-- Trabajá incrementalmente sobre la implementación existente. Aplicá Clean Code y SOLID, reutilizá componentes y evitá duplicaciones y refactorizaciones ajenas al pedido.
-- Aprovechá el contexto disponible. Localizá símbolos con búsquedas acotadas como `rg -n 'símbolo' ruta`. Leé solo los fragmentos y archivos pertinentes. Evitá recorridos completos, relecturas sin motivo y salidas largas.
+- Reutilizá el contexto de la sesión. Localizá primero el archivo, componente, clase o función pertinente con `rg` o `git grep` dentro del módulo afectado.
+- Empezá con un máximo orientativo de 5 archivos relevantes. Ampliá el alcance progresivamente solo si una dependencia técnica real lo exige para completar la tarea.
+- Leé solo los fragmentos necesarios. Evitá archivos completos si bastan fragmentos y no releas código sin cambios.
+- No explores módulos ajenos ni hagas búsquedas recursivas globales por defecto. Las auditorías generales requieren autorización expresa.
+- No cargues documentación completa, migraciones, dependencias, archivos generados, logs extensos ni archivos de bloqueo salvo necesidad concreta.
+
+## Implementación y pruebas
+
+- Aplicá el cambio mínimo de forma incremental con Clean Code y SOLID. Reutilizá componentes y funciones. Evitá duplicaciones y refactorizaciones no solicitadas.
+- Revisá solo el diff generado y las dependencias afectadas. Ejecutá [pruebas específicas](README.md#pruebas) sin repetir resultados aún válidos. Ampliá la cobertura ante riesgo real de regresión en contratos, persistencia o componentes compartidos.
+
+## Seguridad e integridad
+
 - Preservá datos, identificadores, códigos, ubicaciones, etiquetas, saldos e historial. Cambiá el esquema solo mediante migraciones EF Core versionadas y no destructivas.
 - Mantené Dux en solo lectura. Usá servicios simulados y bases aisladas para pruebas. Protegé credenciales y datos personales.
-- Probá primero el comportamiento modificado. Ampliá las pruebas si cambian contratos, persistencia o dependencias compartidas. Las órdenes están en [README, Pruebas](README.md#pruebas).
 - Trabajá localmente. Cada push o despliegue requiere autorización expresa para esa entrega.
-- Respondé en español rioplatense, con resultados breves, pruebas relevantes y pendientes concretos. Evitá informes repetidos.
+
+## Respuesta
+
+Respondé en español rioplatense. Informá únicamente cambios, pruebas, errores y pendientes en un máximo de 10 líneas, salvo que un problema requiera mayor explicación.
 
 ## Mapa de consulta
 

@@ -512,6 +512,53 @@ public sealed class StockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Progreso_parcial_conteos_y_reintentos_conservan_saldos()
+    {
+        if (!datos.Disponible) return;
+        var id=articulos["PELOTAS"];
+        var uno=lugares["P01-E01-N01"];
+        var dos=lugares["P01-E01-N02"];
+        var url=$"/api/stock/articulos/{id}";
+        async Task<JsonElement> Leer() => await admin.GetFromJsonAsync<JsonElement>(url);
+        var inicial=await Leer();
+        Assert.Equal(0,inicial.GetProperty("verificado").GetDecimal());
+        Assert.Equal(10,inicial.GetProperty("pendiente").GetDecimal());
+        var entrada=new {articuloId=id,cantidad=3,haciaId=uno,revisionStock=0,idLectura=Guid.NewGuid()};
+        (await admin.PostAsJsonAsync("/api/stock/movimientos",entrada)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync("/api/stock/movimientos",entrada)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/movimientos",
+            entrada with {idLectura=Guid.NewGuid()})).StatusCode);
+        var revision=(await Leer()).GetProperty("revisionStock").GetInt64();
+        var conteo=new {articuloId=id,ubicacionId=uno,cantidad=2,revisionStock=revision,idLectura=Guid.NewGuid()};
+        (await admin.PostAsJsonAsync("/api/stock/conteos",conteo)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync("/api/stock/conteos",conteo)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/conteos",conteo with {cantidad=4})).StatusCode);
+        await MoverBien(admin,"PELOTAS",2,null,"P01-E01-N02");
+        var parcial=await Leer();
+        Assert.Equal(2,parcial.GetProperty("verificado").GetDecimal());
+        Assert.Equal(2,parcial.GetProperty("sinVerificar").GetDecimal());
+        Assert.Equal(5,parcial.GetProperty("pendiente").GetDecimal());
+        Assert.Equal(-5,parcial.GetProperty("diferencia").GetDecimal());
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/conteos",conteo with {ubicacionId=dos,idLectura=Guid.NewGuid()})).StatusCode);
+        await MoverBien(admin,"PELOTAS",1,"P01-E01-N01","P01-E01-N02");
+        Assert.Equal(0,(await Leer()).GetProperty("verificado").GetDecimal());
+        var actual=(await Leer()).GetProperty("revisionStock").GetInt64();
+        var cero=conteo with {cantidad=0,revisionStock=actual,idLectura=Guid.NewGuid()};
+        Assert.Equal(HttpStatusCode.BadRequest,(await admin.PostAsJsonAsync("/api/stock/conteos",
+            new {cero.articuloId,cero.ubicacionId,cero.revisionStock,cero.idLectura})).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/conteos",
+            new {cero.articuloId,cero.ubicacionId,cero.cantidad,cero.revisionStock,cero.idLectura,sectorId=Guid.NewGuid()})).StatusCode);
+        (await admin.PostAsJsonAsync("/api/stock/conteos",cero)).EnsureSuccessStatusCode();
+        Assert.Equal(3,(await Leer()).GetProperty("sinVerificar").GetDecimal());
+        (await admin.PutAsJsonAsync(url+"/clasificacion",new {marca="Local",categoria="Deporte"})).EnsureSuccessStatusCode();
+        var pagina=await admin.GetFromJsonAsync<JsonElement>("/api/stock/progreso?marca=Local&categoria=Deporte&producto=pel-3");
+        Assert.Equal(5,pagina.GetProperty("filas")[0].GetProperty("ubicado").GetDecimal());
+        await using var scope=api.Services.CreateAsyncScope();
+        var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(2,await db.RegistrosAuditoria.CountAsync(r=>r.Accion=="Conteo físico" && r.EntidadId==id.ToString()));
+    }
+
+    [Fact]
     public async Task Una_lectura_repetida_por_un_corte_no_se_registra_dos_veces()
     {
         if (!datos.Disponible) return;

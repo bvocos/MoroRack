@@ -2,6 +2,11 @@ import { modulosConSilencio } from './code128'
 
 /** Una ubicación con lo que lleva su etiqueta, como la devuelve GET /api/deposito/etiquetas. */
 export interface Etiqueta {
+  padre?: string | null
+  nichoX?: number | null
+  nichoZ?: number | null
+  contenedorX?: number | null
+  contenedorZ?: number | null
   contenedor?: 'Cajon' | 'Contenedor' | null
   cara?: 'A' | 'B' | 'AB' | null
   pasilloB?: number | null
@@ -83,14 +88,29 @@ export function paginas<T>(lista: T[], f: Formato): T[][] {
   return hojas
 }
 
-export type Alcance = 'todas' | 'pasillo' | 'estanteria' | 'zona' | 'contenedores'
-export interface Filtro { alcance: Alcance; valor: string; soloPendientes: boolean }
+export type Alcance = 'todas' | 'pasillo' | 'estanteria' | 'zona' | 'contenedores' | 'sector'
+export interface Filtro { alcance: Alcance; valor: string; soloPendientes: boolean; tramo?: number; nivel?: number }
+
+// De abajo hacia arriba y de izquierda a derecha, con cada contenedor junto a su nicho.
+export function ordenFisico(a: Etiqueta, b: Etiqueta) {
+  return Number(!a.estanteriaId)-Number(!b.estanteriaId) ||
+    (a.pasillo??0)-(b.pasillo??0) || (a.numero??0)-(b.numero??0) ||
+    (a.tramo??1)-(b.tramo??1) || Number(a.cara==='B')-Number(b.cara==='B') ||
+    (a.nichoZ??a.nivel??0)-(b.nichoZ??b.nivel??0) ||
+    (a.nichoX??a.posicion??0)-(b.nichoX??b.posicion??0) ||
+    Number(!!a.contenedor)-Number(!!b.contenedor) ||
+    (a.contenedorZ??0)-(b.contenedorZ??0) || (a.contenedorX??0)-(b.contenedorX??0) ||
+    a.codigo.localeCompare(b.codigo,'es',{numeric:true})
+}
 
 /** Las que se eligieron. `valor`: el número de pasillo, el código de estantería (P01-E02) o el Id de la zona. */
 export function filtrar(lista: Etiqueta[], f: Filtro): Etiqueta[] {
   return lista.filter((e) => {
     if (f.soloPendientes && e.impresa) return false
+    if (f.tramo && (!e.estanteriaId || (e.tramo??1)!==f.tramo)) return false
+    if (f.nivel && (!e.estanteriaId || e.nivel!==f.nivel)) return false
     switch (f.alcance) {
+      case 'sector': return !!e.estanteriaId && (e.sector??'')===f.valor
       case 'pasillo': return e.estanteriaId !== null && ((e.cara !== 'B' && String(e.pasillo) === f.valor) ||
         ((e.cara === 'AB' || e.cara === 'B') && String(e.pasilloB) === f.valor))
       case 'estanteria': return e.estanteriaId !== null && estanteriaDe(e) === f.valor
@@ -107,7 +127,7 @@ export const estanteriaDe = (e: Pick<Etiqueta, 'pasillo' | 'numero'>) => `P${dos
 /** La línea chica de abajo, para quien no tiene el lector a mano. */
 export function detalle(e: Etiqueta): string {
   if (e.id === ETIQUETA_PRUEBA.id) return 'PRUEBA: el lector tiene que leer lo de arriba'
-  if (e.contenedor) return e.contenedor === "Cajon" ? "Cajón removible" : "Contenedor removible"
+  if (e.contenedor) return [e.contenedor === "Cajon" ? "Cajón removible" : "Contenedor removible", e.padre].filter(Boolean).join(' · ')
   if (e.zonaId) return `Zona ${e.zona ?? ''}`.trim()
   const acceso = e.cara === 'AB' ? `A P${e.pasillo} / B P${e.pasilloB}` :
     e.cara ? `Cara ${e.cara} P${e.cara === 'B' ? e.pasilloB : e.pasillo}` : `Pasillo ${e.pasillo}`

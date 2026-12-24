@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Button from 'primevue/button'
 import Toast from 'primevue/toast'
@@ -7,6 +7,8 @@ import { sesion } from './sesion'
 
 const router = useRouter()
 const ruta = useRoute()
+const navegando = ref(false)
+watch(()=>ruta.fullPath,()=>{navegando.value=false})
 const persona = computed(() => sesion.estado.persona)
 const conMenu = computed(() => persona.value !== null && !persona.value.debeCambiarPassword)
 const menu = computed(() => [
@@ -29,9 +31,12 @@ async function salir() {
 
 <template>
   <Toast position="bottom-center" />
-  <header class="barra">
+  <header class="barra" :class="{abierta:navegando}" @keydown.esc="navegando=false">
+    <button v-if="conMenu" class="abrir-nav" aria-label="Menú principal" aria-controls="navegacion" :aria-expanded="navegando" @click="navegando=!navegando">
+      <i :class="navegando?'pi pi-times':'pi pi-bars'" aria-hidden="true"/>
+    </button>
     <RouterLink to="/" class="marca"><img src="/favicon.svg" alt="" width="34" height="34" /><strong>MoroRack</strong></RouterLink>
-    <nav v-if="conMenu" aria-label="Principal">
+    <nav id="navegacion" v-if="conMenu" aria-label="Principal" @click="navegando=false">
       <RouterLink v-for="m in menu" :key="m.a" :to="m.a">{{ m.texto }}</RouterLink>
     </nav>
     <div v-if="persona" class="persona">
@@ -39,5 +44,6 @@ async function salir() {
       <Button label="Salir" size="small" severity="secondary" @click="salir" />
     </div>
   </header>
-  <main :class="{ ancho: ruta.meta.ancho }"><RouterView /></main>
+  <button v-if="navegando" class="cerrar-nav" aria-label="Cerrar navegación" @click="navegando=false"/>
+  <main :class="{ ancho: ruta.meta.ancho, mapa:ruta.path==='/deposito' }"><RouterView /></main>
 </template>

@@ -11,6 +11,7 @@ import Checkbox from 'primevue/checkbox'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { hace } from '@/dux'
+import LoteStock from './LoteStock.vue'
 import type { Documento } from '@/deposito/modelo'
 import {
   cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, nuevoIdLectura, pasoInicial,
@@ -33,7 +34,7 @@ interface Movimiento {
 }
 type Consulta =
   | { tipo: 'ubicacion'; ubicacion: FichaUbicacion; contenido: { articulo: ArticuloStock; cantidad: number }[] }
-  | { tipo: 'articulo'; articulo: ArticuloStock; ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; fija: boolean }[]; ubicado: number }
+  | { tipo: 'articulo'; articulo: ArticuloStock; ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; fija: boolean; conteo: {cantidad:number;usuario:string;fechaHora:string}|null }[]; ubicado: number; revisionStock:number; verificado:number; sinVerificar:number; pendiente:number|null; diferencia:number|null }
 
 const ruta = useRoute()
 const router = useRouter()
@@ -61,7 +62,7 @@ const consulta = ref<Consulta | null>(null)
 const recientes = ref<Movimiento[]>([])
 
 /** Lo que se manda a la API, completo: con el origen y el destino del momento de la lectura y su identificador. */
-type PedidoMovimiento = NonNullable<ReturnType<typeof pedidoDe>> & { idLectura: string }
+type PedidoMovimiento = NonNullable<ReturnType<typeof pedidoDe>> & { idLectura: string; revisionStock?:number; sectorId?:string; nota?:string }
 /** Los códigos de origen y destino de un pedido, para decir qué quedó sin confirmar. */
 type Lugares = { desde: string | null; hacia: string | null }
 
@@ -76,7 +77,62 @@ const mezclar = computed(() => eleccion.value?.tipo === 'mezclar' ? eleccion.val
 const sinConfirmar = computed(() => eleccion.value?.tipo === 'red' ? eleccion.value : null)
 
 const cantidad = computed(() => leerCantidad(cantidadTexto.value))
-const textoIndicacion = computed(() => indicacion(paso.value))
+const progresivo=ref(false)
+const enCarga=computed(()=>progresivo.value && paso.value.modo==='guardar')
+const sector=ref('')
+const lote=ref<InstanceType<typeof LoteStock>>()
+const seleccionado=computed(()=>enCarga.value && consulta.value?.tipo==='articulo'?consulta.value:null)
+const accion=ref<'asignar'|'contar'>('asignar')
+const listo=ref(false)
+const bloqueado=computed(()=>ocupado.value || !!eleccion.value)
+const cantidadFisica=computed(()=>/^0+([.,]0{1,3})?$/.test(cantidadTexto.value.trim())?0:cantidad.value)
+const textoIndicacion = computed(() => enCarga.value ? 'Escaneá ubicación y producto en cualquier orden.' : indicacion(paso.value))
+watch(modo,()=>{progresivo.value=false})
+watch(progresivo,()=>{sector.value=''; listo.value=false; accion.value='asignar'; limpiar()})
+watch(accion,()=>{cantidadTexto.value=accion.value==='contar'?'':'1'})
+watch(sector,()=>{if(enCarga.value) paso.value=pasoInicial('guardar')})
+
+async function refrescar(id:string) {
+  listo.value=false
+  void lote.value?.actualizar()
+  if(seleccionado.value?.articulo.id!==id) return
+  try {
+    const {data}=await http.get('/stock/articulos/'+id)
+    if(seleccionado.value?.articulo.id===id) consulta.value={tipo:'articulo',...data}
+  } catch {
+    consulta.value=null
+    avisoCola.value='Volvé a leer el producto para actualizar el resumen.'
+  }
+}
+async function confirmarCarga() {
+  const ficha=seleccionado.value
+  const u=paso.value.destino
+  const n=accion.value==='contar'?cantidadFisica.value:cantidad.value
+  if(!ficha || !u || n===null || !listo.value || bloqueado.value) return
+  const id=ficha.articulo.id
+  const datos={idLectura:nuevoIdLectura(),revisionStock:ficha.revisionStock,sectorId:sector.value||undefined}
+  const contar=accion.value==='contar'
+  listo.value=false
+  await porLaCola(async()=>{
+    if(!contar) {
+      const pedido=pedidoDe(paso.value,id,n)
+      if(!pedido) return 'mal'
+      return registrar(ficha.articulo,{...pedido,...datos,nota:'Carga progresiva'},{desde:null,hacia:u.codigo})
+    }
+    try {
+      const p={...datos,articuloId:id,ubicacionId:u.id,cantidad:n}
+      await conReintentos(()=>http.post('/stock/conteos',p),esDeRed)
+      aviso.value={tipo:'success',texto:'Conteo registrado en '+u.codigo+'. El saldo no se modificó.'}
+      cantidadTexto.value=''
+      await refrescar(id)
+      return 'bien'
+    } catch(e) {
+      aviso.value={tipo:'error',texto:mensajeError(e)}
+      await refrescar(id)
+      return 'mal'
+    }
+  })
+}
 
 function limpiar() {
   aviso.value = null
@@ -179,6 +235,7 @@ async function procesarUna(texto: string): Promise<ResultadoLectura> {
 const esDeRed = (e: unknown) => e instanceof AxiosError && !e.response
 
 async function conLugar(u: FichaUbicacion) {
+  if(enCarga.value && paso.value.destino?.id!==u.id) listo.value=true
   if (paso.value.modo === 'consultar') return consultarUbicacion(u.id)
   paso.value = conUbicacion(paso.value, u)
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
@@ -186,6 +243,10 @@ async function conLugar(u: FichaUbicacion) {
 
 /** Un producto leído, con las ubicaciones del momento de la lectura (no las que haya en pantalla después). */
 async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null, donde: Paso): Promise<ResultadoLectura> {
+  if(enCarga.value && donde.modo==='guardar') {
+    await elegirProducto(a.id)
+    return listo.value?'bien':'mal'
+  }
   if (donde.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
   if (falta(donde)) { aviso.value = { tipo: 'warn', texto: falta(donde)! }; return 'mal' }
   if (n === null) { aviso.value = { tipo: 'error', texto: 'La cantidad no es válida: usá números con coma, hasta tres decimales.' }; return 'mal' }
@@ -210,6 +271,7 @@ async function registrar(a: ArticuloStock, pedido: PedidoMovimiento, lugares: Lu
     const verbo = { Guardar: 'Guardaste', Mover: 'Moviste', Retirar: 'Sacaste' }[data.motivo as 'Guardar' | 'Mover' | 'Retirar']
     aviso.value = { tipo: 'success', texto: `${verbo} ${verCantidad(pedido.cantidad)} × ${nombreCompleto(a)}. En ${donde.ubicacion.codigo} quedan ${verCantidad(donde.saldo)}.` }
     cantidadTexto.value = '1'
+    if(pedido.revisionStock!==undefined) await refrescar(a.id)
     void cargarRecientes()
     return 'bien'
   } catch (e) {
@@ -261,6 +323,14 @@ async function consultarUbicacion(id: string) {
   aviso.value = null
 }
 
+async function elegirProducto(id:string) {
+  consulta.value=null
+  listo.value=false
+  try {
+    await consultarArticulo(id)
+    listo.value=true
+  } catch(e) { aviso.value={tipo:'error',texto:mensajeError(e)} }
+}
 async function consultarArticulo(id: string) {
   const { data } = await http.get(`/stock/articulos/${id}`)
   consulta.value = { tipo: 'articulo', ...data }
@@ -352,6 +422,7 @@ async function deshacer(m: Movimiento) {
     aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.` }
     await cargarRecientes()
     if (consulta.value?.tipo === 'ubicacion') await consultarUbicacion(consulta.value.ubicacion.id)
+    else if(consulta.value?.tipo==='articulo') await consultarArticulo(consulta.value.articulo.id)
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
   } finally {
@@ -378,6 +449,8 @@ onMounted(() => { void cargarRecientes(); enfocar() })
   <SelectButton :key="claveModos" v-model="modo" :options="modos" option-label="texto" option-value="valor" :allow-empty="false" class="modos" aria-label="Qué vas a hacer" />
 
   <section class="lector" :class="paso.modo">
+    <label v-if="modo==='guardar'"><input v-model="progresivo" type="checkbox" :disabled="bloqueado"> Carga progresiva con confirmación</label>
+    <LoteStock v-if="enCarga" ref="lote" v-model:sector="sector" :bloqueado="bloqueado" :articulo="seleccionado?.articulo" :configurar="puedeConfigurar" @elegir="id=>porLaCola(()=>conArticulo(id,nuevoIdLectura(),cantidad,paso))" @clasificado="refrescar" />
     <div v-if="paso.modo !== 'consultar'" class="lugares" aria-live="polite">
       <span v-if="paso.modo !== 'guardar'" class="lugar" :class="{ vacio: !paso.origen }"><small>Sale de</small><b>{{ paso.origen?.codigo ?? '—' }}</b></span>
       <span v-if="paso.modo !== 'retirar'" class="lugar" :class="{ vacio: !paso.destino }"><small>{{ paso.modo === 'guardar' ? 'Guardás en' : 'Va a' }}</small><b>{{ paso.destino?.codigo ?? '—' }}</b></span>
@@ -391,10 +464,18 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       </div>
       <div v-if="paso.modo !== 'consultar'" class="campo cantidad">
         <label for="s-cantidad">Cantidad</label>
-        <InputText id="s-cantidad" v-model="cantidadTexto" inputmode="decimal" autocomplete="off" :invalid="cantidad === null" fluid @keydown.enter.prevent="enfocar" @focus="($event.target as HTMLInputElement).select()" />
+        <InputText id="s-cantidad" v-model="cantidadTexto" inputmode="decimal" autocomplete="off" :invalid="(enCarga && accion==='contar'?cantidadFisica:cantidad) === null" fluid @keydown.enter.prevent="enfocar" @focus="($event.target as HTMLInputElement).select()" />
       </div>
     </form>
-    <small v-if="paso.modo !== 'consultar'" class="ayuda">Cada lectura de un producto suma la cantidad (1 si no la cambiás). También podés escanear y escribir «*3» para que el próximo vaya por 3.</small>
+    <div v-if="enCarga" class="progresivo">
+      <strong>{{ seleccionado ? nombreCompleto(seleccionado.articulo) : 'Falta producto' }}</strong>
+      <small v-if="seleccionado && !listo && !bloqueado">Para continuar, escaneá el producto o una nueva ubicación.</small>
+      <label><input v-model="accion" type="radio" value="asignar" :disabled="bloqueado"> Sumar a la ubicación</label>
+      <label><input v-model="accion" type="radio" value="contar" :disabled="bloqueado"> Conteo físico total</label>
+      <small>{{ accion==='contar'?'Registrá el total contado en este lugar, incluso cero. No ajusta saldos.':'Solo se suma al confirmar. Para trasladar stock ya localizado usá Mover.' }}</small>
+      <Button :label="accion==='contar'?'Registrar conteo':'Confirmar asignación'" :disabled="!seleccionado || !paso.destino || !listo || bloqueado || (accion==='contar'?cantidadFisica:cantidad)===null" @click="confirmarCarga"/>
+    </div>
+    <small v-else-if="paso.modo !== 'consultar'" class="ayuda">Cada lectura de un producto suma la cantidad (1 si no la cambiás). También podés escanear y escribir «*3» para que el próximo vaya por 3.</small>
 
     <Message v-if="aviso" :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
     <Message v-if="avisoCola" severity="warn" class="aviso" role="alert">{{ avisoCola }}</Message>
@@ -435,6 +516,10 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     </header>
     <p class="totales">
       <span>Ubicado: <b>{{ verCantidad(consulta.ubicado) }}</b></span>
+      <span>Pendiente de localizar: <b>{{ consulta.pendiente===null?'sin dato':verCantidad(consulta.pendiente) }}</b></span>
+      <span>Ubicado − Dux: <b>{{ consulta.diferencia===null?'sin dato':verCantidad(consulta.diferencia) }}</b></span>
+      <span>Verificado físicamente: <b>{{ consulta.ubicaciones.some(u=>u.conteo)?verCantidad(consulta.verificado):'sin conteos' }}</b></span>
+      <span>Ubicado sin verificar: <b>{{ verCantidad(consulta.sinVerificar) }}</b></span>
       <span>Dux: <b>{{ consulta.articulo.stockDux === null ? 'sin dato' : verCantidad(consulta.articulo.stockDux) }}</b></span>
     </p>
     <Message v-if="consulta.articulo.noSeGuarda" severity="info">Marcado como «no se guarda en el depósito».</Message>
@@ -444,6 +529,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
         <button type="button" class="enlace" @click="abrir('ubicacion', u.ubicacion.id)">
           <strong>{{ u.ubicacion.codigo }} <span v-if="u.fija" class="etiqueta">fija</span></strong>
           <small>{{ u.ubicacion.descripcion }}</small>
+          <small v-if="u.conteo">Contado {{ verCantidad(u.conteo.cantidad) }} · diferencia {{ verCantidad(Math.round((u.conteo.cantidad-u.cantidad)*1000)/1000) }} · {{ u.conteo.usuario }} · {{ new Date(u.conteo.fechaHora).toLocaleString('es-AR') }}</small>
         </button>
         <b class="numero" :class="{ cero: !u.cantidad }">{{ verCantidad(u.cantidad) }}</b>
       </li>
@@ -513,7 +599,8 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 .consulta header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .5rem 1rem; }
 h2 { font-size: 1.25rem; margin: 0; }
 header small { color: var(--suave); }
-.totales { display: flex; gap: 1.5rem; margin: .75rem 0; }
+.totales,.progresivo { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; margin:.75rem 0; }
+.progresivo strong,.progresivo small { flex-basis:100%; }
 .lista { list-style: none; margin: .5rem 0 0; padding: 0; border-top: 1px solid var(--linea); }
 .lista li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .6rem 0; border-bottom: 1px solid var(--linea); }
 .lista li > div { display: grid; }

@@ -6,6 +6,36 @@ test.use({ storageState: sesionDe('armador') })
 
 const PELOTAS = '7790000000003'
 
+test('carga progresiva móvil separa asignación y conteo sin duplicar lecturas',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await irAStock(page,'guardar')
+  await page.getByLabel('Carga progresiva con confirmación').check()
+  await escanear(page,PELOTAS)
+  await escanear(page,'P01-E02-N03-C03')
+  await escanear(page,PELOTAS)
+  const confirmar=page.getByRole('button',{name:'Confirmar asignación'})
+  await expect(confirmar).toBeEnabled()
+  await page.locator('#s-cantidad').fill('2')
+  await confirmar.click()
+  await expect(aviso(page)).toContainText('quedan 2')
+  await expect(confirmar).toBeDisabled()
+  await expect(page.locator('.totales')).toContainText('sin conteos')
+  await page.getByLabel('Conteo físico total').check()
+  await escanear(page,PELOTAS)
+  await expect(page.locator('#s-cantidad')).toHaveValue('')
+  await expect(page.getByRole('button',{name:'Registrar conteo'})).toBeDisabled()
+  await page.locator('#s-cantidad').fill('1')
+  await page.getByRole('button',{name:'Registrar conteo'}).click()
+  await expect(page.locator('.totales')).toContainText('Verificado físicamente: 1')
+  await expect(page.locator('.consulta .lista')).toContainText('diferencia -1')
+  await expect(page.locator('.consulta li').filter({hasText:'P01-E02-N03-C03'}).locator('.numero')).toHaveText('2')
+  await escanear(page,PELOTAS)
+  await page.locator('#s-cantidad').fill('0')
+  await page.getByRole('button',{name:'Registrar conteo'}).click()
+  await expect(page.locator('.consulta .lista')).toContainText('Contado 0')
+  await expect(page.locator('.consulta .lista')).toContainText('diferencia -2')
+})
+
 for (const [codigo, tipo] of [['P01-E01-N01-C01', 'rack'], ['P01-E02-N01-C01', 'modular'], ['P01-E03-N01-C01', 'cajones'], ['RECEPCION', 'zona']]) {
   test(`guarda, retira y consulta en ${tipo} (${codigo})`, async ({ page }) => {
     await irAStock(page, 'guardar')

@@ -25,6 +25,7 @@ import { girarContorno, girarDocumento, type Giro } from '@/deposito/giro'
 import { capacidad, medidaPositiva } from '@/deposito/capacidad'
 import { conAjuste, tramosDe, avisosDe, type Tramo, type Ajuste } from '@/deposito/modulosRack'
 import SelectorMueble from '@/deposito/SelectorMueble.vue'
+import { instanciar, type Plantilla } from '@/deposito/plantillas'
 import AccesoMueble from '@/deposito/AccesoMueble.vue'
 import { accesoDe } from '@/deposito/acceso'
 import OpcionesMueble from '@/deposito/OpcionesMueble.vue'
@@ -32,6 +33,7 @@ import { claveNicho, desdeUniforme, errorNichos, type Nicho } from '@/deposito/n
 import TramosRack from '@/deposito/TramosRack.vue'
 import Contenedores from '@/deposito/Contenedores.vue'
 import { errorContenedores, huecos } from '@/deposito/contenedores'
+import { incidencias, type Objetivo } from '@/deposito/incidencias'
 import MedidasIndividuales from '@/deposito/MedidasIndividuales.vue'
 import { centro as anclaCentral, prepararTamano, MAXIMO, type Ancla, type PreviaTamano } from '@/deposito/redimension'
 import DimensionesFisicas from '@/deposito/DimensionesFisicas.vue'
@@ -82,8 +84,13 @@ function verEn(v: '2d' | '3d') {
 
 // En el celular sólo se mira: editar con el dedo en una pantalla chica lleva a errores.
 const anchoPantalla = ref(window.innerWidth)
-const alCambiarTamano = () => { anchoPantalla.value = window.innerWidth }
-const esCelular = computed(() => anchoPantalla.value < 768)
+const altoPantalla=ref(window.innerHeight)
+const alCambiarTamano = () => {
+  anchoPantalla.value=window.innerWidth
+  altoPantalla.value=window.innerHeight
+}
+const esCelular = computed(() => anchoPantalla.value < 768 ||
+  (anchoPantalla.value<=1024 && altoPantalla.value<=520 && window.matchMedia('(pointer: coarse)').matches))
 const puedeEditar = computed(() => sesion.puede('deposito.editar'))
 const edicion=ref(true)
 const editable = computed(() => edicion.value && puedeEditar.value && !esCelular.value)
@@ -115,16 +122,16 @@ const bloqueos = computed(() => {
 const marcados = computed(() => listaAvisos.value.flatMap((a) => a.ids))
 const totalUbicaciones = computed(() => (doc.value?.estanterias ?? []).reduce((n, e) => n + ubicacionesDe(e), 0) + (doc.value?.zonas.length ?? 0))
 
-/**
- * En el celular el lienzo toma la forma del depósito: uno angosto y largo se ve parado, no achicado en una franja. En
- * 3D suma lugar para el buscador y las cámaras, que van fuera del dibujo.
- */
-const altoEnCelular = computed(() => {
-  if (!esCelular.value || !doc.value) return undefined
-  const proporcion = Math.min(Math.max(doc.value.plano.largo / doc.value.plano.ancho, 0.6), 1.6)
-  const extra = vista.value === '3d' ? ' + 7rem' : ''
-  return { height: `min(calc(${Math.round(proporcion * 92)}vw${extra}), calc(100svh - 8rem))` }
-})
+const completa=ref(false)
+const opcionesMoviles=ref(false)
+const inferiorAbierto=ref(false)
+const destinoBuscador=ref<HTMLElement|null>(null)
+const destinoCamaras=ref<HTMLElement|null>(null)
+watch([vista,seleccion,esCelular],()=>{opcionesMoviles.value=false;inferiorAbierto.value=false})
+function cambiarPantalla() {
+  opcionesMoviles.value=false
+  completa.value=!completa.value
+}
 
 const tamano = shallowRef<PreviaTamano | null>(null)
 const ancla = ref<Ancla>(anclaCentral)
@@ -375,6 +382,7 @@ const escenaBusqueda=computed(()=>doc.value?armarEscena(doc.value):null)
 async function buscarRapido(){
   if(!doc.value||!escenaBusqueda.value) return
   regla.value=[]
+  if(esCelular.value) entradaRapida.value?.blur()
   const r=buscar(doc.value,escenaBusqueda.value,consultaRapida.value)
   if(!r) return advertir('No se encontró el código en el plano.')
   const u=r.tipo==='ubicacion'?r.ubicacion:null
@@ -385,13 +393,16 @@ async function buscarRapido(){
   plano.value?.mostrar(p)
   if(u) {
     const destino=u.contenedor?.destino
-    indiceRack.value=destino?Math.floor(destino.posicion/100):(u.tramo??1)-1
-    nivelRack.value=destino?.nivel??u.nivel
-    espacioRack.value=destino?destino.posicion%100:u.posicion
-    const n=rackActual.value?.distribucion?.nichos?.find(n=>n.nivel===nivelRack.value&&n.posicion===espacioRack.value)
-    if(n) nichoActivo.value=claveNicho(n)
+    enfocarEspacio(destino?.nivel??u.nivel,destino?destino.posicion%100:u.posicion,destino?Math.floor(destino.posicion/100):(u.tramo??1)-1)
     toast.add({severity:'info',summary:u.codigo,detail:u.padre??('Nivel '+nivelRack.value+' · Posición '+espacioRack.value),life:3500})
   }
+}
+function enfocarEspacio(nivel:number,posicion:number,tramo:number) {
+  indiceRack.value=tramo
+  nivelRack.value=nivel
+  espacioRack.value=posicion
+  const n=rackActual.value?.distribucion?.nichos?.find(n=>n.nivel===nivel&&n.posicion===posicion)
+  if(n) nichoActivo.value=claveNicho(n)
 }
 const menuPieza=ref<InstanceType<typeof ContextMenu>>()
 function contextual(id:string,e:MouseEvent) {
@@ -454,13 +465,28 @@ function cambiarNichos(lista:Nicho[]|null,ultimo?:number) {
 const tramosInvalidos = computed(()=>doc.value?.estanterias.some(e=>e.distribucion?.nichos ? !!errorNichos(e,e.distribucion.nichos) : e.distribucion?.tramos && avisosDe(e).length))
 const avisosRack = computed(() => doc.value?.estanterias.flatMap(e => {
   if (!almacena(e)) return []
-  if(e.distribucion?.nichos) {
-    const error=errorNichos(e,e.distribucion.nichos)
-    return error?[codigoEstanteria(e)+' · '+error]:[]
-  }
-  const avisos = avisosDe(e)
-  return avisos.length ? [codigoEstanteria(e) + ' · ' + avisos.join(' ')] : []
+  const nichos=e.distribucion?.nichos
+  const error=nichos?errorNichos(e,nichos):avisosDe(e).join(' ')
+  return error?[{texto:codigoEstanteria(e)+' · '+error,objetivos:[{id:e.id}]}]:[]
 }) ?? [])
+const revisando=ref(false)
+const informe=computed(()=>doc.value && revisando.value ? incidencias(doc.value,listaAvisos.value,avisosRack.value) : [])
+const criticos=computed(()=>informe.value.filter(i=>!i.aviso).length)
+const elementos=computed(()=>new Map<string,{p:Punto;nombre:string}>([
+  ...(doc.value?.estanterias??[]).map(e=>[e.id,{p:e,nombre:codigoEstanteria(e)}] as const),
+  ...(doc.value?.zonas??[]).map(z=>[z.id,{p:z,nombre:z.nombre}] as const),
+]))
+async function verIncidencia({id,destino}:Objetivo) {
+  revisando.value=false
+  verEn('2d')
+  seleccionarVarios(id?[id]:[])
+  panelVisible.value=true
+  await nextTick()
+  const elemento=elementos.value.get(id)
+  if(elemento) plano.value?.mostrar(elemento.p)
+  else plano.value?.encuadrar()
+  if(destino) enfocarEspacio(destino.nivel,destino.posicion%100,Math.floor(destino.posicion/100))
+}
 
 let sesionTamano: ReturnType<typeof prepararTamano> | null = null
 function iniciarTamano(fija: Ancla) {
@@ -520,6 +546,13 @@ function ajustarInterior(e: Estanteria, clave: CampoUtil | 'largoEspacioM', inpu
   }
 }
 
+function insertarPlantilla(t:Plantilla) {
+  if(!editable.value || !doc.value) return false
+  const {pieza,contenedores}=instanciar(t,doc.value,rackActual.value?.pasillo??1,lugarLibre())
+  if(pieza.numero>99) return advertir('No quedan números libres en este pasillo.')
+  return colocarMueble(pieza,contenedores)
+}
+
 function agregarEstanteria(tipo: TipoMueble = 'Rack') {
   const base = rackActual.value
   const pasillo = base?.pasillo ?? 1
@@ -527,14 +560,21 @@ function agregarEstanteria(tipo: TipoMueble = 'Rack') {
     id: nuevoId(), pasillo, numero: numeroLibre(doc.value!.estanterias, pasillo),
     ...lugarLibre(), sectorId: base?.sectorId ?? null,
   })
+  return colocarMueble(e,[])
+}
+function colocarMueble(e:Estanteria,contenedores:NonNullable<Documento['contenedores']>) {
   const lugar = ubicar(espacioMueble(doc.value!, e), e)
   if (!lugar) return advertir('El mueble no entra en la superficie disponible con sus medidas y giro actuales.')
   e.x = lugar.x
   e.y = lugar.y
-  if (!cambiar(d => d.estanterias.push(e))) return
+  if (!cambiar(d => {
+    d.estanterias.push(e)
+    if(contenedores.length) (d.contenedores??=[]).push(...contenedores)
+  })) return false
   seleccion.value = e.id
   nivelRack.value = 1
   espacioRack.value = 0
+  return true
 }
 
 function configurarMueble(opciones: Configuracion) {
@@ -904,6 +944,39 @@ function coordenada(i: number, eje: 'x' | 'y', texto: string) {
   cambiar((d) => ponerContorno(d, d.plano.contorno!.map((p, k) => (k === i ? { ...p, [eje]: redondear(valor) } : p))))
 }
 
+import { leerDxf, calibrarDxf, contornosDxf } from '@/deposito/dxf'
+import { errorHuecos } from '@/deposito/perimetro'
+const dxf = shallowRef<ReturnType<typeof leerDxf>>()
+const capasDxf = ref<string[]>([])
+const escalaDxf = ref('')
+const exteriorDxf = ref(0)
+const huecosDxf = ref<number[]>([])
+const dibujo = computed(() => contornosDxf(dxf.value?.trazos ?? [], capasDxf.value))
+watch(dibujo, () => { exteriorDxf.value = 0; huecosDxf.value = [] })
+watch(exteriorDxf, () => { huecosDxf.value = [] })
+const previoDxf = computed(() => {
+  const figuras = dibujo.value.figuras
+  const exterior = figuras[exteriorDxf.value]
+  if (!exterior) return null
+  const factor = numero(escalaDxf.value)
+  const escalaValida = factor > 0 && Number.isFinite(factor)
+  const interiores = figuras.filter((_,i) => huecosDxf.value.includes(i))
+  const {contorno, exclusiones} = calibrarDxf(exterior, interiores, escalaValida ? factor : 1)
+  const todas = [...(doc.value?.plano.exclusiones ?? []), ...exclusiones]
+  const medidas = limites(contorno)
+  const error = !escalaValida ? 'Indicá cuántos metros representa una unidad del dibujo.'
+    : errorContorno(contorno) || errorHuecos({ ...medidas, contorno, exclusiones: todas })
+  return { contorno, exclusiones, todas, medidas, error }
+})
+function aplicarDxf() {
+  const previo = previoDxf.value
+  if (!editable.value || !previo || previo.error) return
+  if (!doc.value) crearPlano()
+  if (doc.value && aplicarContornoImportado(previo.contorno, previo.exclusiones)) {
+    vista.value = '2d'
+    dxf.value = undefined
+  }
+}
 const entradaPdf = ref<HTMLInputElement>()
 const leyendoPdf = ref(false)
 const figuras = ref<Figura[]>([])
@@ -934,6 +1007,14 @@ async function abrirPdf() {
   input.value = ''
   leyendoPdf.value = true
   try {
+    if (/\.dxf$/i.test(file.name)) {
+      if (file.size > 10 * 1024 * 1024) throw new Error('El DXF supera los 10 MB. Exportá solo las capas necesarias.')
+      const datos = leerDxf(await file.text())
+      capasDxf.value = datos.capas.slice()
+      escalaDxf.value = String(datos.unidad?.[1] ?? '')
+      dxf.value = datos
+      return
+    }
     if (file.size > MAXIMO_ORIGINAL) throw new Error('El PDF supera los 50 MB.')
     const { leerPdf } = await import('@/deposito/pdf')
     figuras.value = await leerPdf(file)
@@ -982,8 +1063,13 @@ function abrirPegar() {
 }
 function aplicarPegado() {
   if (!puedeAplicarPegado.value) return
-  const puntos = pegado.value.puntos
-  if (!cambiar(d => ponerContorno(d, puntos))) return
+  return aplicarContornoImportado(pegado.value.puntos)
+}
+function aplicarContornoImportado(puntos: Punto[], huecos: Punto[][] = []) {
+  if (!cambiar(d => {
+    ponerContorno(d, puntos)
+    if (huecos.length) d.plano.exclusiones = [...(d.plano.exclusiones ?? []), ...huecos]
+  })) return
   pegando.value = false
   modo.value = 'contorno'
   seleccion.value = null
@@ -1054,6 +1140,8 @@ async function descartarYRecargar() {
 
 // ——— Teclado ———
 function teclado(e: KeyboardEvent) {
+  if(e.key==='Escape' && opcionesMoviles.value) {opcionesMoviles.value=false;return}
+  if(e.key==='Escape' && completa.value && !tamano.value && modo.value==='normal') {completa.value=false;return}
   if (tamano.value) {
     if (e.key === 'Escape') plano.value?.cancelarTamano()
     e.preventDefault()
@@ -1139,8 +1227,23 @@ const rangoCodigos = (e: Estanteria) => {
     <textarea v-model="textoHuecos" rows="10" style="width:100%" aria-label="Puntos excluidos" placeholder="2;2&#10;4;2&#10;4;4&#10;2;4" />
     <Button label="Aplicar exclusiones" @click="aplicarHuecos" />
   </Dialog>
-  <div class="deposito">
-    <div class="encabezado">
+  <div class="deposito" :class="{movil:esCelular && doc,completa}" @keydown.esc="opcionesMoviles=false">
+    <div v-if="esCelular && doc" class="barra-movil">
+      <div class="alternar" role="group" aria-label="Vista">
+        <Button label="2D" size="small" :severity="vista==='2d'?undefined:'secondary'" :aria-pressed="vista==='2d'" @click="verEn('2d')"/>
+        <Button label="3D" size="small" :severity="vista==='3d'?undefined:'secondary'" :aria-pressed="vista==='3d'" @click="verEn('3d')"/>
+      </div>
+      <div ref="destinoBuscador" class="busqueda-movil">
+        <form v-if="vista==='2d'" @submit.prevent="buscarRapido" role="search" class="rapida">
+          <input ref="entradaRapida" aria-label="Buscar mueble o ubicación" placeholder="Buscar código" v-model="consultaRapida" enterkeyhint="search" autocomplete="off"/>
+          <button type="submit" aria-label="Buscar código"><i class="pi pi-search"/></button>
+        </form>
+      </div>
+      <Button :aria-label="completa?'Salir de pantalla completa':'Pantalla completa'" :icon="completa?'pi pi-window-minimize':'pi pi-window-maximize'" text @click="cambiarPantalla"/>
+      <Button aria-label="Opciones del plano" icon="pi pi-ellipsis-v" :aria-expanded="opcionesMoviles" text @click="opcionesMoviles=!opcionesMoviles"/>
+    </div>
+    <button v-if="esCelular && opcionesMoviles" class="fondo-opciones" aria-label="Cerrar opciones" @click="opcionesMoviles=false"/>
+    <div class="encabezado" v-show="!esCelular || !doc || opcionesMoviles">
       <div>
         <h1>Plano del depósito</h1>
         <p class="nota">
@@ -1149,13 +1252,17 @@ const rangoCodigos = (e: Estanteria) => {
           <template v-else>&nbsp;</template>
         </p>
       </div>
+      <div v-if="esCelular && doc" ref="destinoCamaras" class="camaras-moviles"/>
       <div class="acciones-encabezado">
-        <Button v-if="doc && sesion.puede('stock.ver')" :label="verOcupacion?'Ocultar ocupación':'Ocupación'" icon="pi pi-chart-bar" size="small" severity="secondary" @click="verOcupacion=!verOcupacion"/>
+        <Button v-if="doc && modo==='normal'" label="Validar plano" icon="pi pi-check-square" size="small" severity="secondary" @click="revisando=true;opcionesMoviles=false" />
+        <Button v-if="esCelular && doc && vista==='2d'" label="Ver todo" size="small" icon="pi pi-expand" severity="secondary" @click="plano?.encuadrar();opcionesMoviles=false"/>
+        <Button v-if="esCelular && doc && vista==='2d'" label="Medir" size="small" icon="pi pi-arrows-h" severity="secondary" @click="alternarHerramienta('medir');opcionesMoviles=false"/>
+        <Button v-if="doc && sesion.puede('stock.ver')" :label="verOcupacion?'Ocultar ocupación':'Ocupación'" icon="pi pi-chart-bar" size="small" severity="secondary" @click="verOcupacion=!verOcupacion;opcionesMoviles=false"/>
         <Button v-if="puedeEtiquetas && !cargando && version > 0" label="Etiquetas" icon="pi pi-print" severity="secondary" size="small" @click="irAEtiquetas" />
         <Button v-if="doc && !cargando && !errorCarga" :label="mostrarMedidas ? 'Ocultar medidas' : 'Mostrar medidas'"
-          :icon="mostrarMedidas ? 'pi pi-eye-slash' : 'pi pi-eye'" size="small" severity="secondary" @click="alternarMedidas" />
-        <input ref="entradaPdf" type="file" accept=".pdf,application/pdf" hidden @change="abrirPdf" />
-        <Button v-if="editable && !cargando && !errorCarga && modo === 'normal'" label="Importar PDF" icon="pi pi-file-pdf" size="small" :loading="leyendoPdf" @click="entradaPdf?.click()" />
+          :icon="mostrarMedidas ? 'pi pi-eye-slash' : 'pi pi-eye'" size="small" severity="secondary" @click="alternarMedidas();opcionesMoviles=false" />
+        <input ref="entradaPdf" type="file" accept=".pdf,application/pdf,.dxf,application/dxf" hidden @change="abrirPdf" />
+        <Button v-if="editable && !cargando && !errorCarga && modo === 'normal'" label="Importar PDF / DXF" icon="pi pi-file-pdf" size="small" :loading="leyendoPdf" @click="entradaPdf?.click()" />
         <Button v-if="enDesarrollo && editable && !cargando" label="Plano de ejemplo" icon="pi pi-star" severity="secondary" size="small" text @click="cargarEjemplo" />
       </div>
     </div>
@@ -1186,10 +1293,15 @@ const rangoCodigos = (e: Estanteria) => {
         Otra persona guardó el plano mientras lo editabas, y lo tuyo no se guardó.
         <Button label="Volver a abrir (descarta lo mío)" size="small" severity="danger" text @click="descartarYRecargar" />
       </Message>
-      <Message v-if="puedeEditar && esCelular" severity="info" :closable="false">En el celular el plano sólo se mira. Para editarlo, usá una computadora o una tablet.</Message>
+      <div class="estado-movil" v-if="esCelular">
+        <span><i class="pi pi-eye"/> Consulta</span>
+        <span v-if="sinGuardar">Borrador sin guardar</span>
+        <button v-if="herramienta==='medir'" @click="herramienta=null">Arrastrá para medir · Cancelar</button>
+        <button v-if="regla.length===2" @click="regla=[]">{{fmt(Math.hypot(regla[1]!.x-regla[0]!.x,regla[1]!.y-regla[0]!.y))}} m ×</button>
+      </div>
 
       <ContextMenu ref="menuPieza" :model="opcionesPieza"/>
-      <div class="herramientas barra-vista" v-if="modo==='normal'">
+      <div class="herramientas barra-vista" v-if="!esCelular && modo==='normal'">
         <Button v-if="puedeEditar && !esCelular" size="small" :label="editable?'Edición':'Consulta'" :icon="editable?'pi pi-pencil':'pi pi-eye'"
           :title="editable?'Pasar a consulta sin perder el borrador':'Editar el plano'" :aria-pressed="editable"
           :disabled="!!movimiento || !!tamano || guardando" @click="edicion=!edicion"/>
@@ -1212,6 +1324,7 @@ const rangoCodigos = (e: Estanteria) => {
         <Button v-if="multiple" icon="pi pi-times" size="small" text title="Limpiar selección (Esc)" aria-label="Limpiar selección" @click="seleccionarVarios([])"/>
         <span class="empuje"/>
         <small v-if="!editable && sinGuardar" class="pendiente">Borrador sin guardar</small>
+        <Button :aria-label="completa?'Salir de pantalla completa':'Pantalla completa'" :icon="completa?'pi pi-window-minimize':'pi pi-window-maximize'" size="small" text @click="cambiarPantalla"/>
         <Button v-if="editable" :icon="herramientasVisibles?'pi pi-angle-up':'pi pi-angle-down'" size="small" text :title="herramientasVisibles?'Plegar herramientas':'Mostrar herramientas'" :aria-label="herramientasVisibles?'Plegar herramientas':'Mostrar herramientas'" :aria-expanded="herramientasVisibles" @click="herramientasVisibles=!herramientasVisibles"/>
         <Button v-if="editable||elegido" icon="pi pi-table" size="small" text :title="panelVisible?'Ocultar propiedades':'Mostrar propiedades'" :aria-label="panelVisible?'Ocultar propiedades':'Mostrar propiedades'" :aria-expanded="panelVisible" @click="panelVisible=!panelVisible"/>
       </div>
@@ -1228,7 +1341,7 @@ const rangoCodigos = (e: Estanteria) => {
       </div>
       <div v-if="editable" class="herramientas" role="toolbar" aria-label="Herramientas del plano">
         <template v-if="herramientasVisibles || modo!=='normal'">
-        <SelectorMueble @crear="agregarEstanteria" />
+        <SelectorMueble :pieza="rackActual" :contenedores="doc.contenedores??[]" :insertar="insertarPlantilla" @crear="agregarEstanteria" />
         <Button label="Fila" icon="pi pi-th-large" size="small" severity="secondary" title="Varios muebles iguales en fila, con números seguidos" @click="abrirFila" />
         <Button label="Sector" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuSector?.toggle($event)" />
         <Menu ref="menuSector" :model="opcionesSector" popup />
@@ -1263,7 +1376,7 @@ const rangoCodigos = (e: Estanteria) => {
         <small v-if="bloqueos.some(a => a.tipo === 'superpuestas' || a.tipo === 'fuera')" role="status">Para guardar, separá los muebles y ubicalos dentro del área permitida.</small>
         <Button label="Guardar" icon="pi pi-save" size="small" :loading="guardando" :disabled="tramosInvalidos || !!pendienteUtil || !sinGuardar || bloqueos.length > 0 || conflicto" @click="guardar()" />
       </div>
-      <div v-else class="herramientas">
+      <div v-else-if="!esCelular" class="herramientas">
         <span class="alternar" role="group" aria-label="Vista">
           <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
           <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
@@ -1272,7 +1385,7 @@ const rangoCodigos = (e: Estanteria) => {
 
       <Message v-if="avisosRack.length" severity="warn" :closable="false">
         <strong>Distribución incompatible. El dibujo se ajusta al exterior sin cambiar las medidas guardadas.</strong>
-        <div v-for="aviso in avisosRack" :key="aviso">{{ aviso }}</div>
+        <div v-for="aviso in avisosRack" :key="aviso.texto">{{ aviso.texto }}</div>
       </Message>
       <Message v-if="pendienteUtil" severity="warn" :closable="false">
         Completá las medidas útiles de {{ codigoEstanteria(pendienteUtil) }} con valores mayores que cero.
@@ -1289,7 +1402,7 @@ const rangoCodigos = (e: Estanteria) => {
       </Message>
 
       <div class="area" :class="{ conPanel: modo!=='normal' || (panelVisible && (editable || elegido)) }">
-        <div class="lienzo" :style="altoEnCelular">
+        <div class="lienzo">
           <PlanoSvg
             :tamano="tamano" :ancla="ancla" @iniciar-tamano="iniciarTamano" @cambiar-tamano="cambiarTamano" @terminar-tamano="terminarTamano"
             :ocupacion="coloresOcupacion" :conjunto="conjunto" :movimiento="movimiento" :nivel-visible="nivelActivo" :mostrar-medidas="mostrarMedidas"
@@ -1298,7 +1411,7 @@ const rangoCodigos = (e: Estanteria) => {
             @seleccionar="elegirPieza" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" @punto="marcarPunto"
             @elegir-vertice="verticeElegido = $event" @vertice-inicio="verticeInicio" @vertice="moverVertice" @vertice-fin="verticeFin" @agregar-vertice="agregarVertice"
           />
-          <Vista3D :conjunto="conjunto" :fijos="fijos" @contexto="contextual" :ocupacion="coloresOcupacion" :movimiento="movimiento" :editable="editable && modo === 'normal'" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="elegirPieza">
+          <Vista3D :compacta="esCelular" :busqueda-movil="destinoBuscador" :opciones-movil="destinoCamaras" :conjunto="conjunto" :fijos="fijos" @contexto="contextual" :ocupacion="coloresOcupacion" :movimiento="movimiento" :editable="editable && modo === 'normal'" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="elegirPieza">
             <template #sin-webgl>
               <div class="sin-webgl">
                 <Message severity="warn" :closable="false">Este equipo no puede mostrar la vista 3D (no tiene WebGL). Te muestro el plano en 2D.</Message>
@@ -1308,7 +1421,11 @@ const rangoCodigos = (e: Estanteria) => {
           </Vista3D>
         </div>
 
-        <aside v-if="editable || elegido" v-show="modo!=='normal' || panelVisible" class="panel" aria-label="Datos de lo elegido">
+        <aside v-if="editable || elegido" v-show="esCelular ? vista==='2d' : modo!=='normal' || panelVisible" class="panel" :class="{plegado:esCelular&&!inferiorAbierto}" aria-label="Datos de lo elegido">
+          <button v-if="esCelular && elegido" class="tirador" :aria-expanded="inferiorAbierto" @click="inferiorAbierto=!inferiorAbierto">
+            {{elegido.tipo==='estanteria'?ficha(elegido.pieza).nombre+' · '+codigoEstanteria(elegido.pieza):elegido.pieza.nombre}}
+            <i :class="inferiorAbierto?'pi pi-angle-down':'pi pi-angle-up'"/>
+          </button>
           <!-- Contorno -->
           <template v-if="modo === 'contorno' && doc.plano.contorno">
             <h2>Contorno</h2>
@@ -1517,7 +1634,7 @@ const rangoCodigos = (e: Estanteria) => {
             <h2>Para revisar</h2>
             <ul>
               <li v-for="(a, i) in listaAvisos" :key="i" :class="a.tipo">
-                <button type="button" class="aviso" @click="seleccion = a.ids[0] ?? null">{{ a.texto }}</button>
+                <button type="button" class="aviso" @click="verIncidencia({id:a.ids[0]??''})">{{ a.texto }}</button>
               </li>
             </ul>
             <p v-if="bloqueos.length" class="nota chico">Para guardar, corregí los códigos repetidos, el contorno, las nuevas superposiciones o los muebles fuera de los límites.</p>
@@ -1553,6 +1670,51 @@ const rangoCodigos = (e: Estanteria) => {
       </template>
     </Dialog>
 
+    <Dialog v-model:visible="revisando" modal header="Validación del depósito" :style="{width:'36rem',maxWidth:'96vw'}">
+      <strong>{{ criticos }} errores críticos · {{ informe.length-criticos }} advertencias</strong>
+      <p v-if="!informe.length">Sin incidencias detectadas.</p>
+      <div v-for="(item,i) in informe" :key="i" style="padding:.5rem 0;border-bottom:1px solid var(--p-content-border-color)">
+        <b :style="{color:item.aviso?'#955407':'#b42318'}">{{ item.aviso?'Aviso':'Error' }}</b> · {{ item.texto }}
+        <div>
+          <template v-for="(o,j) in item.objetivos" :key="j">
+            <Button v-if="elementos.has(o.id)" text size="small" icon="pi pi-map-marker"
+              :label="[elementos.get(o.id)?.nombre,o.etiqueta].filter(Boolean).join(' · ')+' ('+(j+1)+')'" @click="verIncidencia(o)" />
+            <small v-else>Sin posición en el plano</small>
+          </template>
+          <Button v-if="!item.objetivos.length" text size="small" label="Ver plano" @click="verIncidencia({id:''})" />
+        </div>
+      </div>
+    </Dialog>
+    <Dialog v-if="dxf" visible modal header="Importar contorno del DXF" :style="{ width: '38rem', maxWidth: '96vw' }" @update:visible="dxf = undefined">
+      <fieldset style="max-height:8rem;overflow:auto">
+        <legend>Capas</legend>
+        <label v-for="c in dxf.capas" :key="c" style="margin-right:1rem"><input v-model="capasDxf" type="checkbox" :value="c"> {{ c }}</label>
+      </fieldset>
+      <p>Unidad detectada · {{ dxf.unidad?.[0] ?? 'Desconocida' }}</p>
+      <label>Metros por unidad <input v-model="escalaDxf" inputmode="decimal" placeholder="Ej. 0,001 para mm"></label>
+      <p v-if="dibujo.abiertos">Se omitieron trazos abiertos o ramificados.</p>
+      <p v-if="dibujo.degenerados">Se omitieron contornos sin área válida.</p>
+      <p v-if="dibujo.omitidos.length">Geometrías incompatibles u omitidas · {{ dibujo.omitidos.join(', ') }}</p>
+      <template v-if="previoDxf">
+        <p>Elegí un perímetro y marcá las exclusiones que quieras agregar.</p>
+        <div style="max-height:8rem;overflow:auto">
+          <div v-for="(f,i) in dibujo.figuras" :key="i">
+            <label><input v-model="exteriorDxf" type="radio" :value="i"> Figura {{ i+1 }} · {{ f.length }} puntos</label>
+            <label v-if="i !== exteriorDxf"><input v-model="huecosDxf" type="checkbox" :value="i"> Exclusión {{ i+1 }}</label>
+          </div>
+        </div>
+        <svg v-if="previoDxf.medidas.ancho > 0 && previoDxf.medidas.largo > 0" width="100%" height="200" :viewBox="'0 0 '+previoDxf.medidas.ancho+' '+previoDxf.medidas.largo">
+          <polygon v-for="(f,i) in [previoDxf.contorno,...previoDxf.todas]" :key="i" :points="f.map(p => p.x+','+p.y).join(' ')" :fill="i ? '#fbd4b6' : '#d6eee6'" stroke="#165542" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <p v-if="previoDxf.error" role="alert">{{ previoDxf.error }}</p>
+        <p v-else>{{ previoDxf.medidas.ancho }} × {{ previoDxf.medidas.largo }} m · Se reemplazará el perímetro. Se conservan muebles y exclusiones existentes.</p>
+      </template>
+      <p v-else>No hay contornos cerrados en las capas seleccionadas.</p>
+      <template #footer>
+        <Button label="Cancelar" text @click="dxf = undefined" />
+        <Button label="Aplicar DXF" :disabled="!previoDxf || !!previoDxf.error" @click="aplicarDxf" />
+      </template>
+    </Dialog>
     <Dialog v-model:visible="mostrandoPdf" modal header="Importar contorno del PDF" :style="{ width: '38rem', maxWidth: '96vw' }">
       <div class="opciones-pdf">
         <button v-for="(f,i) in figuras" :key="i" type="button" :aria-pressed="i === indiceFigura" @click="elegirFigura(i)">
@@ -1723,4 +1885,42 @@ const rangoCodigos = (e: Estanteria) => {
 .estacion summary{cursor:pointer;font-weight:600}
 .estacion select{display:block;margin:.65rem 0;width:100%;padding:.5rem;border:1px solid #ccd6df;border-radius:6px}
 .estacion p{font-size:.85rem}
+.deposito.completa{position:fixed;inset:0;z-index:20;height:100vh;height:100dvh;background:var(--papel);padding:.5rem;overflow:auto}
+.completa:not(.movil){display:flex;flex-direction:column}
+.completa:not(.movil) .encabezado{display:none}
+.completa:not(.movil) .area{flex:1;min-height:20rem}
+.completa:not(.movil) .lienzo{height:100%;min-height:0}
+.deposito.movil{
+  position:relative;display:flex;flex-direction:column;gap:.35rem;
+  height:calc(100vh - 52px - env(safe-area-inset-top,0px));
+  height:calc(100dvh - 52px - env(safe-area-inset-top,0px));
+  padding:.35rem max(.4rem,env(safe-area-inset-right,0px)) max(.4rem,env(safe-area-inset-bottom,0px)) max(.4rem,env(safe-area-inset-left,0px));
+}
+.deposito.movil.completa{position:fixed;height:100vh;height:100dvh;padding-top:max(.35rem,env(safe-area-inset-top,0px))}
+.movil .area,.movil .area.conPanel{position:relative;display:block;flex:1;min-height:0}
+.movil .lienzo{height:100%;min-height:0}
+.barra-movil{display:flex;align-items:center;gap:.25rem;min-width:0}
+.barra-movil .alternar{display:flex;flex:none;gap:.12rem}
+.barra-movil :deep(.p-button){height:40px;padding:.45rem}
+.barra-movil :deep(.p-button-icon-only){width:36px;flex:none}
+.busqueda-movil{flex:1;min-width:0}
+.busqueda-movil .rapida{width:100%;height:40px;background:white}
+.busqueda-movil input{width:100%;min-width:0;font-size:16px}
+.busqueda-movil button,.estado-movil button,.tirador{border:0;color:var(--tinta);background:white;cursor:pointer}
+.busqueda-movil button{height:38px;min-width:34px;border-radius:6px}
+.estado-movil{display:flex;align-items:center;gap:.35rem;font-size:.72rem;color:var(--suave);line-height:1.2}
+.estado-movil i{font-size:.75rem}
+.estado-movil button{border-radius:8px;color:var(--acento);padding:.18rem .5rem}
+.movil .encabezado{position:absolute;z-index:6;top:3.2rem;right:max(.5rem,env(safe-area-inset-right,0px));width:min(22rem,94%);display:grid;grid-template-columns:minmax(0,1fr);background:white;border:1px solid var(--linea);border-radius:12px;box-shadow:0 10px 24px #182b2426;max-height:calc(100% - 4rem - env(safe-area-inset-bottom,0px));overflow:auto;padding:.8rem;gap:.35rem}
+.completa.movil .encabezado{top:calc(3.2rem + env(safe-area-inset-top,0px));max-height:calc(100% - 4rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}
+.movil h1{font-size:1.05rem}
+.movil .acciones-encabezado{display:flex;flex-wrap:wrap;gap:.3rem}
+.movil .nota{font-size:.82rem;margin:0}
+.fondo-opciones{position:absolute;inset:0;z-index:5;background:#20332922;border:0}
+.movil .panel{position:absolute;inset:auto .5rem .5rem;background:white;max-height:38%;z-index:2;padding:0 .65rem .6rem;display:block;box-shadow:0 2px 10px #0002;border-radius:8px;border-left:4px solid #e8873a;overscroll-behavior:contain}
+.movil .panel h2,.movil .panel.plegado>:not(.tirador){display:none}
+.movil .panel.plegado{padding-bottom:0}
+.tirador{display:flex;justify-content:space-between;align-items:center;text-align:left;font:inherit;font-size:.9rem;font-weight:700;position:sticky;top:0;width:100%;min-height:42px;z-index:1}
+.movil :deep(.ocupacion){max-height:34%;overflow:auto;overscroll-behavior:contain}
+@media(pointer:coarse){.barra-vista small:not(.pendiente){display:none}}
 </style>

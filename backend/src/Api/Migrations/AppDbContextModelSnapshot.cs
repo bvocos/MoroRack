@@ -37,6 +37,9 @@ namespace Api.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("CategoriaLocal")
+                        .HasColumnType("citext");
+
                     b.Property<string>("Codigo")
                         .IsRequired()
                         .HasColumnType("text");
@@ -50,6 +53,9 @@ namespace Api.Migrations
 
                     b.Property<long?>("IdDetalle")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("MarcaLocal")
+                        .HasColumnType("citext");
 
                     b.Property<bool>("NoSeGuarda")
                         .HasColumnType("boolean");

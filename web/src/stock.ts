@@ -16,6 +16,8 @@ export interface FichaUbicacion {
 }
 
 export interface ArticuloStock {
+  marcaLocal?: string | null
+  categoriaLocal?: string | null
   id: string
   codigo: string
   nombre: string

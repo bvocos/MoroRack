@@ -22,7 +22,10 @@ function constructor(e: Estanteria) {
 
 function rack(e: Estanteria) {
   const { tablas, parantes, frente } = estructuraDe(e)
-  const estructura = [...tablas.map(c => parte(e, c, tablero)), ...parantes.map(c => parte(e, c, '#a2acb2')), parte(e, frente, acero)]
+  // Retirar las tablas de las caras exteriores de los parantes y de la marca frontal.
+  const margen=Math.min(.002,e.ancho/100,e.profundidad/100,e.alto/100)
+  const estructura = [...tablas.map(c => parte(e, {...c,ancho:c.ancho-2*Math.min(margen,c.ancho/100),
+    profundidad:c.profundidad-2*margen,alto:c.alto-Math.min(margen,c.alto/10)}, tablero)), ...parantes.map(c => parte(e, c, '#a2acb2')), parte(e, frente, acero)]
   if (e.distribucion?.tramos) {
     const pieza = constructor(e)
     for (const n of nivelesDibujados(e)) for (const c of n.espacios.slice(1)) {
@@ -57,9 +60,9 @@ function equipo3d(e:Estanteria,a:Accesorio) {
       bloque(.45,.87,.68,.05,.1,'#ef573d')
       break
     case 'Impresora':
-      bloque(0,.4,1,1,.8,color)
+      bloque(-.003,.4,1,.994,.8,color)
       bloque(0,.9,.83,.65,.2,blanco)
-      bloque(.4995,.4,.76,.001,.15,grafito)
+      bloque(.497,.4,.76,.006,.15,grafito)
       break
     default:
       bloque(0,.49,1,1,.98,color)
@@ -73,8 +76,9 @@ function mesa(e: Estanteria) {
   const { ancho: a, alto: h, profundidad: p } = e
   const pieza = constructor(e)
   const t = espesor(e)
+  const relieve = e.mueble.superficie==='Lisa'?0:t*.06
   const partes = [
-    pieza(0, 0, h - t / 2, a, p, t, e.mueble.colorSuperficie),
+    pieza(0, 0, h - (t + relieve) / 2, a, p, t - relieve, e.mueble.colorSuperficie),
     pieza(0, 0, h - t * 1.5, a, p, t, acero),
 
   ]
@@ -115,7 +119,7 @@ function nichos(e: Estanteria) {
   }
   for (const n of niveles) {
     const espesor = Math.min(t, n.altoDibujo / 6)
-    partes.push(pieza(0, 0, n.z + espesor / 2, a, p, espesor, blanco))
+    partes.push(pieza(0, -t/10, n.z + espesor / 2, a, p-t/5, espesor, blanco))
     for (const [i, c] of n.espacios.entries()) {
       const pared = Math.min(t, c.anchoDibujo / 4)
       if (i > 0) {

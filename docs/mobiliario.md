@@ -149,6 +149,8 @@ La lista opcional distribucion.nichos almacena nivel, posicion, x, z, ancho y al
 
 ### Editor del plano
 
+En Mobiliario → Guardar como plantilla se captura la pieza seleccionada. Mis plantillas permite editar sus datos o actualizar la configuración desde otra selección. El catálogo se guarda en el navegador. Insertar busca espacio libre y crea una copia independiente con contenedores vacíos y códigos nuevos. Guardá el plano para persistir lo insertado.
+
 Quien tiene permiso de edición puede pasar a Consulta sin perder el borrador. La barra de creación y las propiedades se pliegan por separado. Guardar, deshacer y rehacer siguen accesibles al plegar la barra. Usá / para buscar por código y clic derecho para ver acciones. Ctrl, Cmd o Mayús + clic suma o quita muebles. En 2D, Mayús + arrastrar desde el fondo selecciona las piezas completamente encerradas. M mide entre dos puntos y Esc limpia la herramienta. B bloquea o desbloquea la pieza activa solo en este navegador.
 
 En Organizar selección elegí eje, bordes o centros, distancia entre bordes y cantidad de copias. La distribución uniforme conserva los extremos. Las estaciones se desplazan como una unidad y las colisiones se validan por pieza. Un cambio grupal inválido se revierte completo, incluso en movimiento libre. Ctrl+Z y Ctrl+Y deshacen y rehacen la operación. Las copias reciben nuevos identificadores, sin contenedores removibles, stock ni historial. El imán de muebles es opcional y usa bordes proyectados y centros, con guías en planta.

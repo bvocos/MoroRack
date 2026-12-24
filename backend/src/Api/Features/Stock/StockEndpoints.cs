@@ -12,12 +12,12 @@ namespace Api.Features.Stock;
 /// <param name="HaciaId">A dónde va; null = afuera (retirar).</param>
 /// <param name="OtroArticulo">Se sabe que la gaveta ya tiene otro artículo y se guarda igual (pide <c>stock.mezclar</c>).</param>
 /// <param name="IdLectura">Uno por lectura, generado por la web. Si llega repetido (un reintento tras un corte), se devuelve el movimiento ya registrado.</param>
-public sealed record PedidoMovimiento(Guid ArticuloId, decimal Cantidad, Guid? DesdeId, Guid? HaciaId, string? Nota, bool OtroArticulo = false, Guid? IdLectura = null);
+public sealed record PedidoMovimiento(Guid ArticuloId, decimal Cantidad, Guid? DesdeId, Guid? HaciaId, string? Nota, bool OtroArticulo = false, Guid? IdLectura = null, long? RevisionStock = null, Guid? SectorId = null);
 
 public sealed record PedidoConfiguracion(Guid? UbicacionFijaId, bool NoSeGuarda);
 
 /// <summary>Guardar, mover, retirar y consultar mercadería por ubicación. El saldo sale siempre de sumar movimientos.</summary>
-public static class StockEndpoints
+public static partial class StockEndpoints
 {
     /// <summary>De a un movimiento por vez: el saldo se controla y se escribe sin que nadie se meta en el medio.</summary>
     internal const long CerrojoStock = 0x4D_4F_52_4F_53_54_4B; // "MOROSTK"
@@ -29,6 +29,9 @@ public static class StockEndpoints
     public static void Mapear(RouteGroupBuilder grupo)
     {
         grupo.MapGet("/lectura", Lectura).RequerirPermiso("stock.ver");
+        grupo.MapGet("/progreso", Progreso).RequerirPermiso("stock.ver");
+        grupo.MapPost("/conteos", Contar).RequerirPermiso("stock.mover");
+        grupo.MapPut("/articulos/{id:guid}/clasificacion", Clasificar).RequerirPermiso("stock.configurar");
         grupo.MapGet("/ubicaciones/{id:guid}", Ubicacion).RequerirPermiso("stock.ver");
         grupo.MapGet("/articulos/{id:guid}", Articulo).RequerirPermiso("stock.ver");
         grupo.MapPut("/articulos/{id:guid}/configuracion", Configurar).RequerirPermiso("stock.configurar");
@@ -102,6 +105,8 @@ public static class StockEndpoints
         a.Talle,
         a.Color,
         a.CodigosBarra,
+        a.MarcaLocal,
+        a.CategoriaLocal,
         stockDux = a.Stock,
         a.Activo,
         a.NoSeGuarda,
@@ -176,17 +181,25 @@ public static class StockEndpoints
     private static async Task<IResult> Articulo(Guid id, AppDbContext db, CancellationToken ct)
     {
         if (await db.Articulos.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, ct) is not { } articulo) return Results.NotFound();
+        var revision = await Revision(db,id,ct);
+        var conteos = await Vigentes(db,id,ct);
         var saldos = await Saldos.Calcular(db, articulo: id, ct: ct);
-        var ids = saldos.Select(s => (Guid?)s.UbicacionId).Append(articulo.UbicacionFijaId).OfType<Guid>();
+        var ids = saldos.Select(s => (Guid?)s.UbicacionId).Append(articulo.UbicacionFijaId).OfType<Guid>().Concat(conteos.Keys);
         var fichas = await Fichas(db, ids, ct);
         var cantidades = saldos.ToDictionary(s => s.UbicacionId, s => s.Cantidad);
         var lugares = fichas.Values
-            .Select(f => new { ubicacion = f, cantidad = cantidades.GetValueOrDefault(f.Id), fija = f.Id == articulo.UbicacionFijaId })
+            .Where(f => f.Activa || cantidades.ContainsKey(f.Id))
+            .Select(f => new { ubicacion = f, cantidad = cantidades.GetValueOrDefault(f.Id), fija = f.Id == articulo.UbicacionFijaId, conteo = conteos.GetValueOrDefault(f.Id) })
             .OrderByDescending(x => x.fija).ThenBy(x => x.ubicacion.Codigo, StringComparer.Ordinal).ToList();
         return Results.Ok(new
         {
             articulo = Datos(articulo, articulo.UbicacionFijaId is { } f ? fichas.GetValueOrDefault(f)?.Codigo : null),
             ubicaciones = lugares,
+            revisionStock = revision,
+            verificado = lugares.Sum(l => l.conteo?.Cantidad ?? 0),
+            sinVerificar = lugares.Where(l=>l.conteo == null).Sum(l=>l.cantidad),
+            pendiente = articulo.Stock is decimal dux ? Math.Max(0, dux - saldos.Sum(s=>s.Cantidad)) : (decimal?)null,
+            diferencia = saldos.Sum(s=>s.Cantidad) - articulo.Stock,
             ubicado = saldos.Sum(s => s.Cantidad),
         });
     }
@@ -254,6 +267,10 @@ public static class StockEndpoints
             return Results.Ok(await Respuesta(db, anterior, repetido: true, ct));
         }
         if (await db.Articulos.SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Results.NotFound();
+        if (p.RevisionStock is long revision && revision != await Revision(db, p.ArticuloId, ct))
+            return StockCambio();
+        if (p.SectorId is Guid sector && p.HaciaId is Guid destino && !await EnSector(db,destino,sector,ct))
+            return Conflicto("sector","La ubicación no pertenece al sector elegido.");
         var motivo = p.DesdeId is null ? MotivoMovimiento.Guardar : p.HaciaId is null ? MotivoMovimiento.Retirar : MotivoMovimiento.Mover;
         if (articulo.NoSeGuarda && motivo != MotivoMovimiento.Retirar)
             return Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado como «no se guarda en el depósito».");

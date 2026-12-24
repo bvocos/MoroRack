@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { encerrados } from './edicion'
 import ControlesTamano from './ControlesTamano.vue'
 import { anclas, centro as anclaCentral, opuesta, type Ancla, type PreviaTamano } from './redimension'
@@ -117,7 +117,21 @@ function mostrar(p: Punto) {
 }
 
 defineExpose({ encuadrar, centro, mostrar, cancelarTamano })
-onMounted(encuadrar)
+let observador:ResizeObserver|undefined
+onMounted(()=>{
+  encuadrar()
+  if(!svg.value) return
+  let anterior=svg.value.clientWidth/Math.max(1,svg.value.clientHeight)
+  observador=new ResizeObserver(([entrada])=>{
+    if(!entrada) return
+    const {width,height}=entrada.contentRect
+    if(!width||!height) return
+    if(Math.abs(width/height-anterior)>.02 && !gesto) encuadrar()
+    anterior=width/height
+  })
+  observador.observe(svg.value)
+})
+onBeforeUnmount(()=>observador?.disconnect())
 watch(() => [plano.value.ancho, plano.value.largo], encuadrar)
 
 function aMetros(e: { clientX: number; clientY: number }): Punto {
@@ -147,7 +161,7 @@ function cancelarTamano() {
   gesto = null
   emit('terminarTamano', false)
 }
-let gesto: { tipo: 'tamano'; inicio: Punto } | { tipo: 'vertice'; indice: number; movido: boolean; inicio: { x: number; y: number } } | { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean } | { tipo: 'pellizco'; distancia: number } | null = null
+let gesto: { tipo: 'tamano'; inicio: Punto } | { tipo: 'vertice'; indice: number; movido: boolean; inicio: { x: number; y: number } } | { tipo: 'pieza'; id: string; inicio: Punto; movido: boolean } | { tipo: 'vista'; inicio: { x: number; y: number }; vista: { x: number; y: number }; recorrido: number; sobrePieza: boolean; toque?:string } | { tipo: 'pellizco'; distancia: number; centro:Punto } | null = null
 
 const dibujo=ref<{a:Punto;b:Punto;id:number;tipo:'medir'|'rectangulo'}>()
 watch(()=>[props.herramienta,props.modo],()=>{dibujo.value=undefined})
@@ -165,7 +179,7 @@ function apoyar(e: PointerEvent) {
     const [a, b] = [...punteros.values()]
     if (gesto?.tipo === 'pieza') emit('arrastreFin', gesto.id, gesto.movido, true)
     if (gesto?.tipo === 'vertice') emit('verticeFin', gesto.indice, gesto.movido)
-    gesto = { tipo: 'pellizco', distancia: Math.hypot(a!.x - b!.x, a!.y - b!.y) }
+    gesto = { tipo: 'pellizco', centro:{x:(a!.x+b!.x)/2,y:(a!.y+b!.y)/2}, distancia: Math.hypot(a!.x - b!.x, a!.y - b!.y) }
     return
   }
   if (props.modo === 'contorno') {
@@ -197,7 +211,7 @@ function apoyar(e: PointerEvent) {
   }
   const id = (e.target as Element).closest('[data-id]')?.getAttribute('data-id')
   if (props.modo === 'normal' && id) {
-    emit('seleccionar', id)
+    if (props.editable || e.pointerType!=='touch') emit('seleccionar', id)
     if (props.editable && !props.fijos?.has(id)) {
       gesto = { tipo: 'pieza', id, inicio: aMetros(e), movido: false }
       emit('arrastreInicio', id)
@@ -205,7 +219,7 @@ function apoyar(e: PointerEvent) {
     }
   }
   // Sin editar, una pieza también desplaza la vista; un toque corto la deja elegida.
-  gesto = { tipo: 'vista', inicio: { x: e.clientX, y: e.clientY }, vista: { x: vista.x, y: vista.y }, recorrido: 0, sobrePieza: props.modo === 'normal' && !!id }
+  gesto = { tipo: 'vista', inicio: { x: e.clientX, y: e.clientY }, vista: { x: vista.x, y: vista.y }, recorrido: 0, toque:!props.editable && e.pointerType==='touch'?id??undefined:undefined, sobrePieza: props.modo === 'normal' && !!id }
 }
 
 function mover(e: PointerEvent) {
@@ -215,7 +229,13 @@ function mover(e: PointerEvent) {
   if (gesto?.tipo === 'pellizco' && punteros.size === 2) {
     const [a, b] = [...punteros.values()]
     const distancia = Math.hypot(a!.x - b!.x, a!.y - b!.y)
-    if (distancia > 0) acercar(gesto.distancia / distancia, aMetros({ clientX: (a!.x + b!.x) / 2, clientY: (a!.y + b!.y) / 2 }))
+    const centro={x:(a!.x+b!.x)/2,y:(a!.y+b!.y)/2}
+    const fijo=aMetros({clientX:gesto.centro.x,clientY:gesto.centro.y})
+    const actual=aMetros({clientX:centro.x,clientY:centro.y})
+    vista.x+=fijo.x-actual.x
+    vista.y+=fijo.y-actual.y
+    if(distancia>0 && gesto.distancia>0) acercar(gesto.distancia/distancia,fijo)
+    gesto.centro=centro
     gesto.distancia = distancia
   } else if (gesto?.tipo === 'vertice') {
     if (!gesto.movido && Math.hypot(e.clientX - gesto.inicio.x, e.clientY - gesto.inicio.y) < 4) return
@@ -257,6 +277,7 @@ function soltar(e: PointerEvent) {
   if (gesto?.tipo === 'vista' && gesto.recorrido < 6) {
     if (props.modo === 'escala') emit('punto', aMetros(e))
     else if (props.modo === 'contorno') emit('elegirVertice', null)
+    else if (gesto.toque && e.type==='pointerup') emit('seleccionar',gesto.toque)
     else if (!gesto.sobrePieza) emit('seleccionar', null)
   }
   gesto = null

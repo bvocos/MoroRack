@@ -42,6 +42,10 @@ it('la mesa muestra opciones independientes sin ubicaciones aun si se recibe una
   const otra = copiarMueble(e)
   otra.mueble = { tipo: 'Mesa', colorSuperficie: '#00ff00', estanteInferior: false }
   expect(partesDe(otra)[0]!.color).toBe('#00ff00')
+  const [tapa]=partesDe(otra)
+  const linea=partesDe(otra).find(p=>p.color==='#f6f5ef')!
+  expect(tapa!.z+tapa!.alto/2).toBeCloseTo(linea.z-linea.alto/2)
+  expect(linea.z+linea.alto/2).toBeCloseTo(otra.alto)
   expect(partesDe(otra).length).toBe(partesDe(e).length - 1)
   otra.niveles = otra.posicionesPorNivel = 3
   expect(almacena(otra)).toBe(false)

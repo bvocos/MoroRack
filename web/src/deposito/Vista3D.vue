@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import {
   AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, HemisphereLight,
   InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry, Path, Plane,
-  Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
+  TOUCH, Quaternion, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3, WebGLRenderer, type Material, type Object3D,
 } from 'three'
 import { alturaVisual } from './estaciones'
 import { capas, oclusion, volumen, primerVisible } from './oclusion'
@@ -24,7 +24,7 @@ import { codigoEstanteria, ZONAS, type Documento, type Zona } from './modelo'
  */
 import type { PreviaMovimiento } from './movimiento'
 /** resaltados: códigos de ubicaciones o zonas a marcar (dónde está un producto); la cámara va a la primera. */
-const props = defineProps<{ conjunto?:string[]; fijos?:Set<string>; ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
+const props = defineProps<{ compacta?:boolean; busquedaMovil?:HTMLElement|null; opcionesMovil?:HTMLElement|null; conjunto?:string[]; fijos?:Set<string>; ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null }>()
 const emit = defineEmits<{
   arrastreInicio: [id: string]
   arrastre: [id: string, dx: number, dy: number]
@@ -34,6 +34,8 @@ const emit = defineEmits<{
 
 const contenedor = ref<HTMLDivElement | null>(null)
 const sinWebGL = ref(false)
+const fichaAbierta=ref(true)
+const dedos=new Set<number>()
 const buscado = ref('')
 const noEncontrado = ref('')
 const pasillo = ref<number | null>(null)
@@ -101,6 +103,14 @@ function pedirCuadro() {
 function dibujar() {
   if (!renderer || !mundo || !camara) return
   const t = performance.now()
+  // Ganar precisión al alejarse sin recortar objetos al inspeccionarlos de cerca.
+  if(controles) {
+    const cerca=Math.max(.05,Math.min(.25,controles.getDistance()*.006))
+    if(Math.abs(camara.near-cerca)>.001) {
+      camara.near=cerca
+      camara.updateProjectionMatrix()
+    }
+  }
   if (controles && filtro.actualizar(camara,controles.target,props.seleccion,automatica.value,t,aplicarAlpha)) pedirCuadro()
   renderer.render(mundo, camara)
   medicion.dibujos++
@@ -388,6 +398,10 @@ function buscarCodigo() {
     emit('seleccionar', z.id)
     irA({ x: z.x, y: z.y, z: 0, rotacion: z.rotacion }, Math.max(z.ancho, z.largo) + 2)
   }
+  if(props.compacta) {
+    document.getElementById('b3d-codigo')?.blur()
+    return
+  }
   // La lectura siguiente reemplaza a ésta, como en Productos.
   window.setTimeout(() => (document.getElementById('b3d-codigo') as HTMLInputElement | null)?.select())
 }
@@ -419,6 +433,10 @@ function contexto(e:MouseEvent) {
   if(id) emit('contexto',id,e)
 }
 function alApoyar(e: PointerEvent) {
+  if(e.pointerType==='touch') {
+    dedos.add(e.pointerId)
+    if(dedos.size>1) {apoyo=null;return}
+  }
   if (arrastre) return
   apoyo = { x: e.clientX, y: e.clientY }
   if (e.shiftKey || e.ctrlKey || e.metaKey || !props.editable || e.button !== 0 || !renderer || !camara || !controles || e.pointerType === 'touch') return
@@ -470,6 +488,8 @@ watch(() => props.movimiento, (p, previo) => {
   if (!p) instanciasMoviles = []
 })
 function alSoltar(e: PointerEvent) {
+  dedos.delete(e.pointerId)
+  if(e.type==='pointercancel') apoyo=null
   if (arrastre) {
     if (arrastre.puntero !== e.pointerId) return
     if (e.type === 'pointerup') alMover(e)
@@ -513,21 +533,11 @@ function alSoltar(e: PointerEvent) {
   }
 }
 
-function soportaWebGL(): boolean {
-  try {
-    const c = document.createElement('canvas')
-    return !!(c.getContext('webgl2') ?? c.getContext('webgl'))
-  } catch {
-    return false
-  }
-}
-
 onMounted(() => {
   const div = contenedor.value
   if (!div) return
-  if (!soportaWebGL()) { sinWebGL.value = true; return }
   try {
-    renderer = new WebGLRenderer({ antialias: window.devicePixelRatio < 2, powerPreference: 'high-performance' })
+    renderer = new WebGLRenderer({ antialias: true, precision: 'highp', powerPreference: props.compacta?'default':'high-performance' })
   } catch {
     sinWebGL.value = true
     return
@@ -550,6 +560,8 @@ onMounted(() => {
 
   camara = new PerspectiveCamera(50, div.clientWidth / Math.max(div.clientHeight, 1), 0.05, 2000)
   controles = new OrbitControls(camara, renderer.domElement)
+  controles.touches.ONE=TOUCH.ROTATE
+  controles.touches.TWO=TOUCH.DOLLY_PAN
   controles.maxPolarAngle = Math.PI / 2 - 0.02
   controles.minDistance = 0.5
   controles.maxDistance = 600
@@ -567,9 +579,17 @@ onMounted(() => {
 
   observador = new ResizeObserver(() => {
     if (!renderer || !camara || !div.clientWidth || !div.clientHeight) return
+    const aspectoAnterior=camara.aspect
     renderer.setSize(div.clientWidth, div.clientHeight)
     camara.aspect = div.clientWidth / div.clientHeight
     camara.updateProjectionMatrix()
+    if(controles && !elegida.value && !pasillo.value && Math.abs(aspectoAnterior-camara.aspect)>.04) {
+      const ajuste=encuadrar(camara.position.y-controles.target.y>controles.getDistance()*.99)
+      cancelAnimationFrame(animacion)
+      camara.position.copy(ajuste.ojo)
+      controles.target.copy(ajuste.mira)
+      controles.update()
+    }
     pedirCuadro()
   })
   observador.observe(div)
@@ -588,6 +608,7 @@ watch(() => props.documento, () => {
   }, 60)
 }, { deep: true })
 watch(()=>props.conjunto,()=>marcarEstanteria(props.seleccion))
+watch(elegida,()=>{fichaAbierta.value=true})
 watch(() => props.seleccion, (id) => marcarEstanteria(id))
 watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion); aplicarResaltados(false); pedirCuadro() })
 watch(() => props.resaltados, () => aplicarResaltados(true), { deep: true })
@@ -618,15 +639,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="vista3d" @contextmenu="contexto" :data-resaltadas="pintadas.join(' ')">
+  <div class="vista3d" :class="{compacta}" @contextmenu="contexto" :data-resaltadas="pintadas.join(' ')">
     <div ref="contenedor" class="lienzo3d" :class="{ oculto: sinWebGL }" />
     <template v-if="!sinWebGL">
-      <form class="buscador" role="search" @submit.prevent="buscarCodigo">
+      <Teleport :to="busquedaMovil??'body'" :disabled="!busquedaMovil">
+      <form class="buscador" :class="{portatil:!!busquedaMovil}" role="search" @submit.prevent="buscarCodigo">
         <label for="b3d-codigo" class="oculto-visual">Ubicación a buscar</label>
         <input id="b3d-codigo" v-model="buscado" class="p-inputtext" placeholder="Escribí o escaneá un código" autocomplete="off" autocapitalize="characters" enterkeyhint="search" />
         <span v-if="noEncontrado" class="no-encontrado" role="status">{{ noEncontrado }}</span>
       </form>
-      <div class="camaras" role="group" aria-label="Cámara">
+      </Teleport>
+      <Teleport :to="opcionesMovil??'body'" :disabled="!opcionesMovil">
+      <div class="camaras" :class="{portatil:!!opcionesMovil}" role="group" aria-label="Cámara">
         <button type="button" @click="vistaGeneral">General</button>
         <button type="button" @click="vistaDeArriba">Desde arriba</button>
         <button type="button" :aria-pressed="verParedes" :class="{ apagado: !verParedes }" @click="alternarParedes">{{ verParedes ? 'Ocultar paredes' : 'Ver paredes' }}</button>
@@ -636,15 +660,21 @@ onBeforeUnmount(() => {
           <option v-for="n in pasillos" :key="n" :value="n">Pasillo {{ String(n).padStart(2, '0') }}</option>
         </select>
       </div>
-      <div v-if="elegida" class="ficha" role="status">
-        <strong>{{ elegida.titulo }}</strong>
+      </Teleport>
+      <div v-if="elegida" class="ficha" :class="{inferior:compacta}" role="status">
+        <button v-if="compacta" type="button" class="plegar" :aria-expanded="fichaAbierta" @click="fichaAbierta=!fichaAbierta">
+          {{elegida.titulo}} <i :class="fichaAbierta?'pi pi-angle-down':'pi pi-angle-up'"/>
+        </button>
+        <strong v-else>{{ elegida.titulo }}</strong>
+        <template v-if="!compacta||fichaAbierta">
         <div v-if="compartida" class="caras">
           <button type="button" @click="verCara('A')">Ver desde A</button>
           <button type="button" @click="verCara('B')">Ver desde B</button>
         </div>
         <span v-for="(d, i) in elegida.detalle" :key="i">{{ d }}</span>
+        </template>
       </div>
-      <p class="ayuda">Arrastrá el fondo para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
+      <p v-if="!compacta" class="ayuda">Arrastrá el fondo para girar, con dos dedos o la rueda para acercar, y con el botón derecho (o tres dedos) para desplazar.</p>
     </template>
     <slot v-else name="sin-webgl" />
   </div>
@@ -676,4 +706,15 @@ onBeforeUnmount(() => {
   .ficha { bottom: 3.6rem; }
   .ayuda { display: none; }
 }
+.compacta.vista3d{display:block}
+.compacta .lienzo3d{position:absolute;inset:0}
+.portatil.buscador{position:relative;inset:auto;width:100%;padding:0;min-width:0}
+.portatil.buscador input{min-width:0;height:40px;font-size:16px;box-shadow:none}
+.portatil .no-encontrado{position:absolute;top:100%;z-index:3}
+.portatil.camaras{position:static;display:grid;grid-template-columns:1fr 1fr;max-width:none;justify-content:stretch;padding:.3rem}
+.portatil.camaras select{grid-column:1/-1;font-size:16px}
+.portatil.camaras>*{min-height:40px}
+.ficha.inferior{inset:auto .5rem .5rem;max-width:none;max-height:38%;overflow:auto;padding:.2rem .65rem .4rem;font-size:.83rem}
+.plegar{display:flex;justify-content:space-between;align-items:center;min-height:36px;border:0;background:white;color:var(--tinta);font:inherit;font-weight:700;text-align:left}
+@media(pointer:coarse){.ayuda{display:none}}
 </style>
