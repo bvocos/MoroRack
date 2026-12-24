@@ -775,6 +775,49 @@ public sealed class StockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Local_y_No_se_guarda_dan_lo_mismo_en_falta_ubicar_el_avance_y_la_conciliacion()
+    {
+        if (!datos.Disponible) return;
+        // Dux 10 de cada uno. JO002-41.5 tiene 3 ubicados; JO002-42, 2 pagados sin retirar. ULTRA102 es Local y PEL-3, «no se guarda».
+        await MoverBien(admin, "JO002-41.5", 3, null, "P01-E01-N01");
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Pedidos.Add(new Pedido
+            {
+                IdTiendaNube = 902, Numero = 902, EstadoTienda = "open", PagoTienda = "paid", Estado = EstadoPedido.PorPreparar,
+                Lineas = [new LineaPedido { IdTiendaNube = 1, Sku = "JO002", Nombre = "Joma", Cantidad = 2, Estado = EstadoLinea.Emparejada, ArticuloId = articulos["JO002-42"] }],
+            });
+            await db.SaveChangesAsync();
+        }
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["ULTRA102"] }, enLocal = true })).IsSuccessStatusCode);
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["PELOTAS"] }, noSeGuarda = true })).IsSuccessStatusCode);
+
+        var carga = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=faltan&porPagina=100");
+        var falta = carga.GetProperty("articulos").EnumerateArray()
+            .ToDictionary(a => a.GetProperty("articulo").GetProperty("id").GetGuid(), a => a.GetProperty("falta").GetDecimal());
+        var avance = (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga/avance")).GetProperty("porUbicar");
+        var conciliacion = await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion");
+        var sinUbicar = conciliacion.GetProperty("filas").EnumerateArray()
+            .ToDictionary(f => f.GetProperty("id").GetGuid(), f => f.GetProperty("porLocalizar").GetDecimal());
+
+        // Lo mismo en los tres lados: ni el Local ni el que no se guarda quedan por ubicar.
+        var esperado = new Dictionary<Guid, decimal> { [articulos["JO002-41.5"]] = 7, [articulos["JO002-42"]] = 12 };
+        Assert.Equal(esperado, falta);
+        Assert.Equal(esperado, sinUbicar);
+        Assert.Equal((2, 19m), (avance.GetProperty("productos").GetInt32(), avance.GetProperty("unidades").GetDecimal()));
+        var resumen = conciliacion.GetProperty("resumen");
+        Assert.Equal((2, 19m), (resumen.GetProperty("sinUbicar").GetInt32(), resumen.GetProperty("unidadesSinUbicar").GetDecimal()));
+
+        // Y al quitarles la marca, los dos vuelven igual a los tres lados.
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["ULTRA102"] }, enLocal = false })).IsSuccessStatusCode);
+        Assert.True((await admin.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["PELOTAS"] }, noSeGuarda = false })).IsSuccessStatusCode);
+        Assert.Equal(4, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?lista=faltan")).GetProperty("total").GetInt32());
+        Assert.Equal(39m, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga/avance")).GetProperty("porUbicar").GetProperty("unidades").GetDecimal());
+        Assert.Equal(39m, (await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion")).GetProperty("resumen").GetProperty("unidadesSinUbicar").GetDecimal());
+    }
+
+    [Fact]
     public async Task Quien_guarda_ve_el_plano_para_elegir_sin_poder_editarlo()
     {
         if (!datos.Disponible) return;
@@ -798,6 +841,36 @@ public sealed class StockTests : IAsyncLifetime
         // Quien sólo consulta no lo pide.
         var consulta = await Persona("consulta-plano", "consulta");
         Assert.Equal(HttpStatusCode.Forbidden, (await consulta.GetAsync("/api/stock/plano")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Conciliacion_separa_faltantes_sobrantes_y_pendientes_sin_ajustar()
+    {
+        if (!datos.Disponible) return;
+        var id=articulos["PELOTAS"];
+        var url="/api/pedidos/comparacion";
+        var uno="P01-E01-N01";
+        var dos="P01-E01-N02";
+        await MoverBien(admin,"PELOTAS",3,null,uno);
+        var revision=await MoverBien(admin,"PELOTAS",2,null,dos);
+        foreach (var (lugar,n) in new[]{(uno,2),(dos,3)})
+            (await admin.PostAsJsonAsync("/api/stock/conteos",new {articuloId=id,ubicacionId=lugares[lugar],cantidad=n,
+                revisionStock=revision,idLectura=Guid.NewGuid()})).EnsureSuccessStatusCode();
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{id}/clasificacion",new {marca="Cancha",categoria="Juego"})).EnsureSuccessStatusCode();
+        var pagina=await admin.GetFromJsonAsync<JsonElement>(url+"?tipo=fisico&marca=Cancha&categoria=Juego&buscar=PEL-3&exportar=true");
+        var fila=Assert.Single(pagina.GetProperty("filas").EnumerateArray());
+        Assert.Equal(5,fila.GetProperty("porLocalizar").GetDecimal());
+        Assert.Equal(5,fila.GetProperty("verificado").GetDecimal());
+        Assert.Equal(1,fila.GetProperty("faltanteFisico").GetDecimal());
+        Assert.Equal(1,fila.GetProperty("sobranteFisico").GetDecimal());
+        Assert.NotEqual(JsonValueKind.Null,fila.GetProperty("ultimoConteo").ValueKind);
+        var ruta=$"{url}/{id}/revision";
+        (await admin.PostAsJsonAsync(ruta,new {resolver=false,nota="Revisar ambos niveles"})).EnsureSuccessStatusCode();
+        Assert.Single((await admin.GetFromJsonAsync<JsonElement>(url+"?tipo=reconteo")).GetProperty("filas").EnumerateArray());
+        (await admin.PostAsJsonAsync(ruta,new {resolver=true,nota="Se identificó un error de ubicación"})).EnsureSuccessStatusCode();
+        Assert.Empty((await admin.GetFromJsonAsync<JsonElement>(url+"?tipo=reconteo")).GetProperty("filas").EnumerateArray());
+        Assert.Equal(3,await Saldo(uno,"PELOTAS"));
+        Assert.Equal(2,await Saldo(dos,"PELOTAS"));
     }
 
     [Fact]

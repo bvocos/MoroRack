@@ -52,12 +52,41 @@ export interface LineaDetalle {
   falta: number
   sobra: number
   articulo: ArticuloStock | null
-  ubicaciones: { ubicacion: FichaUbicacion; cantidad: number }[]
   /** Si está marcado Local: lo que hay en el local según Dux. Retirarlo de ahí al armar queda para después. */
   local?: DatosLocal | null
+  faltante?: string|null
+  ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; disponible?:number; reservado?:number; x?:number|null; y?:number|null }[]
+}
+
+export function recorrido(pedidos:DetallePedido[]) {
+  const paradas=pedidos.flatMap(p=>p.lineas.flatMap(l=>l.ubicaciones
+    .filter(u=>l.falta>0 && (u.reservado??0)>0)
+    .map(u=>({pedido:p.id,numero:p.numero,linea:l.id,producto:[l.articulo?.codigo,l.articulo?.talle,l.articulo?.color].filter(Boolean).join(' · '), ...u}))))
+  const orden:typeof paradas=[]
+  let x=0,y=0
+  while(paradas.length) {
+    let mejor=0, distancia=Infinity
+    for(const [i,u] of paradas.entries()) {
+      if(u.x==null || u.y==null) continue
+      const d=(u.x-x)**2+(u.y-y)**2
+      if(d<distancia) {mejor=i; distancia=d}
+    }
+    const parada=paradas.splice(mejor,1)[0]!
+    orden.push(parada)
+    x=parada.x??x
+    y=parada.y??y
+  }
+  return orden
 }
 
 export interface DetallePedido {
+  embalaje?: {
+    inicio:string; actualizado:string; operario:string; version:number; pausado:boolean
+    incidencias:string[]
+    bultos:{codigo:string; contenido:Record<string,number>}[]
+  } | null
+  inicioPicking?:string|null
+  ultimaActividad?:string|null
   id: string
   numero: number
   comprador: string | null

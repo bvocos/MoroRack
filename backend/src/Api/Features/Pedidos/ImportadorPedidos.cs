@@ -142,6 +142,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
             (pedido.ArmadoPorId, pedido.ArmadoPor, pedido.ArmadoEn) = (null, null, null);
             (pedido.ControladoPorId, pedido.ControladoPor, pedido.ControladoEn, pedido.ControloQuienArmo) = (null, null, null, false);
             foreach (var l in pedido.Lineas) l.Controlado = 0;
+            pedido.EmbalajeJson = null;
         }
         if (pedido.Cancelado) return;
         if (leido.EmbaladoEnTienda && !completo && pedido.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando)

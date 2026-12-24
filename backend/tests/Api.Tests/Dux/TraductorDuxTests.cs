@@ -96,6 +96,21 @@ public class TraductorDuxTests
     }
 
     [Fact]
+    public void No_suma_depositos_virtuales_ni_filas_repetidas_de_la_variante()
+    {
+        var item=TraductorDux.Item(J("""
+            {"cod_item":"A","stock":[
+              {"id":1,"id_det_item":11,"stock_disponible":5},
+              {"id":1,"id_det_item":11,"stock_disponible":5},
+              {"id":2,"id_det_item":11,"stock_disponible":5},
+              {"id":1,"id_det_item":12,"stock_disponible":4},
+              {"id":1,"id_det_item":12,"stock_disponible":2}]}
+            """), Lista1Deposito1);
+        Assert.Equal(5m,item.Detalles.Single(d=>d.IdDetItem==11).Stock);
+        Assert.Null(item.Detalles.Single(d=>d.IdDetItem==12).Stock);
+    }
+
+    [Fact]
     public void Precios_y_stock_de_otras_listas_y_depositos_mezclados()
     {
         var item = TraductorDux.Item(J("""

@@ -27,7 +27,7 @@ test('la lista y el armado de un pedido entran en la pantalla', async ({ page },
   await page.getByRole('button', { name: 'Armar este pedido' }).click()
   await leerEnPedido(page, ubicacion)
   await leerEnPedido(page, BARRAS.pelotas)
-  await expect(avisoPedido(page)).toHaveText('Pedido armado. Ahora lo controla otra persona.')
+  await expect(avisoPedido(page)).toHaveText('Pedido armado. Listo para el control de embalaje.')
   await sinDesborde(page)
   await info.attach('pedido', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
 })

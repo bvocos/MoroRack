@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { recorrido } from '@/pedidos'
+import ControlEmbalaje from './ControlEmbalaje.vue'
 import { useRoute } from 'vue-router'
 import { AxiosError } from 'axios'
 import Button from 'primevue/button'
@@ -19,8 +21,20 @@ import { accion, lineasVisibles, marcas, porResolver, textoEstado, ubicacionesPe
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 
 const ruta = useRoute()
-const id = computed(() => String(ruta.params.id))
+const props=defineProps<{pedidoId?:string}>()
+const emitir=defineEmits<{actualizado:[pedido:DetallePedido]}>()
+const id = computed(() => props.pedidoId??String(ruta.params.id))
 const pedido = ref<DetallePedido | null>(null)
+watch(pedido,p=>{if(p) emitir('actualizado',p)})
+const sugerida=computed(()=>pedido.value?recorrido([pedido.value])[0]:null)
+const reservado=(l:LineaDetalle)=>l.ubicaciones.reduce((n,u)=>n+(u.reservado??0),0)
+const manual=ref<LineaDetalle|null>(null)
+const origenManual=ref('')
+const unidades=ref('')
+const incidencia=ref<LineaDetalle|null>(null)
+const notaFalta=ref('')
+const procesandoManual=ref(false)
+defineExpose({pendiente:()=>!!sinRespuesta.value||cola.ocupada||!!ocupado.value||procesandoManual.value||!!manual.value||!!incidencia.value})
 const error = ref('')
 const ocupado = ref('')
 const aviso = ref<{ tipo: 'success' | 'info' | 'warn' | 'error'; texto: string } | null>(null)
@@ -28,7 +42,12 @@ const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 
 const verFecha = (f: string | null) => (f ? fecha.format(new Date(f)) : '')
 const queHacer = computed(() => (pedido.value ? accion(pedido.value, sesion.puede) : 'nada'))
 const lineas = computed(() => (pedido.value ? lineasVisibles(pedido.value) : []))
-const esAdministrador = computed(() => sesion.esAdministrador())
+const bulto=ref('')
+const enControl=ref(false)
+watch(pedido,p=>{
+  const lista=p?.embalaje?.bultos
+  if(!lista?.some(b=>b.codigo===bulto.value)) bulto.value=lista?.[0]?.codigo??''
+},{flush:'sync'})
 const esDeRed = (e: unknown) => e instanceof AxiosError && !e.response
 
 async function cargar() {
@@ -75,8 +94,17 @@ const cantidad = ref(1)
 const sinRespuesta = ref<{ texto: string; cuerpo: Record<string, unknown>; ruta: string } | null>(null)
 const escaneando = computed(() => queHacer.value === 'armar' || queHacer.value === 'registrarSalida' || queHacer.value === 'controlar')
 const controlando = computed(() => queHacer.value === 'controlar')
-/** Quien lo armó no lo controla, salvo un administrador (y queda registrado). */
-const controlBloqueado = computed(() => controlando.value && pedido.value?.armadoPorMi === true && !esAdministrador.value)
+function datosControl(accion:string,datos:Record<string,unknown>={}) {
+  return {accion,...datos,version:pedido.value?.embalaje?.version??0,bulto:bulto.value||null,idLectura:nuevoIdLectura()}
+}
+async function controlar(accion:string,datos:Record<string,unknown>={}) {
+  if(cola.ocupada || sinRespuesta.value || enControl.value) return
+  enControl.value=true
+  const cuerpo=datosControl(accion,datos)
+  try {
+    await cola.elegir(()=>enviar(accion,`/pedidos/${id.value}/controles`,cuerpo))
+  } finally {enControl.value=false; enfocar()}
+}
 
 const indicacion = computed(() => {
   if (controlando.value) return 'Escaneá cada producto del paquete, de a uno.'
@@ -94,6 +122,29 @@ const cola = new ColaDeLecturas(
   (texto) => { aviso.value = { tipo: 'warn', texto } },
 )
 
+async function confirmarManual() {
+  const l=manual.value
+  const n=leerCantidad(unidades.value)
+  const u=l?.ubicaciones.find(u=>u.ubicacion.id===origenManual.value)
+  if(!l?.articulo || !n || !u || cola.ocupada || sinRespuesta.value || procesandoManual.value) return
+  const codigo=l.articulo.codigo
+  procesandoManual.value=true
+  try {
+    ubicacion.value=u.ubicacion
+    manual.value=null
+    await cola.elegir(()=>enviar(codigo,'/pedidos/'+id.value+'/retiros',{
+      codigo, lineaId:l.id, manual:true, cantidad:n, ubicacionId:u.ubicacion.id, idLectura:nuevoIdLectura()
+    }))
+  } finally {procesandoManual.value=false; enfocar()}
+}
+
+async function informarFaltante(){
+  if(!incidencia.value || !notaFalta.value.trim() || ocupado.value) return
+  const cuerpo={lineaId:incidencia.value.id,nota:notaFalta.value.trim()}
+  incidencia.value=null
+  await hacer('faltante',()=>http.post('/pedidos/'+id.value+'/faltante',cuerpo))
+}
+
 function leer() {
   const texto = limpiarLectura(lectura.value)
   lectura.value = ''
@@ -107,7 +158,7 @@ async function procesar(texto: string): Promise<ResultadoLectura> {
     aviso.value = { tipo: 'info', texto: `El próximo producto va por ${verCantidad(escrita)}.` }
     return 'bien'
   }
-  if (controlando.value) return enviar(texto, `/pedidos/${id.value}/controles`, { codigo: texto })
+  if (controlando.value) return enviar(texto, `/pedidos/${id.value}/controles`, datosControl('leer',{codigo:texto}))
   try {
     const { data } = await conReintentos(() => http.get<Lectura>('/stock/lectura', { params: { codigo: texto } }), esDeRed)
     if (data.tipo === 'ubicacion') {
@@ -129,6 +180,7 @@ async function enviar(texto: string, rutaApi: string, cuerpo: Record<string, unk
     const { data } = await conReintentos(() => http.post(rutaApi, cuerpo), esDeRed)
     const antes = pedido.value
     pedido.value = 'pedido' in data ? data.pedido : data
+    if(cuerpo.accion==='nuevo') bulto.value=pedido.value?.embalaje?.bultos.at(-1)?.codigo??''
     cantidad.value = 1
     aviso.value = { tipo: 'success', texto: resumenLectura(texto, cuerpo, antes) }
     return 'bien'
@@ -140,7 +192,7 @@ async function enviar(texto: string, rutaApi: string, cuerpo: Record<string, unk
     }
     // Frena: el producto no es del pedido, ya está todo, o lo tomó otro.
     aviso.value = { tipo: e instanceof AxiosError && e.response?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
-    if (e instanceof AxiosError && e.response?.data?.motivo && ['tomado', 'sinTomar', 'estado', 'cancelado', 'cambio'].includes(e.response.data.motivo)) void cargar()
+    if (e instanceof AxiosError && e.response?.data?.motivo && (cuerpo.accion || ['tomado', 'sinTomar', 'estado', 'cancelado', 'cambio'].includes(e.response.data.motivo))) await cargar()
     return 'mal'
   }
 }
@@ -151,12 +203,13 @@ function resumenLectura(texto: string, cuerpo: Record<string, unknown>, antes: D
   const previa = (id: string) => antes?.lineas.find(x => x.id === id)
   const nombre = (l: LineaDetalle) => `${l.sku ?? l.nombre}${l.variante ? ` (${l.variante})` : ''}`
   if (!('ubicacionId' in cuerpo)) {
-    if (p.estado === 'Controlado') return `Controlado. ${p.controloQuienArmo ? 'Quedó registrado que lo controló quien lo armó.' : 'Ya se puede despachar.'}`
+    if (p.estado === 'Controlado') return 'Embalado y pendiente de despacho.'
+    if(cuerpo.accion!=='leer') return 'Embalaje actualizado.'
     const l = p.lineas.find(x => x.controlado !== (previa(x.id)?.controlado ?? 0))
     return l ? `${nombre(l)} está bien: ${verCantidad(l.controlado)} de ${verCantidad(l.requerido)}.` : `«${texto}» está bien.`
   }
   if (p.estado === 'Despachado' && antes?.salioSinRegistrar) return 'Listo: quedó registrado de dónde salió el pedido.'
-  if (p.estado === 'Armado') return 'Pedido armado. Ahora lo controla otra persona.'
+  if (p.estado === 'Armado') return 'Pedido armado. Listo para el control de embalaje.'
   const l = p.lineas.find(x => x.retirado !== (previa(x.id)?.retirado ?? 0))
   return `Sacaste ${verCantidad(Number(cuerpo.cantidad))} × ${l ? nombre(l) : texto} de ${ubicacion.value?.codigo}.`
 }
@@ -282,7 +335,26 @@ const estadoLinea = (l: LineaDetalle) =>
 </script>
 
 <template>
-  <p class="volver"><RouterLink to="/pedidos">← Pedidos</RouterLink></p>
+  <p v-if="!pedidoId" class="volver"><RouterLink to="/pedidos">← Pedidos</RouterLink></p>
+  <Dialog :visible="!!manual" modal header="Confirmar retiro manual" @update:visible="manual=null" :style="{width:'26rem',maxWidth:'95vw'}">
+    <form v-if="manual?.articulo" class="manual" @submit.prevent="confirmarManual">
+      <strong>#{{pedido?.numero}} · {{manual.articulo.codigo}} · {{manual.articulo.nombre}}</strong>
+      <span>{{[manual.articulo.talle,manual.articulo.color,manual.variante].filter(Boolean).join(' · ')}}</span>
+      <select v-model="origenManual" required aria-label="Ubicación de retiro">
+        <option value="">Elegí ubicación</option>
+        <option v-for="u in manual.ubicaciones" :key="u.ubicacion.id" :value="u.ubicacion.id" :disabled="!u.disponible">{{u.ubicacion.codigo}} · {{verCantidad(u.disponible??0)}} disponibles</option>
+      </select>
+      <InputText v-model="unidades" inputmode="decimal" aria-label="Cantidad a retirar" placeholder="Cantidad a retirar"/>
+      <Button type="submit" label="Confirmar retiro" :disabled="!origenManual || !leerCantidad(unidades) || procesandoManual"/>
+    </form>
+  </Dialog>
+  <Dialog :visible="!!incidencia" modal header="Informar faltante" @update:visible="incidencia=null" :style="{width:'26rem',maxWidth:'95vw'}">
+    <form v-if="incidencia" class="manual" @submit.prevent="informarFaltante">
+      <strong>#{{pedido?.numero}} · {{incidencia.sku}} · {{incidencia.variante}} · Pendiente {{verCantidad(incidencia.falta)}}</strong>
+      <textarea v-model="notaFalta" maxlength="300" placeholder="Ubicación, cantidad faltante y motivo" required/>
+      <Button type="submit" label="Registrar sin descontar stock" :disabled="!notaFalta.trim()"/>
+    </form>
+  </Dialog>
   <Message v-if="error" severity="error">{{ error }}</Message>
   <p v-if="!pedido && !error" class="nota">Cargando…</p>
 
@@ -290,6 +362,7 @@ const estadoLinea = (l: LineaDetalle) =>
     <div class="encabezado">
       <div>
         <h1>Pedido #{{ pedido.numero }}</h1>
+        <small v-if="pedido.inicioPicking">Inicio {{verFecha(pedido.inicioPicking)}} · {{pedido.armandoPor || pedido.armadoPor || 'Sin asignar'}} · {{pedido.armadoEn?'Armado':'Actividad'}} {{verFecha(pedido.armadoEn??pedido.ultimaActividad??null)}}</small>
         <p class="nota">
           <span data-prueba="estado">{{ textoEstado(pedido.estado) }}</span> · {{ pedido.retiro ? 'Retira en el local' : 'Envío' }}
           <template v-if="pedido.comprador"> · {{ pedido.comprador }}</template>
@@ -319,15 +392,18 @@ const estadoLinea = (l: LineaDetalle) =>
       </div>
     </section>
 
+    <ControlEmbalaje v-if="pedido.embalaje && (controlando || pedido.estado==='Controlado')" v-model="bulto" :pedido="pedido"
+      :bloqueado="enControl || !!sinRespuesta" @accion="controlar" />
     <section v-if="escaneando" class="panel lector" :class="{ control: controlando }">
-      <p v-if="controlBloqueado" class="ayuda" data-prueba="quien-armo">Lo armaste vos: lo tiene que controlar otra persona.</p>
+      <p v-if="controlando && pedido.embalaje?.pausado">Embalaje pausado. Reanudá para continuar.</p>
       <template v-else>
-        <Message v-if="controlando && pedido.armadoPorMi" severity="warn">Lo armaste vos. Como sos administrador podés controlarlo, y queda registrado.</Message>
+        <small v-if="controlando && pedido.armadoPorMi" data-prueba="quien-armo">Controlás tu propio picking. Queda registrado.</small>
         <div v-if="!controlando" class="lugares">
           <span class="lugar" :class="{ vacio: !ubicacion }"><small>Sacás de</small><b>{{ ubicacion?.codigo ?? '—' }}</b></span>
           <span v-if="cantidad !== 1" class="lugar"><small>Próximo</small><b>× {{ verCantidad(cantidad) }}</b></span>
         </div>
         <label for="p-lectura" class="indicacion">{{ indicacion }}</label>
+        <p v-if="!controlando && sugerida && !pedidoId" class="ayuda">Siguiente sugerida · {{sugerida.ubicacion.codigo}} · {{sugerida.producto}} × {{verCantidad(sugerida.reservado!)}}</p>
         <InputText id="p-lectura" ref="campo" v-model="lectura" placeholder="Escaneá o escribí y Enter" autocomplete="off" autocapitalize="characters" enterkeyhint="go"
           fluid :disabled="!!sinRespuesta" @keydown.enter.prevent="leer" />
         <small v-if="!controlando" class="ayuda">Para sacar varios iguales, escribí «*3» antes del producto.</small>
@@ -356,7 +432,11 @@ const estadoLinea = (l: LineaDetalle) =>
           <small v-if="l.variante">{{ l.variante }}</small>
           <small v-if="!l.vigente">Ya no está en el pedido.</small>
           <span v-if="estadoLinea(l)" class="estado"><Tag :severity="estadoLinea(l)!.tipo" :value="estadoLinea(l)!.texto" /> <small v-if="l.motivo">{{ l.motivo }}</small></span>
-          <span v-if="l.articulo && l.articulo.codigo !== l.sku" class="ayuda">Dux: {{ l.articulo.codigo }} {{ [l.articulo.talle, l.articulo.color].filter(Boolean).join(' ') }}</span>
+          <span v-if="l.articulo" class="ayuda">Dux: {{ l.articulo.codigo }} {{ [l.articulo.talle, l.articulo.color].filter(Boolean).join(' ') }}</span>
+          <small v-if="l.faltante">Faltante informado · {{l.faltante}}</small>
+          <small v-if="l.requerido>0 && !pedido.cancelado && !pedido.salioSinRegistrar && pedido.estado!=='Despachado'">
+            Reservado {{verCantidad(reservado(l))}} · Por extraer {{verCantidad(l.falta)}} · Extraído pendiente de despacho {{verCantidad(Math.min(l.requerido,l.retirado))}}
+          </small>
         </div>
         <div class="cantidades">
           <span><small>Pide</small><b>{{ verCantidad(l.cantidad) }}</b></span>
@@ -365,7 +445,11 @@ const estadoLinea = (l: LineaDetalle) =>
         </div>
         <div class="donde">
           <template v-if="l.articulo && l.requerido > 0 && l.falta > 0">
-            <span v-for="u in l.ubicaciones" :key="u.ubicacion.id" class="ubicacion"><b>{{ u.ubicacion.codigo }}</b> <small>{{ verCantidad(u.cantidad) }}</small></span>
+            <span v-for="u in l.ubicaciones" :key="u.ubicacion.id" class="ubicacion"><b>{{ u.ubicacion.codigo }}</b> <small>{{ verCantidad(u.cantidad) }} · disponible {{verCantidad(u.disponible??0)}} · reservado {{verCantidad(u.reservado??0)}}</small></span>
+            <template v-if="queHacer==='armar' && !sinRespuesta">
+              <Button v-if="l.ubicaciones.some(u=>u.disponible)" label="Retiro manual" size="small" outlined @click="manual=l;origenManual='';unidades=''"/>
+              <Button label="Informar faltante" size="small" text @click="incidencia=l;notaFalta=''"/>
+            </template>
             <span v-if="l.local" class="ubicacion local" data-prueba="local">{{ textoLocal(l.local) }}</span>
             <span v-else-if="!l.ubicaciones.length" class="ubicacion sin">Sin ubicar <small>Dux: {{ l.articulo.stockDux === null ? 's/d' : verCantidad(l.articulo.stockDux) }}</small></span>
           </template>
@@ -425,6 +509,8 @@ const estadoLinea = (l: LineaDetalle) =>
 </template>
 
 <style scoped>
+.manual {display:grid;gap:.75rem}
+.manual select,.manual textarea {font:inherit;padding:.7rem;border:1px solid var(--linea);border-radius:6px;width:100%;min-width:0}
 .volver { margin: 0 0 .5rem; }
 .volver a { color: var(--acento); }
 .marcas { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .75rem; }
