@@ -21,6 +21,7 @@ public sealed record PedidoConfiguracion(Guid? UbicacionFijaId, bool NoSeGuarda)
 
 /// <summary>Marcar o desmarcar «Local» de uno o varios artículos.</summary>
 public sealed record PedidoLocal(List<Guid>? Ids, bool EnLocal);
+public sealed record PedidoNoSeGuarda(List<Guid>? Ids, bool NoSeGuarda);
 
 /// <summary>Guardar, mover, retirar y consultar mercadería por ubicación. El saldo sale siempre de sumar movimientos.</summary>
 public static partial class StockEndpoints
@@ -42,6 +43,7 @@ public static partial class StockEndpoints
         grupo.MapGet("/articulos/{id:guid}", Articulo).RequerirPermiso("stock.ver");
         grupo.MapPut("/articulos/{id:guid}/configuracion", Configurar).RequerirPermiso("stock.configurar");
         grupo.MapPut("/articulos/local", MarcarLocal).RequerirPermiso("stock.mover");
+        grupo.MapPut("/articulos/no-se-guarda", MarcarNoSeGuarda).RequerirPermiso("stock.configurar");
         CargaInicial.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapPost("/movimientos", Mover).RequerirPermiso("stock.mover");
@@ -424,7 +426,58 @@ public static partial class StockEndpoints
         return Results.Ok(new
         {
             cambiados,
-            omitidos = omitidos.Select(a => new { a.Id, a.Codigo, a.Talle, a.Color, motivo = "Está marcado «no se guarda en el depósito»." }),
+            omitidos = omitidos.Select(a => new { a.Id, a.Codigo, a.Nombre, a.Talle, a.Color, motivo = "Está marcado «no se guarda en el depósito»." }),
+        });
+    }
+
+    /// <summary>
+    /// Marca o desmarca «no se guarda en el depósito» de a varios (envíos, servicios, fletes). Sólo con «stock.configurar»; lo
+    /// decide una persona, nunca se marca solo. Con el cerrojo de stock tomado, para que nadie guarde mientras tanto. No se marcan
+    /// los que tienen algo ubicado, los «Local» ni los que tienen ubicación fija: se devuelven con el motivo. Queda en la
+    /// auditoría, uno por artículo.
+    /// </summary>
+    private static async Task<IResult> MarcarNoSeGuarda(PedidoNoSeGuarda p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
+    {
+        var ids = (p.Ids ?? []).Distinct().ToList();
+        if (ids.Count is 0 or > MaximoLocalPorVez) return Invalido("ids", $"Elegí de 1 a {MaximoLocalPorVez} productos.");
+        await using var transaccion = await db.Database.BeginTransactionAsync(ct);
+        await Cerrar(db, ct);
+        var articulos = await db.Articulos.Where(a => ids.Contains(a.Id)).ToListAsync(ct);
+        if (articulos.Count != ids.Count) return Results.NotFound();
+        var ubicado = p.NoSeGuarda
+            ? (await Saldos.Calcular(db, ct: ct, articulos: [.. ids])).GroupBy(s => s.ArticuloId).ToDictionary(g => g.Key, g => g.Sum(s => s.Cantidad))
+            : [];
+        string? Motivo(Articulo a) =>
+            !p.NoSeGuarda ? null
+            : a.EnLocal ? "Está marcado «Local»: es un producto del local."
+            : ubicado.GetValueOrDefault(a.Id) is > 0 and var n ? $"Tiene {n:0.###} ubicado en el depósito: retiralo antes."
+            : a.UbicacionFijaId is not null ? "Tiene ubicación fija: sacásela antes."
+            : null;
+        var omitidos = articulos.Where(a => a.NoSeGuarda != p.NoSeGuarda).Select(a => (a, motivo: Motivo(a))).Where(x => x.motivo is not null).ToList();
+        var ahora = DateTimeOffset.UtcNow;
+        var cambiados = 0;
+        foreach (var a in articulos.Where(a => a.NoSeGuarda != p.NoSeGuarda).Except(omitidos.Select(x => x.a)))
+        {
+            a.NoSeGuarda = p.NoSeGuarda;
+            cambiados++;
+            db.RegistrosAuditoria.Add(new RegistroAuditoria
+            {
+                FechaHora = ahora,
+                UsuarioId = persona.IdUsuario(),
+                Usuario = persona.FindFirstValue("usuario") ?? "",
+                Accion = "Cambio",
+                Entidad = "Articulo",
+                EntidadId = a.Id.ToString(),
+                Descripcion = string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x))),
+                DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?> { ["NoSeGuarda"] = new { antes = !p.NoSeGuarda, ahora = p.NoSeGuarda } }, Json),
+            });
+        }
+        await db.SaveChangesAsync(ct);
+        await transaccion.CommitAsync(ct);
+        return Results.Ok(new
+        {
+            cambiados,
+            omitidos = omitidos.Select(x => new { x.a.Id, x.a.Codigo, x.a.Nombre, x.a.Talle, x.a.Color, x.motivo }),
         });
     }
 

@@ -90,7 +90,7 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 - **Cualquier producto en cualquier lugar.** Cada sector es también una ubicación («SEC-CALZADO»), y hay zonas «Piso o pallet». Las mesas no tienen ubicaciones.
 - **Carga inicial** (en Guardar): el avance, «Falta ubicar» (lo que Dux dice que hay y no está ubicado, con filtro, orden y páginas) y «Buscar» sin acentos. Cada producto tiene «Guardar 12» (todo lo que falta) u otra cantidad; si otra persona ubicó parte mientras tanto, avisa y no guarda de más.
 - **Local:** lo marcado «Local» está en el local, sin ubicación. Lo que hay ahí se calcula: stock de Dux + lo pagado sin retirar − lo ubicado, y se muestra «Local: 4 (según Dux)». Se marca desde el producto o de a varios en «Falta ubicar» (`stock.mover`).
-- **Ubicación fija** opcional (un nivel, nicho, cajón, zona o sector) y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`). Dux no las pisa.
+- **Ubicación fija** opcional (un nivel, nicho, cajón, zona o sector) y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`), o de a varios desde la carga inicial (con sugerencias por el nombre, como envíos o fletes, que confirma una persona). Dux no las pisa. En la carga inicial, la pestaña «Marcados» muestra los «Local» y los «No se guarda» y les quita la marca.
 - **El plano no deja inactiva una ubicación con stock**, aunque se confirme; renumerar con stock pide confirmación y el stock sigue en su lugar.
 - **Permisos:** `stock.ver` (todos), `stock.mover` (Encargado, Recepción, Armador) y `stock.configurar` (Encargado).
 

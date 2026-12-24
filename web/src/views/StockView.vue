@@ -563,7 +563,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     @elegir="elegirDelSelector" @reenfocar="enfocar" />
 
   <!-- La carga progresiva de José y la carga inicial no se muestran juntas: cada una tiene su lista. -->
-  <CargaInicial v-if="paso.modo === 'guardar' && !enCarga" ref="carga" :bloqueado="!!bloqueoSelector" :puede-marcar="puedeMover" @guardar="guardarDesdeLista" @reenfocar="enfocar" />
+  <CargaInicial v-if="paso.modo === 'guardar' && !enCarga" ref="carga" :bloqueado="!!bloqueoSelector" :puede-marcar="puedeMover" :puede-configurar="puedeConfigurar" @guardar="guardarDesdeLista" @reenfocar="enfocar" />
 
   <section v-if="consulta?.tipo === 'ubicacion'" class="consulta">
     <header>

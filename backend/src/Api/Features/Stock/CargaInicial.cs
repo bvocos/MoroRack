@@ -30,8 +30,10 @@ public static class CargaInicial
     }
 
     /// <summary>
-    /// <paramref name="lista"/>: «faltan» (lo que Dux dice que hay y no tiene lugar, sin los del local ni los que no se guardan)
-    /// o «todos» (la búsqueda: cada variante con lo que dice Dux y lo que falta). <paramref name="buscar"/>: nombre, SKU, talle o
+    /// <paramref name="lista"/>: «faltan» (lo que Dux dice que hay y no tiene lugar, sin los del local ni los que no se guardan),
+    /// «todos» (la búsqueda: cada variante con lo que dice Dux y lo que falta), «local» y «noSeGuarda» (los marcados, también
+    /// los que Dux ya no habilita, para poder desmarcarlos) o «sugeridos» (candidatos a «no se guarda» por el nombre: envío,
+    /// servicio, flete; sólo se sugieren, los confirma una persona). <paramref name="buscar"/>: nombre, SKU, talle o
     /// color, sin importar acentos ni mayúsculas; un código de barras exacto también sirve. <paramref name="orden"/>: «falta» (de
     /// más a menos, el de entrada), «nombre» o «codigo».
     /// </summary>
@@ -39,9 +41,17 @@ public static class CargaInicial
     {
         var tamano = Math.Clamp(porPagina ?? 50, 1, PorPaginaMaximo);
         var numero = Math.Clamp(pagina ?? 1, 1, 100_000);
-        var faltan = lista != "todos";
-        var consulta = db.Articulos.AsNoTracking().Where(a => a.Activo);
-        if (faltan) consulta = consulta.Where(a => !a.NoSeGuarda && !a.EnLocal && a.Stock != null);
+        var faltan = lista is not ("todos" or "local" or "noSeGuarda" or "sugeridos");
+        var consulta = db.Articulos.AsNoTracking();
+        consulta = lista switch
+        {
+            "todos" => consulta.Where(a => a.Activo),
+            "local" => consulta.Where(a => a.EnLocal),
+            "noSeGuarda" => consulta.Where(a => a.NoSeGuarda),
+            "sugeridos" => consulta.Where(a => a.Activo && !a.NoSeGuarda && !a.EnLocal
+                && (a.Busqueda.Contains("envio") || a.Busqueda.Contains("servicio") || a.Busqueda.Contains("flete"))),
+            _ => consulta.Where(a => a.Activo && !a.NoSeGuarda && !a.EnLocal && a.Stock != null),
+        };
         var texto = buscar?.Trim() ?? "";
         if (texto.Length > 200) texto = texto[..200];
         if (texto.Length > 0)

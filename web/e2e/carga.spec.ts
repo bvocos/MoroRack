@@ -213,9 +213,12 @@ test('marcar varios como Local: se revisan antes, también los que no están a l
     await filaDe(page, sku).getByRole('checkbox').check()
   }
   await expect(carga(page).locator('[data-prueba="elegidos-resumen"]')).toHaveText('3 elegidos, 2 no están a la vista. Antes de marcar, se revisan todos.')
-  await carga(page).locator('[data-prueba="marcar-local"]').click()
-  const revision = carga(page).locator('[data-prueba="revisar-local"]')
-  await expect(revision.locator('h3')).toHaveText('Marcar como Local: 3 productos')
+  await carga(page).locator('[data-prueba="revisar-elegidos"]').click()
+  const revision = carga(page).locator('[data-prueba="revision"]')
+  await expect(revision.locator('h3')).toHaveText('Revisá los elegidos: 3 productos')
+  // El armador no tiene «stock.configurar»: sólo puede marcar Local.
+  await expect(revision.locator('[data-prueba="confirmar-no-se-guarda"]')).toHaveCount(0)
+  await expect(carga(page).locator('[data-prueba="sugerir"]')).toHaveCount(0)
   const elegido = (sku: string) => revision.locator(`[data-prueba="elegido"][data-codigo="${sku}"]`)
   await expect(elegido('VISERA-R')).toContainText('(no está a la vista)')
   await expect(elegido('VISERA-A')).toContainText('(no está a la vista)')
@@ -227,7 +230,7 @@ test('marcar varios como Local: se revisan antes, también los que no están a l
   await expect(carga(page).getByRole('status')).toHaveText('Quedaron marcados 2 productos como Local.')
   await expect(revision).toHaveCount(0)
   await expect(filaDe(page, 'GORRA-S').getByRole('checkbox')).not.toBeChecked()
-  await expect(carga(page).locator('[data-prueba="marcar-local"]')).toHaveCount(0)
+  await expect(carga(page).locator('[data-prueba="revisar-elegidos"]')).toHaveCount(0)
   await carga(page).locator('#c-filtro').fill('visera del local')
   await expect(filas).toHaveCount(0)
 
