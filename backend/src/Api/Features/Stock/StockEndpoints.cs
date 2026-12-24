@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Api.Features.Deposito;
+using Api.Features.Pedidos;
 using Api.Shared.Database;
 using Api.Shared.Permisos;
 using Microsoft.EntityFrameworkCore;
@@ -473,6 +474,12 @@ public static partial class StockEndpoints
             });
         }
         await db.SaveChangesAsync(ct);
+        if (p.NoSeGuarda && cambiados > 0)
+        {
+            var marcados = articulos.Where(a => a.NoSeGuarda).Select(a => a.Id).ToList();
+            await Preparacion.Destrabar(db, await Preparacion.AbiertosCon(db, marcados, ct), persona.IdUsuario(), persona.FindFirstValue("usuario") ?? "", "No se guarda en el depósito", ct);
+            await db.SaveChangesAsync(ct);
+        }
         await transaccion.CommitAsync(ct);
         return Results.Ok(new
         {
@@ -522,6 +529,12 @@ public static partial class StockEndpoints
                 DetalleJson = JsonSerializer.Serialize(cambios, Json),
             });
         await db.SaveChangesAsync(ct);
+        // Un envío o un servicio que traba pedidos a medio armar: con esto ya no queda nada por sacar.
+        if (cambios.ContainsKey("NoSeGuarda") && p.NoSeGuarda)
+        {
+            await Preparacion.Destrabar(db, await Preparacion.AbiertosCon(db, [id], ct), persona.IdUsuario(), persona.FindFirstValue("usuario") ?? "", "No se guarda en el depósito", ct);
+            await db.SaveChangesAsync(ct);
+        }
         await transaccion.CommitAsync(ct);
         return Results.Ok(Datos(articulo, codigoFija));
     }

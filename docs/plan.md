@@ -140,7 +140,26 @@ Tienda Nube en pausa. Para cargar el depósito por primera vez sin escanear cada
 
 Queda para después:
 
-- **Al armar un pedido va a hacer falta retirar productos que están en el local.** Hoy el pedido muestra «Local: N (según Dux)» pero sólo se retira de ubicaciones del depósito.
+- **Al armar un pedido va a hacer falta retirar productos que están en el local.** Hoy el pedido muestra «Local: N (según Dux)» pero sólo se retira de ubicaciones del depósito (ver el informe del 24/12).
+
+### Conciliación, picking agrupado y embalaje por bultos (José, unido a develop el 24/12)
+
+- **Conciliación** (`GET /api/pedidos/comparacion`, `stock.ver`; `Comparacion.Calcular`): por artículo que se guarda, Dux + lo pagado sin retirar (de un pedido a medio retirar, sólo lo que falta) contra lo ubicado. «Por localizar» y «exceso localizado»; con las verificaciones (conteos físicos) de cada ubicación, lo verificado, el faltante y el sobrante físico y lo sin verificar. Lo que está por devolver y lo que salió sin registrar van aparte. Filtros por sector (por las ubicaciones del sector y sus contenedores: elige variantes, no compara un subtotal de sector con todo Dux), marca y categoría del local, búsqueda sin acentos y pestañas. Reconteo: `POST /api/pedidos/comparacion/{id}/revision` (`stock.mover`) pide o resuelve, con una nota de hasta 500 caracteres; va a la auditoría y frena si otra persona ya lo cambió. Exportar trae todas las diferencias, no sólo las primeras.
+- **Picking agrupado** (`POST /api/pedidos/lote`, `pedidos.armar`): de 1 a 50 pedidos para uno mismo o, con `pedidos.emparejar`, para un operario activo que pueda armar (`GET /api/pedidos/operarios`). Todo o nada, con el cerrojo de stock; frena si alguno se canceló, ya no está para armar o lo tiene otro (los tomados hace más de 20 minutos sin actividad se liberan). Auditado como «Asignación de picking».
+- **Reservas:** se calculan, no se guardan ni generan movimientos: los pedidos tomados reparten los saldos reales de cada ubicación, así la sugerencia de cada uno no cuenta unidades que ya son de otro, y un retiro elige primero la línea que tiene reservado ese lugar.
+- **Faltante de picking** (`POST /api/pedidos/{id}/faltante`): quien tiene el pedido informa con una nota que falta una unidad pendiente; queda en la auditoría.
+- **Embalaje por bultos** (`POST /api/pedidos/{id}/controles`, en `Embalaje.cs`): el estado del control va en `Pedidos.EmbalajeJson` (migración `BultosPedido`): bultos con su código y contenido por línea, pausa, versión, operario y las lecturas ya hechas por su identificador. Acciones: leer, manual, quitar, nuevo bulto, pausar, continuar, incidencia, resolver y finalizar. Finalizar exige todo lo retirado en bultos, ninguno vacío y sin incidencias; deja la etiqueta de cada bulto para imprimir. No mueve stock.
+- **Incidencias:** lo que no es del pedido, lo que excede lo retirado y lo que informa el operario quedan en el control y frenan el final. Las resuelve `pedidos.resolvercontrol` (Encargado) con una nota, auditada.
+- **Pruebas:** xUnit (picking agrupado y reservas sin duplicar, bultos que se reanudan sin descontar stock, comparación) y Playwright (picking, incidencias, conciliación y embalaje).
+
+### Ajustes de pedidos (rama `pedidos-ajustes`; en revisión, PARADA)
+
+- **Pedidos trabados:** `Preparacion.Destrabar` se llama al elegir «No sale del depósito», al marcar «no se guarda» (en la ficha o de a varios) y al leer un cambio de Tienda Nube, además de en cada retiro y devolución. Si no queda nada por sacar, no hay nada por devolver y hubo retiros, el pedido pasa a Armado: `ArmadoPor` es quien hizo el último retiro, y la auditoría («Armado sin más retiros») dice quién hizo el cambio («Tienda Nube» si vino de ahí) y el motivo.
+- **Nada para preparar:** pedidos por preparar o armando, completos, sin nada retirado y sin ningún movimiento (por ejemplo, sólo ENVIO). No pasan solos a Armado: la lista y el pedido lo muestran y `POST /api/pedidos/{id}/cerrar` (`pedidos.emparejar`) lo cierra como despachado por esa persona, auditado («Cerrado sin preparar»).
+- **Códigos compartidos en el embalaje:** si el código es de varias variantes con unidades pendientes en el pedido, responde 409 `elegirVariante` con las opciones (línea, SKU, talle, color, lo que falta), sin incidencia; la acción `elegir` con la línea la controla y queda en la auditoría con el código leído. Con una sola variante pendiente entra directo. Lo que no es del pedido sigue siendo incidencia.
+- **Quien armó no controla** (lo había sacado José): 409 `quienArmo` para cualquier acción de control de quien lo armó, salvo el administrador, que puede y queda registrado («Controló lo que armó»). En la pantalla, quien lo armó ve «Lo armaste vos: lo tiene que controlar otra persona.» y no ve el control; el administrador ve el aviso.
+- **Pruebas:** xUnit (los cuatro destrabes conservando quién armó, «nada para preparar» con ENVIO solo y un producto real con ENVIO, código compartido, quien armó y el administrador) y Playwright (`pedidos-ajustes.spec.ts`, y la prueba de embalaje de José vuelve a la regla).
+- **Sin cambios de base.**
 
 ### Fase 6. Recepción y cuarentena
 
