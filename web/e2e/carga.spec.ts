@@ -5,10 +5,12 @@ import {
   retener, saldo, selector, tocarEn3D, vistaDelPlano,
 } from './ayudas'
 import { LUGARES } from './plano'
+import { llega, revisar } from './pedidos'
+import { enLaTienda } from './tiendaNubeFalsa'
 
 /**
  * La carga inicial: elegir dónde guardar tocando el 3D (o la lista), y guardar desde la búsqueda o desde «Falta ubicar».
- * El armador puede guardar pero no editar el plano. Los productos son propios (BOLSO-12, MUNEQ-7, VISERA-*, CUBRE-*).
+ * El armador puede guardar pero no editar el plano. Los productos son propios (BOLSO-12, MUNEQ-7, VISERA-*, GORRA-S, CUBRE-*).
  */
 test.use({ storageState: sesionDe('armador') })
 
@@ -170,7 +172,7 @@ test('«Falta ubicar» con «Guardar 12»: espera el lugar si todavía no se eli
   expect(await saldo(await apiDe('armador'), 'PALLET-1', '7790000120012')).toBe(12)
 })
 
-test('si otra persona ubicó parte mientras tanto, no guarda de más y pone al día lo que falta', async ({ page }) => {
+test('si lo que falta cambia mientras tanto (otra persona, un pedido), no guarda de más y pone al día lo que falta', async ({ page }) => {
   await irAStock(page, 'guardar')
   await enUbicacion(page, 'P07-E02-N01-C01')
   await carga(page).locator('#c-filtro').fill('cubregrip elegido dos')
@@ -181,18 +183,53 @@ test('si otra persona ubicó parte mientras tanto, no guarda de más y pone al d
   const antes = Number((await boton.textContent())!.replace(/\D/g, ''))
   await guardarPorApi(await apiDe('armador2'), 'PALLET-1', CUBRE_2, 1)
   await boton.click()
-  await expect(aviso(page)).toHaveText(`Otra persona ubicó parte de CUBRE-2: ahora faltan ${antes - 1}, no ${antes}. No se guardó nada.`)
+  // No se sabe por qué cambió: el aviso no le echa la culpa a nadie.
+  await expect(aviso(page)).toHaveText(`Cambió lo que falta ubicar de CUBRE-2: ahora son ${antes - 1}, no ${antes}. No se guardó nada.`)
   await expect(fila.getByRole('button', { name: `Guardar ${antes - 1}` })).toBeVisible()
+  expect(await saldo(await apiDe('armador'), 'P07-E02-N01-C01', CUBRE_2)).toBe(0)
+
+  // Una venta pagada que sigue en el depósito: Dux no cambió, pero ahora falta ubicar 2 más.
+  const pedido = { id: 910301, numero: 301, productos: [{ sku: 'CUBRE-2', nombre: 'Cubregrip Elegido Dos', cantidad: 2 }] }
+  await llega(pedido)
+  try {
+    await fila.getByRole('button', { name: `Guardar ${antes - 1}` }).click()
+    await expect(aviso(page)).toHaveText(`Cambió lo que falta ubicar de CUBRE-2: ahora son ${antes + 1}, no ${antes - 1}. No se guardó nada.`)
+    await expect(fila.getByRole('button', { name: `Guardar ${antes + 1}` })).toBeVisible()
+    expect(await saldo(await apiDe('armador'), 'P07-E02-N01-C01', CUBRE_2)).toBe(0)
+  } finally {
+    // Cancelado deja de contar como pagado sin retirar (y sale de la lista de pedidos).
+    await enLaTienda({ ...pedido, estado: 'cancelled' })
+    await revisar()
+  }
 })
 
-test('marcar varios como Local: salen de lo que falta ubicar y se ven «según Dux»', async ({ page }) => {
+test('marcar varios como Local: se revisan antes, también los que no están a la vista, y se ven «según Dux»', async ({ page }) => {
   await irAStock(page, 'guardar')
-  await carga(page).locator('#c-filtro').fill('visera del local')
-  await expect(carga(page).locator('[data-prueba="fila"]')).toHaveCount(2)
-  for (const sku of ['VISERA-R', 'VISERA-A']) await filaDe(page, sku).getByRole('checkbox').check()
+  const filas = carga(page).locator('[data-prueba="fila"]')
+  // Se eligen con filtros distintos: al cambiar el filtro, los anteriores siguen elegidos sin verse.
+  for (const [filtro, sku] of [['visera del local roja', 'VISERA-R'], ['visera del local azul', 'VISERA-A'], ['gorra para sacar', 'GORRA-S']]) {
+    await carga(page).locator('#c-filtro').fill(filtro)
+    await expect(filas).toHaveCount(1)
+    await filaDe(page, sku).getByRole('checkbox').check()
+  }
+  await expect(carga(page).locator('[data-prueba="elegidos-resumen"]')).toHaveText('3 elegidos, 2 no están a la vista. Antes de marcar, se revisan todos.')
   await carga(page).locator('[data-prueba="marcar-local"]').click()
+  const revision = carga(page).locator('[data-prueba="revisar-local"]')
+  await expect(revision.locator('h3')).toHaveText('Marcar como Local: 3 productos')
+  const elegido = (sku: string) => revision.locator(`[data-prueba="elegido"][data-codigo="${sku}"]`)
+  await expect(elegido('VISERA-R')).toContainText('(no está a la vista)')
+  await expect(elegido('VISERA-A')).toContainText('(no está a la vista)')
+  await expect(elegido('GORRA-S')).not.toContainText('no está a la vista')
+  // Se saca uno: no se marca, y sigue en lo que falta ubicar sin elegir.
+  await revision.getByRole('button', { name: 'Sacar GORRA-S' }).click()
+  await expect(revision.locator('[data-prueba="elegido"]')).toHaveCount(2)
+  await revision.locator('[data-prueba="confirmar-local"]').click()
   await expect(carga(page).getByRole('status')).toHaveText('Quedaron marcados 2 productos como Local.')
-  await expect(carga(page).locator('[data-prueba="fila"]')).toHaveCount(0)
+  await expect(revision).toHaveCount(0)
+  await expect(filaDe(page, 'GORRA-S').getByRole('checkbox')).not.toBeChecked()
+  await expect(carga(page).locator('[data-prueba="marcar-local"]')).toHaveCount(0)
+  await carga(page).locator('#c-filtro').fill('visera del local')
+  await expect(filas).toHaveCount(0)
 
   await carga(page).getByText('Buscar', { exact: true }).click()
   await carga(page).locator('#c-buscar').fill('visera del local roja')

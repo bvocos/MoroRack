@@ -297,11 +297,11 @@ public static partial class StockEndpoints
         if (!articulo.Activo && motivo == MotivoMovimiento.Guardar)
             return Conflicto("inactivo", $"{articulo.Codigo} ya no está habilitado en Dux: no se puede guardar.");
 
-        // Otra persona pudo haber ubicado este producto desde que se vio la lista: con el cerrojo tomado, se compara y se avisa.
+        // Lo que falta pudo cambiar desde que se vio la lista: otra persona guardó, hubo una venta o un pedido, o se sincronizó Dux.
+        // No se sabe cuál fue, así que el aviso no culpa a nadie. Con el cerrojo tomado, se compara y se avisa.
         if (p.FaltaVista is { } vista && motivo == MotivoMovimiento.Guardar && (await Existencias.De(db, articulo, ct)).Falta is var falta && falta != vista)
-            return Conflicto("faltaCambio", falta == 0
-                ? $"Otra persona ya ubicó todo lo que faltaba de {articulo.Codigo}. No se guardó nada."
-                : $"Otra persona ubicó parte de {articulo.Codigo}: ahora faltan {falta:0.###}, no {vista:0.###}. No se guardó nada.", new { falta });
+            return Conflicto("faltaCambio",
+                $"Cambió lo que falta ubicar de {articulo.Codigo}: ahora son {falta:0.###}, no {vista:0.###}. No se guardó nada.", new { falta });
 
         var resultado = await Registrar(db, persona, articulo, p.Cantidad, p.DesdeId, p.HaciaId, motivo, p.Nota?.Trim() is { Length: > 0 } n ? n : null, null,
             p.IdLectura, ct);

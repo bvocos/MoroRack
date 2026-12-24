@@ -688,6 +688,37 @@ public sealed class StockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Si_lo_que_falta_cambia_por_Dux_o_un_pedido_el_aviso_no_culpa_a_otra_persona()
+    {
+        if (!datos.Disponible) return;
+        var una = await Persona("recepcion-dux", "recepcion");
+        // Se vio «Guardar 10» y, antes de tocarlo, la sincronización con Dux trajo 12 (nadie guardó nada).
+        await Dux("PELOTAS", 12);
+        var rechazo = await Mover(una, "PELOTAS", 10, null, "P01-E01-N01", faltaVista: 10);
+        Assert.Equal("faltaCambio", await Motivo(rechazo));
+        var cuerpo = await Cuerpo(rechazo);
+        Assert.Equal("Cambió lo que falta ubicar de PEL-3: ahora son 12, no 10. No se guardó nada.", cuerpo.GetProperty("title").GetString());
+        Assert.Equal(12m, cuerpo.GetProperty("detalle").GetProperty("falta").GetDecimal());
+        Assert.Equal(0m, (await Producto("PELOTAS")).GetProperty("ubicado").GetDecimal());
+
+        // Una venta pagada que sigue en el depósito: Dux ya la descontó (10), pero lo que falta ubicar sigue siendo 12.
+        await Dux("PELOTAS", 10);
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Pedidos.Add(new Pedido
+            {
+                IdTiendaNube = 901, Numero = 901, EstadoTienda = "open", PagoTienda = "paid", Estado = EstadoPedido.PorPreparar,
+                Lineas = [new LineaPedido { IdTiendaNube = 1, Sku = "PEL-3", Nombre = "Pelotas", Cantidad = 2, Estado = EstadoLinea.Emparejada, ArticuloId = articulos["PELOTAS"] }],
+            });
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal("faltaCambio", await Motivo(await Mover(una, "PELOTAS", 10, null, "P01-E01-N01", faltaVista: 10)));
+        var bien = await Mover(una, "PELOTAS", 12, null, "P01-E01-N01", faltaVista: 12);
+        Assert.True(bien.IsSuccessStatusCode, await bien.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task Quien_guarda_ve_el_plano_para_elegir_sin_poder_editarlo()
     {
         if (!datos.Disponible) return;

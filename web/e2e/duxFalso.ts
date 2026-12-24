@@ -29,8 +29,11 @@ export const ITEMS: Item[] = [
   { cod: 'MUNEQ-7', nombre: 'Muñequera Ñandú', stock: 7, barras: ['7790000120007'] },
   { cod: 'VISERA-R', nombre: 'Visera del Local Roja', stock: 4, barras: ['7790000120101'] },
   { cod: 'VISERA-A', nombre: 'Visera del Local Azul', stock: 6, barras: ['7790000120102'] },
+  { cod: 'GORRA-S', nombre: 'Gorra para Sacar', stock: 3, barras: ['7790000120103'] },
   { cod: 'CUBRE-1', nombre: 'Cubregrip Elegido Uno', stock: 50, barras: ['7790000120201'] },
   { cod: 'CUBRE-2', nombre: 'Cubregrip Elegido Dos', stock: 50, barras: ['7790000120202'] },
+  // Sólo para la prueba de ocupación: mide el volumen de un producto que nadie más guarda.
+  { cod: 'OCUP-1', nombre: 'Caja para Ocupación', stock: 10, barras: ['7790000120401'] },
   { cod: 'TOALLA', nombre: 'Toalla por Pantalla', detalles: [
     { id: 31, talle: null, color: 'computadora', stock: 5, barras: '7790000120301' },
     { id: 32, talle: null, color: 'tablet', stock: 5, barras: '7790000120302' },
