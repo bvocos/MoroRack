@@ -161,6 +161,19 @@ Queda para después:
 - **Pruebas:** xUnit (los cuatro destrabes conservando quién armó, «nada para preparar» con ENVIO solo y un producto real con ENVIO, código compartido, quien armó y el administrador) y Playwright (`pedidos-ajustes.spec.ts`, y la prueba de embalaje de José vuelve a la regla).
 - **Sin cambios de base.**
 
+### Tienda Nube: retiros y emparejado (rama `tiendanube-ajustes`; en revisión, PARADA)
+
+El diagnóstico real de 200 pedidos dio 0 retiros y sólo 107 listos para armar.
+
+- **Retiros:** según la documentación 2025-03, el retiro en un local de la tienda es la orden de despacho (`aggregates=fulfillment_orders`, que ahora se pide siempre) con tipo `pickup` y transportista `locale`. El «Punto de retiro» del correo también es `pickup`, pero con un transportista (`api`, `native`, `custom`): es un envío. Sin órdenes de despacho, los campos del pedido: `shipping_pickup_type` `pickup` con `shipping` `branch` o con `shipping_store_branch_name`. `pickup` solo ya no alcanza (por eso todo daba retiro o nada).
+- **Forma de entrega:** se guarda y se muestra siempre el nombre (`Pedidos.FormaEntrega`, de la opción de envío): en la lista, en el pedido y en el diagnóstico, que ahora tiene un desglose por forma de entrega con cómo se clasificó y con qué datos, para revisarlo con los pedidos reales.
+- **Parciales:** `partially_packed` y `partially_fulfilled` no son «ya embalado». La carga inicial ya no filtra por envío: entran, y el importador descarta lo embalado o despachado del todo.
+- **Emparejar desde el diagnóstico** (`POST /api/tiendanube/diagnostico/elegir`, administrador): los sin emparejar van por Id de variante (dos productos de Tienda Nube con el mismo SKU, como A206 Blue y White, son dos filas), ordenados por cantidad de pedidos, con los artículos de Dux de ese código (talle, color y stock). La sugerencia sale del talle o el color en los valores o el nombre («Series Blue» → Azul, «L/XL» = «L-XL») y la confirma una persona; sin SKU, se busca en Dux. Se recuerda por variante, se aplica a los pedidos abiertos con esa variante (`PedidosEndpoints.RecordarVariante`, el mismo que usa el pedido) y queda en la auditoría.
+- **Traer un pedido por número** (`POST /api/tiendanube/pedidos/traer`, administrador): busca con `q` y vale sólo el número exacto; tiene que estar pagado y no anulado, y la lectura activa. Primero muestra qué trae (embalado, despachado, si ya estaba) y con `confirmar` lo trae, aunque Tienda Nube lo tenga embalado, y queda en la auditoría. `Pedidos.TraidoPor`: mientras Tienda Nube no lo despache, «embalado» no lo deja «salió sin registrar».
+- **Lista vacía:** `GET /api/pedidos` trae `tiendaNube.estado` (`sinConectar`, `sinActivar`, `sinRevisar`, `conError`, `alDia`) y la pantalla dice por qué no hay pedidos; el detalle del error lo ve sólo el administrador.
+- **Base:** una migración que sólo agrega (`FormaEntregaYTraidos`): `Pedidos.FormaEntrega` y `Pedidos.TraidoPor`.
+- **Pruebas:** xUnit (local, sucursal, domicilio, sin órdenes de despacho, parciales, A206/A314/B100 con candidatos y sugerencia, elegir antes y después de que lleguen pedidos, traer por número, los estados de la lista vacía), vitest y Playwright (`tiendanube-ajustes.spec.ts`). Los dos Tienda Nube falsos devuelven órdenes de despacho sólo con `aggregates` y buscan con `q`. Todos los datos son inventados.
+
 ### Fase 6. Recepción y cuarentena
 
 Ingreso de mercadería, etiqueta para lo que no tiene código, sugerencia de ubicación y estante de cuarentena para devoluciones, fallados o sin identificar.

@@ -31,7 +31,9 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
 
     /// <param name="cargaInicial">La primera lectura: lo que Tienda Nube ya tiene embalado o despachado no entra.</param>
     /// <param name="cargaInicialEn">Cuándo se hizo la primera lectura: lo pagado antes y embalado después ya había salido.</param>
-    public async Task<ResultadoImportacion> Aplicar(PedidoLeido leido, bool cargaInicial, DateTimeOffset? cargaInicialEn, CancellationToken ct)
+    /// <param name="traidoPor">El administrador que lo trajo a mano por número: entra aunque Tienda Nube ya lo tenga embalado.</param>
+    public async Task<ResultadoImportacion> Aplicar(PedidoLeido leido, bool cargaInicial, DateTimeOffset? cargaInicialEn, CancellationToken ct,
+        string? traidoPor = null)
     {
         await using var transaccion = await db.Database.BeginTransactionAsync(ct);
         // El mismo cerrojo que los movimientos: mientras se cambia el pedido, nadie retira por él.
@@ -42,13 +44,14 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         {
             if (!leido.Pagado || leido.Anulado) return ResultadoImportacion.Ignorado;
             var salio = false;
-            if (leido.EmbaladoEnTienda)
+            if (traidoPor is not null) salio = leido.DespachadoEnTienda;
+            else if (leido.EmbaladoEnTienda)
             {
                 // Ya estaba embalado o despachado antes de que MoroRack leyera pedidos: no es trabajo pendiente.
                 if (cargaInicial || cargaInicialEn is { } desde && (leido.PagadoEn ?? leido.CreadoEn) < desde) return ResultadoImportacion.Ignorado;
                 salio = true;
             }
-            pedido = new Pedido { IdTiendaNube = leido.Id, IngresoEn = DateTimeOffset.UtcNow, Estado = EstadoPedido.PorPreparar, SalioSinRegistrar = salio };
+            pedido = new Pedido { IdTiendaNube = leido.Id, IngresoEn = DateTimeOffset.UtcNow, Estado = EstadoPedido.PorPreparar, SalioSinRegistrar = salio, TraidoPor = traidoPor };
             db.Pedidos.Add(pedido);
             Copiar(leido, pedido);
             var emparejadas = await Emparejar(db, leido.Lineas, ct);
@@ -60,6 +63,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         {
             // Una lectura más vieja que la guardada (un aviso que llegó tarde): no se vuelve atrás.
             if (leido.ModificadoEn < pedido.ModificadoEnTienda) return ResultadoImportacion.SinCambios;
+            pedido.TraidoPor ??= traidoPor;
             Copiar(leido, pedido);
             await ActualizarLineas(pedido, leido, ct);
             resultado = ResultadoImportacion.Actualizado;
@@ -82,6 +86,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         pedido.PagoTienda = leido.Pago;
         pedido.EnvioTienda = leido.Envio;
         pedido.Retiro = leido.Retiro;
+        pedido.FormaEntrega = leido.Entrega.Nombre;
         pedido.Cancelado = leido.Anulado;
     }
 
@@ -145,14 +150,16 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
             pedido.EmbalajeJson = null;
         }
         if (pedido.Cancelado) return;
-        if (leido.EmbaladoEnTienda && !completo && pedido.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando)
+        // Lo trajo a mano el administrador aunque estuviera embalado: «embalado» no basta, sí «despachado».
+        var embalado = pedido.TraidoPor is null ? leido.EmbaladoEnTienda : leido.DespachadoEnTienda;
+        if (embalado && !completo && pedido.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando)
         {
             if (!pedido.SalioSinRegistrar) log.LogWarning("El pedido {Numero} se embaló en Tienda Nube sin retiro registrado en MoroRack.", pedido.Numero);
             pedido.SalioSinRegistrar = true;
         }
         // Un cambio en Tienda Nube (sacaron un producto, cambió la cantidad) puede dejar sin nada por sacar un pedido a medio
         // armar: pasa a Armado con quien hizo los retiros.
-        if (completo && !leido.EmbaladoEnTienda) await Preparacion.Destrabar(db, [pedido], null, "Tienda Nube", "Cambió en Tienda Nube", ct);
+        if (completo && !embalado) await Preparacion.Destrabar(db, [pedido], null, "Tienda Nube", "Cambió en Tienda Nube", ct);
         if (leido.DespachadoEnTienda && completo && pedido.Estado is EstadoPedido.Armado or EstadoPedido.Controlado)
         {
             pedido.Estado = EstadoPedido.Despachado;

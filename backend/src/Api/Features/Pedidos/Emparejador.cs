@@ -37,6 +37,33 @@ public static class Emparejador
         return new(EstadoLinea.SinEmparejar, null, null, $"Hay {activos.Count} artículos con el código {linea.Sku} {cuales}.");
     }
 
+    /// <summary>Algunos colores que Tienda Nube escribe en inglés y Dux en español.</summary>
+    private static readonly Dictionary<string, string> Colores = new()
+    {
+        ["blue"] = "azul", ["white"] = "blanco", ["red"] = "rojo", ["black"] = "negro", ["green"] = "verde", ["yellow"] = "amarillo",
+        ["pink"] = "rosa", ["grey"] = "gris", ["gray"] = "gris", ["orange"] = "naranja", ["violet"] = "violeta", ["purple"] = "violeta",
+        ["silver"] = "plateado", ["gold"] = "dorado", ["brown"] = "marron",
+    };
+
+    private static string Compacto(string t) => new(Normalizar(t).Where(char.IsLetterOrDigit).ToArray());
+
+    /// <summary>
+    /// Una sugerencia, nunca una elección: el candidato cuyo talle o color aparece en los valores o en el nombre de Tienda
+    /// Nube («Series Blue» → Azul, «L/XL» = «L-XL»). Null si ninguno o si empatan. La confirma una persona.
+    /// </summary>
+    public static Guid? Sugerir(LineaLeida linea, IReadOnlyCollection<Articulo> candidatos)
+    {
+        var palabras = linea.Valores.SelectMany(v => v.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Concat(linea.Valores)
+            .Concat(linea.Nombre.Split([' ', '(', ')', '-', '|'], StringSplitOptions.RemoveEmptyEntries).Select(p => p.TrimEnd(',')))
+            .Select(Compacto).Where(p => p.Length > 0).ToHashSet();
+        foreach (var p in palabras.ToList()) if (Colores.TryGetValue(p, out var es)) palabras.Add(es);
+        bool Tiene(string? atributo) => atributo is not null && Compacto(atributo) is { Length: > 0 } a && palabras.Contains(a);
+        var puntajes = candidatos.Where(a => a.Activo).Select(a => (a.Id, Puntos: (Tiene(a.Talle) ? 1 : 0) + (Tiene(a.Color) ? 1 : 0)))
+            .Where(x => x.Puntos > 0).OrderByDescending(x => x.Puntos).ToList();
+        return puntajes.Count > 0 && (puntajes.Count == 1 || puntajes[0].Puntos > puntajes[1].Puntos) ? puntajes[0].Id : null;
+    }
+
     /// <summary>Minúsculas, sin acentos ni «talle»/«color» adelante, y los números con punto y sin ceros de más: «Talle 41,50» = «41.5».</summary>
     public static string Normalizar(string texto)
     {
