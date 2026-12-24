@@ -243,7 +243,7 @@ h2 { font-size: 1.2rem; margin: 0; }
 .revision ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .15rem; max-height: 18rem; overflow-y: auto; }
 .revision li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .revision small { color: var(--suave); }
-.revision .oculto { font-style: italic; }
+.revision .oculto { font-style: italic; margin-left: .35rem; }
 .revision .botones { display: flex; flex-wrap: wrap; gap: .5rem; }
 .filas { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--linea); }
 .filas.cargando { opacity: .6; }
