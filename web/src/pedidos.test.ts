@@ -56,6 +56,10 @@ describe('acción', () => {
   it('el que salió sin registrar pide de dónde salió', () => {
     expect(accion(detalle({ salioSinRegistrar: true, estado: 'PorPreparar' }), todo)).toBe('registrarSalida')
   })
+  it('«nada para preparar» lo cierra quien empareja; el armador no lo toma', () => {
+    expect(accion(detalle({ nadaParaPreparar: true }), todo)).toBe('cerrar')
+    expect(accion(detalle({ nadaParaPreparar: true }), p => p === 'pedidos.armar')).toBe('nada')
+  })
 })
 
 it('sugiere vecinos por coordenadas y deja al final lo que no tiene posición',()=>{
