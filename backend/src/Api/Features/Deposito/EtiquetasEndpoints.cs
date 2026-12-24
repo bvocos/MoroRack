@@ -33,30 +33,44 @@ public static class EtiquetasEndpoints
         var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
         var sectores = await db.Sectores.AsNoTracking().ToDictionaryAsync(s => s.Id, s => s.Nombre, ct);
         var estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).ToDictionaryAsync(e => e.Id, ct);
-        var personalizados = estanterias.Values.Where(e => DistribucionRack.Leer(e.DistribucionInterna)?.Nichos != null)
-            .Select(e => e.Id).ToHashSet();
+        var nichos = estanterias.Values.ToDictionary(e => e.Id,
+            e => DistribucionRack.Leer(e.DistribucionInterna)?.Nichos?.ToLookup(n => (n.Nivel, n.Posicion)));
         var accesos = estanterias.ToDictionary(p => p.Key, p => Mobiliario.Leer(p.Value.ConfiguracionMueble)?.Acceso);
+        var moviles = await db.Contenedores.AsNoTracking().ToDictionaryAsync(c => c.Id, ct);
         var zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).ToDictionaryAsync(z => z.Id, ct);
         var ubicaciones = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo).ToListAsync(ct);
+        var porId = ubicaciones.ToDictionary(u => u.Id);
         return Results.Ok(new
         {
             version = plano?.Version ?? 0,
             etiquetas = ubicaciones.Select(u =>
             {
-                var e = u.EstanteriaId is { } ide ? estanterias.GetValueOrDefault(ide) : null;
+                var movil = moviles.GetValueOrDefault(u.Id);
+                var padre = movil?.NichoId is Guid id ? porId.GetValueOrDefault(id) : null;
+                var e = (padre?.EstanteriaId ?? u.EstanteriaId) is { } ide ? estanterias.GetValueOrDefault(ide) : null;
                 var acceso = e is null ? null : accesos[e.Id];
+                var lugar = padre ?? u;
+                var mapa = e is null ? null : nichos[e.Id];
+                var nicho = lugar.Nivel is int nivel && lugar.Posicion is int posicion
+                    ? mapa?[(nivel, posicion)].FirstOrDefault() : null;
                 var z = u.ZonaId is { } idz ? zonas.GetValueOrDefault(idz) : null;
                 return new
                 {
                     u.Id,
                     u.Codigo,
-                    u.EstanteriaId,
+                    estanteriaId = e?.Id,
+                    contenedor = movil?.Tipo,
                     u.ZonaId,
-                    u.Nivel,
-                    nicho = e != null && personalizados.Contains(e.Id),
-                    posicion = u.Posicion % 100,
-                    tramo = u.Posicion / 100 + 1,
-                    cara = acceso?.Cara(u.Nivel, u.Posicion, u.CaraB),
+                    lugar.Nivel,
+                    padre = padre?.Codigo,
+                    nicho = mapa != null,
+                    nichoX = nicho?.X,
+                    nichoZ = nicho?.Z,
+                    contenedorX = movil?.X,
+                    contenedorZ = movil?.Z,
+                    posicion = lugar.Posicion % 100,
+                    tramo = lugar.Posicion / 100 + 1,
+                    cara = acceso?.Cara(lugar.Nivel, lugar.Posicion, lugar.CaraB),
                     pasilloB = acceso?.PasilloB,
                     pasillo = e?.Pasillo,
                     numero = e?.Numero,

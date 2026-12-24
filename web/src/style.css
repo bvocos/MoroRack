@@ -27,6 +27,23 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
   .barra nav { order: 3; width: 100%; }
   main { padding-top: 1.25rem; }
 }
+.abrir-nav,.cerrar-nav{display:none}
+.barra{padding-top:calc(.6rem + env(safe-area-inset-top,0px));padding-inline:max(1.25rem,env(safe-area-inset-left,0px)) max(1.25rem,env(safe-area-inset-right,0px))}
+main{padding-inline:max(1.25rem,env(safe-area-inset-left,0px)) max(1.25rem,env(safe-area-inset-right,0px));padding-bottom:max(3rem,env(safe-area-inset-bottom,0px))}
+@media (max-width:64rem) {
+  .barra{position:relative;z-index:12;gap:.5rem;flex-wrap:nowrap;height:calc(52px + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(.5rem,env(safe-area-inset-right,0px)) 0 max(.5rem,env(safe-area-inset-left,0px))}
+  .abrir-nav{display:grid;place-items:center;border:0;background:#33443e;color:white;border-radius:7px;width:40px;height:40px;flex:none}
+  .barra nav{display:none;position:absolute;top:100%;left:0;width:min(22rem,100%);max-height:calc(100dvh - 52px - env(safe-area-inset-top,0px));overflow:auto;background:var(--tinta);padding:.5rem .5rem max(.5rem,env(safe-area-inset-bottom,0px)) max(.5rem,env(safe-area-inset-left,0px));border-radius:0 0 12px 0}
+  .barra.abierta nav{display:grid}
+  .cerrar-nav{display:block;position:fixed;inset:0;background:#101f1b55;border:0;z-index:11}
+  .persona{min-width:0;gap:.4rem}
+  .persona a{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.85rem}
+  .marca{font-size:1rem;gap:.3rem}
+  .marca img{width:26px;height:26px}
+  main.ancho{padding-bottom:max(1.25rem,env(safe-area-inset-bottom,0px))}
+}
+main.mapa:has(.deposito.movil){padding:0}
+body:has(.deposito.completa){overflow:hidden}
 /* El amarillo del tema no se lee bien sobre su fondo. */
 .p-message-warn { --p-message-warn-color: #7a4a00; }
 .p-message + .acciones { margin-top: 1rem; }

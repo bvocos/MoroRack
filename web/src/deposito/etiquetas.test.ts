@@ -5,8 +5,24 @@ import { planoEjemplo } from './ejemplo'
 import { codigoUbicacion, ZONAS } from './modelo'
 import {
   anchoMinimo, CODIGO_MAS_LARGO, elegirModulo, errorFormato, ETIQUETA_PRUEBA, filtrar, FORMATO_A4, FORMATO_ROLLO, grillaA4, paginas,
-  type Etiqueta,
+  ordenFisico, type Etiqueta,
 } from './etiquetas'
+
+it('combina sector, tramo y nivel y permite reimprimir con el mismo id',()=>{
+  const base={...ETIQUETA_PRUEBA,estanteriaId:'rack',sector:'Norte',tramo:2,nivel:3,impresa:true}
+  const filtro={alcance:'sector' as const,valor:'Norte',tramo:2,nivel:3,soloPendientes:false}
+  const lista=[base,{...base,sector:'Sur'},{...base,nivel:2},{...base,tramo:1}]
+  expect(filtrar(lista,filtro)).toEqual([base])
+  expect(filtrar(lista,{...filtro,soloPendientes:true})).toEqual([])
+})
+
+it('ordena por geometría del nicho y del contenedor antes que por código',()=>{
+  const base:Etiqueta={...ETIQUETA_PRUEBA,estanteriaId:'rack',nichoZ:0,nichoX:0}
+  const caja={...base,contenedor:'Cajon' as const,contenedorZ:0}
+  const lista=[{...base,id:'alto',nichoZ:40},{...caja,id:'derecha',contenedorX:20},
+    {...base,id:'otro',nichoX:50},{...caja,id:'izquierda',contenedorX:0},{...base,id:'padre'}]
+  expect(lista.sort(ordenFisico).map(e=>e.id)).toEqual(['padre','izquierda','derecha','otro','alto'])
+})
 
 /**
  * Dibuja las barras como una imagen en escala de grises (negro sobre blanco, con la zona de silencio) y la lee con

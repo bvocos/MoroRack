@@ -25,6 +25,8 @@ public sealed class Articulo
     // Lo que sigue lo decide el depósito, no Dux: la sincronización nunca lo toca.
     /// <summary>Dónde va siempre, si tiene un lugar propio. Es opcional: se puede guardar también en otras.</summary>
     public Guid? UbicacionFijaId { get; set; }
+    public string? MarcaLocal { get; set; }
+    public string? CategoriaLocal { get; set; }
     /// <summary>Servicios, envíos e insumos: no ocupan lugar en el depósito, no se guardan y no cuentan contra Dux.</summary>
     public bool NoSeGuarda { get; set; }
     /// <summary>

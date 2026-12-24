@@ -65,6 +65,33 @@ public sealed class Sector : Entidad
     public override string Etiqueta => $"Sector {Nombre}";
 }
 
+// Metadatos locales por variante. La sincronización con Dux no escribe en esta tabla.
+public sealed class MedidaArticulo : Entidad
+{
+    public double? Ancho { get; set; }
+    public double? Alto { get; set; }
+    public double? Fondo { get; set; }
+    public double? PesoKg { get; set; }
+    public string Origen { get; set; } = "Desconocida";
+    public bool Giro { get; set; }
+    public int? Capas { get; set; }
+    public override string Etiqueta => $"Medidas de {Id}";
+}
+
+public sealed class Contenedor : Entidad
+{
+    // La clave compartida vincula la pieza con su propia ubicación de inventario.
+    public Guid? NichoId { get; set; }
+    public string Tipo { get; set; } = "";
+    public double Ancho { get; set; }
+    public double Alto { get; set; }
+    public double Fondo { get; set; }
+    public double X { get; set; }
+    public double Z { get; set; }
+    public bool Apilable { get; set; }
+    public override string Etiqueta => $"{Tipo} {Id}";
+}
+
 /// <summary>
 /// Un mueble con niveles (el 1 es el de abajo) y posiciones por nivel. Sus ubicaciones se generan solas. No se borra:
 /// al quitarla queda inactiva, igual que sus ubicaciones.
@@ -125,6 +152,7 @@ public sealed class Zona : Entidad
 /// </summary>
 public sealed class Ubicacion
 {
+    public bool EsContenedor { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     /// <summary>Único entre las activas.</summary>
     public string Codigo { get; set; } = "";

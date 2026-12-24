@@ -216,10 +216,74 @@ public sealed class StockTests : IAsyncLifetime
         Assert.Equal(3m, (await Contenido(codigo))[articulos["PELOTAS"]]);
     }
 
+    [Fact]
+    public async Task Ocupacion_acepta_medidas_parciales_y_conserva_el_saldo()
+    {
+        if (!datos.Disponible) return;
+        var id = articulos["PELOTAS"];
+        var ruta = "/api/deposito/medidas/" + id;
+        await MoverBien(admin, "PELOTAS", 2, null, "P01-E02-N01-C01");
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(ruta, new { ancho = -1, origen = "Medida" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync(ruta, new { ancho = 20, origen = "Estimada", pesoKg = 1 })).StatusCode);
+        var datosPlano = await admin.GetFromJsonAsync<JsonElement>("/api/deposito/ocupacion");
+        Assert.Equal("Estimada", datosPlano.GetProperty("medidas")[0].GetProperty("origen").GetString());
+        Assert.Equal(2, datosPlano.GetProperty("saldos")[0].GetProperty("cantidad").GetDecimal());
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync(ruta, new { ancho = 20, alto = 5, fondo = 10, origen = "Medida", capas = 2, giro = true })).StatusCode);
+        datosPlano = await admin.GetFromJsonAsync<JsonElement>("/api/deposito/ocupacion");
+        Assert.Equal(2, datosPlano.GetProperty("medidas")[0].GetProperty("capas").GetInt32());
+        Assert.Equal(2, datosPlano.GetProperty("saldos")[0].GetProperty("cantidad").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Contenedores_conservan_saldo_codigo_y_auditoria_al_mover_y_retirar()
+    {
+        if (!datos.Disponible) return;
+        var id = Guid.NewGuid();
+        var arriba = Guid.NewGuid();
+        var plano = JsonSerializer.SerializeToNode(Plano())!;
+        object Caja(Guid clave, string codigo, int? pos, double x = 0, double z = 0, bool apilable = true) =>
+            new { id = clave, codigo, tipo = "Cajon", ancho = 25, alto = 20, fondo = 40, apilable, x, z,
+                destino = pos == null ? null : new { estanteriaId = Modular, nivel = 1, posicion = pos, caraB = false } };
+        object Con(params object[] piezas)
+        {
+            plano["contenedores"] = JsonSerializer.SerializeToNode(piezas);
+            return plano;
+        }
+        const string padre = "P01-E02-N01-C01";
+        var a = Caja(id, "CT-01", 1);
+        var b = Caja(arriba, "CT-02", 1, z: 20);
+        await MoverBien(admin, "PELOTAS", 1, null, padre);
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(Con(a), true)).StatusCode);
+        await MoverBien(admin, "PELOTAS", 1, padre, null);
+        foreach (var mala in new[] { Caja(arriba, "CT-02", 1, x: 24), Caja(arriba, "CT-02", 1, x: 50),
+            Caja(arriba, "CT-02", 1, z: 21), Caja(arriba, "CT-02", 1, z: 20, apilable: false), Caja(arriba, "CT-01", 1, x: 25) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(Con(a, mala), true)).StatusCode);
+        version = await GuardarBien(Con(a, b), true);
+        lugares = await Activas();
+        Assert.Equal(id, lugares["CT-01"]);
+        Assert.Equal("contenedores", await Motivo(await Mover(admin, "PELOTAS", 1, null, padre)));
+        await MoverBien(admin, "PELOTAS", 3, null, "CT-01");
+        Assert.Equal(HttpStatusCode.BadRequest, (await GuardarPlano(Con(Caja(id, "CT-01", 2), b), true)).StatusCode);
+        version = await GuardarBien(Con(Caja(id, "CT-01", 2), Caja(arriba, "CT-02", 2, x: 25)), true);
+        Assert.Equal(id, (await Activas())["CT-01"]);
+        Assert.Equal(3m, (await Contenido("CT-01"))[articulos["PELOTAS"]]);
+        var cargado = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito")).GetProperty("contenedores");
+        Assert.True(cargado[0].GetProperty("conStock").GetBoolean());
+        Assert.False(cargado[1].GetProperty("conStock").GetBoolean());
+        version = await GuardarBien(Con(Caja(id, "CT-01", null), Caja(arriba, "CT-02", 2)), true);
+        Assert.Equal(3m, (await Contenido("CT-01"))[articulos["PELOTAS"]]);
+        var etiquetas = (await admin.GetFromJsonAsync<JsonElement>("/api/deposito/etiquetas")).GetProperty("etiquetas");
+        Assert.Contains(etiquetas.EnumerateArray(), x => x.GetProperty("codigo").GetString() == "CT-01");
+        await using var alcance = api.Services.CreateAsyncScope();
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.True(await db.RegistrosAuditoria.CountAsync(r => r.EntidadId == id.ToString()) >= 3);
+        Assert.Equal(1, await db.Movimientos.CountAsync(m => m.HaciaId == id || m.DesdeId == id));
+    }
+
     private Task<HttpResponseMessage> GuardarPlano(object plano, bool confirmar)
     {
         var p = JsonSerializer.SerializeToNode(plano)!.AsObject();
-        var pedido = new { version, confirmarReimpresion = confirmar, plano = new { nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5 }, sectores = p["sectores"], estanterias = p["estanterias"], zonas = p["zonas"] };
+        var pedido = new { version, confirmarReimpresion = confirmar, plano = new { nombre = "Depósito", ancho = 20, largo = 12, alto = 4, croquisEscala = 0.02, croquisX = 0, croquisY = 0, croquisOpacidad = 0.5 }, sectores = p["sectores"], estanterias = p["estanterias"], zonas = p["zonas"], contenedores = p["contenedores"] };
         return admin.PutAsJsonAsync("/api/deposito", pedido);
     }
 
@@ -523,7 +587,7 @@ public sealed class StockTests : IAsyncLifetime
         }
         pelotas = await Producto("PELOTAS");
         Assert.Equal(7m, pelotas.GetProperty("local").GetProperty("cantidad").GetDecimal());
-        Assert.Equal(2m, pelotas.GetProperty("pendiente").GetDecimal());
+        Assert.Equal(2m, pelotas.GetProperty("pagadoSinRetirar").GetDecimal());
 
         // Ubicado de más: Local 0 y la diferencia como sobrante.
         await Dux("ULTRA102", 1);
@@ -647,6 +711,53 @@ public sealed class StockTests : IAsyncLifetime
         // Quien sólo consulta no lo pide.
         var consulta = await Persona("consulta-plano", "consulta");
         Assert.Equal(HttpStatusCode.Forbidden, (await consulta.GetAsync("/api/stock/plano")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Progreso_parcial_conteos_y_reintentos_conservan_saldos()
+    {
+        if (!datos.Disponible) return;
+        var id=articulos["PELOTAS"];
+        var uno=lugares["P01-E01-N01"];
+        var dos=lugares["P01-E01-N02"];
+        var url=$"/api/stock/articulos/{id}";
+        async Task<JsonElement> Leer() => await admin.GetFromJsonAsync<JsonElement>(url);
+        var inicial=await Leer();
+        Assert.Equal(0,inicial.GetProperty("verificado").GetDecimal());
+        Assert.Equal(10,inicial.GetProperty("pendiente").GetDecimal());
+        var entrada=new {articuloId=id,cantidad=3,haciaId=uno,revisionStock=0,idLectura=Guid.NewGuid()};
+        (await admin.PostAsJsonAsync("/api/stock/movimientos",entrada)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync("/api/stock/movimientos",entrada)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/movimientos",
+            entrada with {idLectura=Guid.NewGuid()})).StatusCode);
+        var revision=(await Leer()).GetProperty("revisionStock").GetInt64();
+        var conteo=new {articuloId=id,ubicacionId=uno,cantidad=2,revisionStock=revision,idLectura=Guid.NewGuid()};
+        (await admin.PostAsJsonAsync("/api/stock/conteos",conteo)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync("/api/stock/conteos",conteo)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/conteos",conteo with {cantidad=4})).StatusCode);
+        await MoverBien(admin,"PELOTAS",2,null,"P01-E01-N02");
+        var parcial=await Leer();
+        Assert.Equal(2,parcial.GetProperty("verificado").GetDecimal());
+        Assert.Equal(2,parcial.GetProperty("sinVerificar").GetDecimal());
+        Assert.Equal(5,parcial.GetProperty("pendiente").GetDecimal());
+        Assert.Equal(-5,parcial.GetProperty("diferencia").GetDecimal());
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/conteos",conteo with {ubicacionId=dos,idLectura=Guid.NewGuid()})).StatusCode);
+        await MoverBien(admin,"PELOTAS",1,"P01-E01-N01","P01-E01-N02");
+        Assert.Equal(0,(await Leer()).GetProperty("verificado").GetDecimal());
+        var actual=(await Leer()).GetProperty("revisionStock").GetInt64();
+        var cero=conteo with {cantidad=0,revisionStock=actual,idLectura=Guid.NewGuid()};
+        Assert.Equal(HttpStatusCode.BadRequest,(await admin.PostAsJsonAsync("/api/stock/conteos",
+            new {cero.articuloId,cero.ubicacionId,cero.revisionStock,cero.idLectura})).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PostAsJsonAsync("/api/stock/conteos",
+            new {cero.articuloId,cero.ubicacionId,cero.cantidad,cero.revisionStock,cero.idLectura,sectorId=Guid.NewGuid()})).StatusCode);
+        (await admin.PostAsJsonAsync("/api/stock/conteos",cero)).EnsureSuccessStatusCode();
+        Assert.Equal(3,(await Leer()).GetProperty("sinVerificar").GetDecimal());
+        (await admin.PutAsJsonAsync(url+"/clasificacion",new {marca="Local",categoria="Deporte"})).EnsureSuccessStatusCode();
+        var pagina=await admin.GetFromJsonAsync<JsonElement>("/api/stock/progreso?marca=Local&categoria=Deporte&producto=pel-3");
+        Assert.Equal(5,pagina.GetProperty("filas")[0].GetProperty("ubicado").GetDecimal());
+        await using var scope=api.Services.CreateAsyncScope();
+        var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(2,await db.RegistrosAuditoria.CountAsync(r=>r.Accion=="Conteo físico" && r.EntidadId==id.ToString()));
     }
 
     [Fact]

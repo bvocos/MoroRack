@@ -11,10 +11,11 @@ public static class Saldos
     /// <summary>
     /// Lo que entra suma y lo que sale resta. Sólo lo que no da cero. Filtrar antes de sumar: por ubicación, por artículo, o los dos.
     /// </summary>
-    public static Task<List<Saldo>> Calcular(AppDbContext db, IReadOnlyCollection<Guid>? ubicaciones = null, Guid? articulo = null, CancellationToken ct = default)
+    public static Task<List<Saldo>> Calcular(AppDbContext db, IReadOnlyCollection<Guid>? ubicaciones = null, Guid? articulo = null, CancellationToken ct = default, Guid[]? articulos = null)
     {
         var movimientos = db.Movimientos.AsNoTracking();
         if (articulo is { } a) movimientos = movimientos.Where(m => m.ArticuloId == a);
+        if (articulos is not null) movimientos = movimientos.Where(m=>articulos.Contains(m.ArticuloId));
         var entradas = movimientos.Where(m => m.HaciaId != null).Select(m => new { Ubicacion = m.HaciaId!.Value, m.ArticuloId, Cantidad = m.Cantidad });
         var salidas = movimientos.Where(m => m.DesdeId != null).Select(m => new { Ubicacion = m.DesdeId!.Value, m.ArticuloId, Cantidad = -m.Cantidad });
         if (ubicaciones is not null)

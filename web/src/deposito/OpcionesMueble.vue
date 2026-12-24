@@ -15,6 +15,17 @@ const emit = defineEmits<{ cambiar: [config: Configuracion] }>()
         @change="emit('cambiar', { ...opciones, estanteInferior: ($event.target as HTMLInputElement).checked })" />
       Estante inferior
     </label>
+    <label class="opcion">
+      <input id="estante-superior" type="checkbox" :checked="!!opciones.estanteSuperior"
+        @change="emit('cambiar',{...opciones,estanteSuperior:($event.target as HTMLInputElement).checked})">
+      Estante superior
+    </label>
+    <label class="opcion">Superficie
+      <select id="superficie" :value="opciones.superficie??'Tapizada'"
+        @change="emit('cambiar',{...opciones,superficie:($event.target as HTMLSelectElement).value as 'Lisa'|'Tapizada'|'Madera'})">
+        <option>Tapizada</option><option>Lisa</option><option>Madera</option>
+      </select>
+    </label>
   </template>
   <template v-if="opciones?.tipo === 'Cajones'">
     <label class="opcion">

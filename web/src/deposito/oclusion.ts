@@ -80,11 +80,13 @@ export function capas(m:InstancedMesh, ids:string[]) {
   })
   function configurar(material:MeshLambertMaterial, velo:boolean) {
     material.customProgramCacheKey=()=>velo?'velo':'solido'
+    // Un único valor por instancia. Interpolar 1.0 puede producir 0.99999 y descartar
+    // fragmentos opacos en GPU móviles. Ambas pasadas deben decidir igual.
     material.onBeforeCompile=programa=>{
-      programa.vertexShader='attribute float visibilidad; varying float intensidad;\n'+programa.vertexShader
+      programa.vertexShader='attribute float visibilidad; flat out highp float intensidad;\n'+programa.vertexShader
         .replace('#include <begin_vertex>','#include <begin_vertex>\n intensidad=visibilidad;')
-      programa.fragmentShader='varying float intensidad;\n'+programa.fragmentShader.replace('#include <opaque_fragment>',
-        (velo?'if(intensidad>=1.0) discard; diffuseColor.a=intensidad;':'if(intensidad<1.0) discard;')+'\n#include <opaque_fragment>')
+      programa.fragmentShader='flat in highp float intensidad;\n'+programa.fragmentShader.replace('#include <opaque_fragment>',
+        (velo?'if(intensidad>=0.9999) discard; diffuseColor.a=intensidad;':'if(intensidad<0.9999) discard;')+'\n#include <opaque_fragment>')
     }
   }
   configurar(m.material as MeshLambertMaterial,false)

@@ -19,7 +19,7 @@ public sealed record DatosZona(Guid Id, TipoZona Tipo, string? Nombre, string? C
 /// <param name="ConfirmarReimpresion">Ya se avisó qué etiquetas pegadas cambian o quedan sin uso, y se acepta.</param>
 /// <param name="Estanterias">Las que quedan. Las que no vienen se quitan (quedan inactivas, igual que sus ubicaciones).</param>
 public sealed record PedidoPlano(int Version, bool ConfirmarReimpresion, DatosPlano? Plano, List<DatosSector>? Sectores,
-    List<DatosEstanteria>? Estanterias, List<DatosZona>? Zonas);
+    List<DatosEstanteria>? Estanterias, List<DatosZona>? Zonas, List<DatosContenedor>? Contenedores = null);
 
 /// <summary>Una etiqueta pegada que deja de servir: cambia su código (<c>Nuevo</c>) o la ubicación deja de existir (null).</summary>
 public sealed record EtiquetaAfectada(string Anterior, string? Nuevo);
@@ -76,6 +76,7 @@ public static class PlanoEndpoints
         return new
         {
             version = plano?.Version ?? 0,
+            contenedores = await Contenedores.Leer(db, ct),
             plano = plano is null ? null : new
             {
                 plano.Nombre,
@@ -102,7 +103,7 @@ public static class PlanoEndpoints
 
     private static async Task<IResult> Ubicaciones(AppDbContext db, CancellationToken ct) =>
         Results.Ok(await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo)
-            .Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, u.CaraB, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
+            .Select(u => new { u.Id, u.Codigo, u.EsContenedor, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, u.CaraB, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
             .ToListAsync(ct));
 
     /// <summary>409 con motivo «version»: alguien guardó el plano o cambió el croquis después de que se leyó.</summary>
@@ -165,7 +166,7 @@ public static class PlanoEndpoints
                 if (!acceso.Valido(e)) Error("estanterias", $"{codigo}: revisá el pasillo B y la profundidad por nivel y posición.");
                 else adicionales += acceso.Fondos.Count(f => f.Separado());
             }
-            if (e.Mueble is { } mueble && !mueble.Valido()) Error("estanterias", $"{codigo}: configuración de mobiliario inválida.");
+            if (e.Mueble is { } mueble && (!mueble.Valido() || !Estaciones.Valida(e, mueble))) Error("estanterias", $"{codigo}: configuración de mobiliario inválida.");
             if (e.Mueble?.Almacena == false)
             {
                 if (e.Niveles != 0 || e.PosicionesPorNivel != 0 || e.Distribucion != null || e.AnchoUtilCm != null || e.AlturaUtilCm != null)
@@ -321,7 +322,10 @@ public static class PlanoEndpoints
 
         var deseadas = estanterias.Where(e => e.Activa).SelectMany(CodigosUbicacion.DeEstanteria)
             .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);
-        var existentes = await db.Ubicaciones.ToListAsync(ct);
+        var existentes = await db.Ubicaciones.Where(u => !u.EsContenedor).ToListAsync(ct);
+        var reservados = await db.Ubicaciones.Where(u => u.EsContenedor).Select(u => u.Codigo).ToListAsync(ct);
+        if (reservados.Intersect(deseadas.Values.Select(u => u.Codigo), StringComparer.OrdinalIgnoreCase).Any())
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["contenedores"] = ["Un código ya identifica un contenedor."] });
         var cambios = PlanUbicaciones.Calcular(existentes, deseadas);
         // Una celda exclusiva puede conservar el código original. No cambiarla de lado con saldo.
         var sinAcceso = existentes.Where(u =>
@@ -374,6 +378,9 @@ public static class PlanoEndpoints
         var ahora = DateTimeOffset.UtcNow;
         foreach (var nueva in cambios.Nuevas) { nueva.CreadaEn = ahora; db.Add(nueva); }
         await db.SaveChangesAsync(ct);
+        if (await Contenedores.Aplicar(db, p, ct) is string errorContenedor)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["contenedores"] = [errorContenedor] });
+        if (p.Contenedores?.Count > 0) await db.SaveChangesAsync(ct);
         await transaccion.CommitAsync(ct);
         return Results.Ok(new { version = plano.Version, resumen.nuevas, resumen.actualizadas, resumen.inactivas });
     }

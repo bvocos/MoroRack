@@ -1,6 +1,7 @@
+import { espaciosUtiles, type Contenedor } from './contenedores'
 import { accesoDe, regionesDe } from './acceso'
 import type { Estanteria } from './modelo'
-import { tramosDe, type Rack } from './modulosRack'
+import { avisosDe, tramosDe, type Rack } from './modulosRack'
 export function medidaPositiva(texto: string) {
   const s = texto.trim().replace(',', '.')
   const valor = Number(s)
@@ -14,13 +15,43 @@ function enteras(disponible: number, medida: number) {
 }
 
 interface Estimacion {
+  contenedores?: boolean
+  restringida?: boolean
   error?: string
   anchoPosicion?: number
   porCara?: { cara: string; cantidad: number }[]
   resultado?: { porFila: number; filas: number; posicion: number; nivel: number; total: number }
 }
 
-export function capacidad(e: Rack & Pick<Estanteria, 'profundidad' | 'mueble'>, ancho: string, fondo: string, altura = '', nivel = 1, posicion = 1, indice = 0): Estimacion {
+export function capacidad(e: Rack & Pick<Estanteria, 'profundidad' | 'mueble'>, ancho: string, fondo: string, altura = '', nivel = 1, posicion = 1, indice = 0, lista:Contenedor[] = [], giro = false, capas = 1): Estimacion {
+  const moviles=lista.filter(c=>c.destino && 'id' in e && c.destino.estanteriaId===e.id)
+  if(moviles.length || giro || capas!==1) {
+    if(!e.distribucion?.nichos && avisosDe(e).length) return {error:'Corregí la distribución para calcular la capacidad.'}
+    const frente=medidaPositiva(ancho), profundidad=fondo.trim()?medidaPositiva(fondo):null
+    const alto=altura.trim()?medidaPositiva(altura):null
+    if(![ancho,fondo,altura].some(v=>v.trim())) return {}
+    if(!frente || (fondo.trim()&&!profundidad) || (altura.trim()&&!alto)) return {error:'Ingresá medidas positivas en cm.'}
+    if(!Number.isSafeInteger(capas)||capas<1||(!alto&&capas>1)||(!profundidad&&giro))
+      return {error:'Para girar indicá el fondo. Para apilar indicá la altura y un límite entero de capas.'}
+    let total=0, porNivel=0, porPosicion=0
+    for(const {h,unidades} of espaciosUtiles(e as Estanteria,moviles)) {
+      const destino=h.destino
+      const actual=e.distribucion?.nichos?.[indice]
+      const mismoNivel=destino.nivel===(actual?.nivel??nivel) && (actual || Math.floor(destino.posicion/100)===indice)
+      for(const u of unidades) {
+        const normal=enteras(u.ancho,frente)*(profundidad?enteras(u.fondo,profundidad):1)
+        const girada=giro&&profundidad?enteras(u.ancho,profundidad)*enteras(u.fondo,frente):0
+        const cantidad=Math.max(normal,girada)*(alto?Math.min(capas,enteras(u.alto,alto)):1)
+        total+=cantidad
+        if(mismoNivel) {
+          porNivel+=cantidad
+          if(destino.posicion===(actual?.posicion??indice*100+posicion)) porPosicion+=cantidad
+        }
+      }
+    }
+    if(!Number.isSafeInteger(total)) return {error:'La cantidad supera la precisión de la calculadora.'}
+    return {contenedores:!!moviles.length,restringida:true,resultado:{total,porFila:0,filas:0,posicion:porPosicion,nivel:porNivel}}
+  }
   const nichos=e.distribucion?.nichos
   if(nichos) {
     const actual=nichos[indice] ?? nichos[0]!

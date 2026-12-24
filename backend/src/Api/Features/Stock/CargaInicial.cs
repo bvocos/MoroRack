@@ -115,23 +115,30 @@ public static class CargaInicial
         return Results.Ok(new { documento, ubicaciones = ubicaciones.Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.sectorId, u.Nivel, u.Posicion, u.CaraB, ocupada = ocupadas.Contains(u.Id) }) });
     }
 
-    /// <summary>Las ubicaciones de un mueble con lo que hay en cada una: el frente que se abre al tocarlo.</summary>
+    /// <summary>
+    /// Las ubicaciones de un mueble con lo que hay en cada una: el frente que se abre al tocarlo. Un nicho con contenedores no
+    /// admite stock suelto: en su lugar van sus contenedores (con <c>dentroDe</c>, el código del nicho).
+    /// </summary>
     private static async Task<IResult> Lugares(Guid estanteriaId, AppDbContext db, CancellationToken ct)
     {
         if (await db.Estanterias.AsNoTracking().SingleOrDefaultAsync(e => e.Id == estanteriaId && e.Activa, ct) is not { } mueble) return Results.NotFound();
         var ids = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa && u.EstanteriaId == estanteriaId).Select(u => u.Id).ToListAsync(ct);
-        var fichas = await StockEndpoints.Fichas(db, ids, ct);
-        var saldos = await Saldos.Calcular(db, ids, ct: ct);
+        var contenedores = (await db.Contenedores.AsNoTracking().Where(c => c.NichoId != null && ids.Contains(c.NichoId.Value))
+            .Select(c => new { c.Id, Nicho = c.NichoId!.Value }).ToListAsync(ct)).ToLookup(c => c.Nicho, c => c.Id);
+        var todas = ids.Concat(contenedores.SelectMany(c => c)).ToList();
+        var fichas = await StockEndpoints.Fichas(db, todas, ct);
+        var saldos = await Saldos.Calcular(db, todas, ct: ct);
         var idsArticulos = saldos.Select(s => s.ArticuloId).Distinct().ToList();
         var articulos = await db.Articulos.AsNoTracking().Where(a => idsArticulos.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
         var acceso = Mobiliario.Leer(mueble.ConfiguracionMueble)?.Acceso;
         var claves = await db.Ubicaciones.AsNoTracking().Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => new { u.Nivel, u.Posicion, u.CaraB }, ct);
-        return Results.Ok(ids.Select(id => new
+        return Results.Ok(ids.SelectMany(id => contenedores[id].Any() ? contenedores[id].Select(c => (id, lugar: c)) : [(id, lugar: id)]).Select(x => new
         {
-            ubicacion = fichas[id],
-            claves[id].Nivel, claves[id].Posicion, claves[id].CaraB,
-            cara = acceso?.Cara(claves[id].Nivel, claves[id].Posicion, claves[id].CaraB),
-            contenido = saldos.Where(s => s.UbicacionId == id).Where(s => s.Cantidad > 0)
+            ubicacion = fichas[x.lugar],
+            dentroDe = x.lugar == x.id ? null : fichas[x.id].Codigo,
+            claves[x.id].Nivel, claves[x.id].Posicion, claves[x.id].CaraB,
+            cara = acceso?.Cara(claves[x.id].Nivel, claves[x.id].Posicion, claves[x.id].CaraB),
+            contenido = saldos.Where(s => s.UbicacionId == x.lugar).Where(s => s.Cantidad > 0)
                 .OrderBy(s => articulos[s.ArticuloId].Nombre).ThenBy(s => articulos[s.ArticuloId].Talle)
                 .Select(s => new { articulo = StockEndpoints.Datos(articulos[s.ArticuloId]), cantidad = s.Cantidad }).ToList(),
         }).OrderBy(x => x.ubicacion.Codigo, StringComparer.Ordinal));

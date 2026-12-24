@@ -17,6 +17,8 @@ export interface Lugar {
   posicion: number | null
   caraB: boolean
   cara: Cara | null
+  /** Si es un contenedor: el código del nicho donde está (el nicho no admite stock suelto). */
+  dentroDe?: string | null
   contenido: { articulo: ArticuloStock; cantidad: number }[]
 }
 
@@ -51,6 +53,7 @@ export function armarFrente(e: Estanteria, lugares: Lugar[], lado: 'A' | 'B' = '
   const nombreFila = (l: Lugar, base: number) =>
     nichos ? `A ${verCantidad(base)} cm de la base` : `${tipo === 'Rack' ? 'Nivel' : 'Fila'} ${l.nivel}`
   const nombreLugar = (l: Lugar) => {
+    if (l.dentroDe) return l.ubicacion.descripcion
     const p = (l.posicion ?? 1) % 100
     const base = nichos ? 'Nicho' : tipo === 'Cajones' ? `Cajón ${p}` : tipo === 'Modular' ? `Nicho ${p}` : `Espacio ${p}`
     return doble && l.cara === 'AB' ? `${base} · A y B` : doble ? `${base} · cara ${l.cara}` : base
@@ -66,7 +69,7 @@ export function armarFrente(e: Estanteria, lugares: Lugar[], lado: 'A' | 'B' = '
   return ordenSecciones.map(s => {
     const filas = new Map<string, { orden: number; lugares: Lugar[] }>()
     for (const l of porSeccion.get(s)!) {
-      const g = geometria.get(l.ubicacion.codigo)
+      const g = geometria.get(l.dentroDe ?? l.ubicacion.codigo)
       const base = g?.base ?? 0
       const clave = nichos ? `z${base}` : `n${l.nivel}`
       const fila = filas.get(clave) ?? { orden: nichos ? base : l.nivel ?? 0, lugares: [] }
@@ -78,7 +81,7 @@ export function armarFrente(e: Estanteria, lugares: Lugar[], lado: 'A' | 'B' = '
       filas: [...filas.values()].sort((x, y) => y.orden - x.orden).map(f => ({
         titulo: nombreFila(f.lugares[0]!, f.orden),
         celdas: f.lugares
-          .sort((x, y) => ((geometria.get(x.ubicacion.codigo)?.x ?? 0) - (geometria.get(y.ubicacion.codigo)?.x ?? 0)) * espejo
+          .sort((x, y) => ((geometria.get(x.dentroDe ?? x.ubicacion.codigo)?.x ?? 0) - (geometria.get(y.dentroDe ?? y.ubicacion.codigo)?.x ?? 0)) * espejo
             || x.ubicacion.codigo.localeCompare(y.ubicacion.codigo))
           .map(l => ({ lugar: l, titulo: nombreLugar(l), detalle: resumenContenido(l.contenido), ocupada: l.contenido.length > 0 })),
       })),

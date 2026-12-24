@@ -21,6 +21,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Sector> Sectores => Set<Sector>();
     public DbSet<Estanteria> Estanterias => Set<Estanteria>();
     public DbSet<Zona> Zonas => Set<Zona>();
+    public DbSet<MedidaArticulo> MedidasArticulos => Set<MedidaArticulo>();
+    public DbSet<Contenedor> Contenedores => Set<Contenedor>();
     public DbSet<Ubicacion> Ubicaciones => Set<Ubicacion>();
     public DbSet<Movimiento> Movimientos => Set<Movimiento>();
     public DbSet<ConexionTiendaNube> ConexionesTiendaNube => Set<ConexionTiendaNube>();
@@ -180,6 +182,15 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             z.HasIndex(x => x.SectorId).IsUnique().HasFilter("\"SectorId\" IS NOT NULL");
             z.HasOne<Sector>().WithMany().HasForeignKey(x => x.SectorId).OnDelete(DeleteBehavior.SetNull);
         });
+
+        b.Entity<MedidaArticulo>().HasOne<Articulo>().WithOne()
+            .HasForeignKey<MedidaArticulo>(m => m.Id).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<Contenedor>(c =>
+        {
+            c.HasOne<Ubicacion>().WithOne().HasForeignKey<Contenedor>(x => x.Id).OnDelete(DeleteBehavior.Restrict);
+            c.HasOne<Ubicacion>().WithMany().HasForeignKey(x => x.NichoId).OnDelete(DeleteBehavior.Restrict);
+        });
         b.Entity<Ubicacion>(u =>
         {
             u.ToTable("Ubicaciones");
@@ -188,7 +199,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             u.HasIndex(x => x.ZonaId).IsUnique();
             u.HasOne<Estanteria>().WithMany().HasForeignKey(x => x.EstanteriaId).OnDelete(DeleteBehavior.Restrict);
             u.HasOne<Zona>().WithMany().HasForeignKey(x => x.ZonaId).OnDelete(DeleteBehavior.Restrict);
-            u.ToTable(t => t.HasCheckConstraint("CK_Ubicaciones_EstanteriaOZona", "(\"EstanteriaId\" IS NULL) <> (\"ZonaId\" IS NULL)"));
+            u.ToTable(t => t.HasCheckConstraint("CK_Ubicaciones_EstanteriaOZona", "num_nonnulls(\"EstanteriaId\", \"ZonaId\") + \"EsContenedor\"::int = 1"));
         });
         b.Entity<DataProtectionKey>().Property(x => x.FriendlyName).HasColumnType("text");
         b.Entity<DataProtectionKey>().Property(x => x.Xml).HasColumnType("text");

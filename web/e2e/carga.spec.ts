@@ -63,9 +63,9 @@ test('elegir en el 3D cada tipo de mueble, un sector y una zona, y guardar vario
   await expect(destino(page)).toHaveText('P01-E02-N01-C03')
   await tocarEn3D(page, P01(6.5), 0.9, () => expect(frente(page).locator('h3')).toHaveText('Mueble para cajones P01-E03', { timeout: 1500 }))
   await expect(lugarDelFrente(page, 'P01-E03-N01-C02')).toContainText('Cajón 2')
+  // Sólo se elige: P01-E03-N01-C02 es donde la prueba de contenedores lleva el suyo, y un nicho con contenedores no admite stock suelto.
   await lugarDelFrente(page, 'P01-E03-N01-C02').click()
-  await escanear(page, CUBRE_2)
-  await expect(aviso(page)).toHaveText('Guardaste 1 × CUBRE-2. En P01-E03-N01-C02 quedan 1.')
+  await expect(destino(page)).toHaveText('P01-E03-N01-C02')
 
   // Una mesa no guarda nada.
   await tocarEn3D(page, P01(9), 0.9, () => expect(selector(page).locator('.aviso')).toContainText('es una mesa', { timeout: 1500 }))
@@ -81,7 +81,6 @@ test('elegir en el 3D cada tipo de mueble, un sector y una zona, y guardar vario
   expect(await saldo(api, 'P07-E01-B01-C01', CUBRE_1)).toBe(2)
   expect(await saldo(api, 'P07-E01-B01-C01', CUBRE_2)).toBe(1)
   expect(await saldo(api, 'P07-E02-N02-C01', CUBRE_1)).toBe(1)
-  expect(await saldo(api, 'P01-E03-N01-C02', CUBRE_2)).toBe(1)
 })
 
 test('la pistola sigue andando con el 3D abierto, y lo tocado no le saca el foco', async ({ page }) => {

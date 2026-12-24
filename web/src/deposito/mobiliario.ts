@@ -2,11 +2,11 @@
 import type { Estanteria } from './modelo'
 import { largoInicial } from './modulosRack'
 
-export type Configuracion =
+export type Configuracion = { estacion?: string | null } & (
   | { tipo: 'Rack'; acceso?: AccesoRack | null }
   | { tipo: 'Modular' }
-  | { tipo: 'Mesa'; colorSuperficie: string; estanteInferior: boolean }
-  | { tipo: 'Cajones'; mostrarCajones: boolean }
+  | { tipo: 'Mesa'; colorSuperficie: string; estanteInferior: boolean; superficie?: 'Lisa'|'Tapizada'|'Madera'|null; estanteSuperior?: boolean|null; accesorios?: import('./estaciones').Accesorio[]|null }
+  | { tipo: 'Cajones'; mostrarCajones: boolean })
 
 export type TipoMueble = Configuracion['tipo']
 type Elemento = { mueble?: Configuracion | null }

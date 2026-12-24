@@ -11,7 +11,7 @@ import { code128, rectangulosDe, SILENCIO } from '@/deposito/code128'
 import { CAMBIOS_SIN_GUARDAR } from '@/deposito/modelo'
 import {
   altoDeLetra, anchoMinimo, detalle, elegirModulo, errorFormato, estanteriaDe, ETIQUETA_PRUEBA, filtrar, FORMATO_A4, FORMATO_ROLLO, grillaA4,
-  paginas, type Alcance, type Etiqueta, type Formato,
+  paginas, ordenFisico, type Filtro, type Etiqueta, type Formato,
 } from '@/deposito/etiquetas'
 
 /**
@@ -43,20 +43,42 @@ const editorSinGuardar = ref(localStorage.getItem(CAMBIOS_SIN_GUARDAR) !== null)
 const alCambiarAlmacen = (e: StorageEvent) => { if (e.key === CAMBIOS_SIN_GUARDAR || e.key === null) editorSinGuardar.value = localStorage.getItem(CAMBIOS_SIN_GUARDAR) !== null }
 
 // ——— Qué imprimir ———
-const filtro = reactive<{ alcance: Alcance; valor: string; soloPendientes: boolean }>({ alcance: 'todas', valor: '', soloPendientes: true })
+const filtro = reactive<Filtro>({ alcance: 'todas', valor: '', soloPendientes: true, tramo:0, nivel:0 })
+const sectores = computed(()=>[...new Set(todas.value.filter(e=>e.estanteriaId).map(e=>e.sector??''))].sort())
 const pasillos = computed(() => [...new Set(todas.value.flatMap(e => [e.pasillo, e.pasilloB]).filter((p): p is number => p != null))].sort((a, b) => a - b))
 const estanterias = computed(() => [...new Set(todas.value.filter((e) => e.estanteriaId).map(estanteriaDe))].sort())
 const zonas = computed(() => todas.value.filter((e) => e.zonaId))
 watch(() => filtro.alcance, (a) => {
-  filtro.valor = a === 'pasillo' ? String(pasillos.value[0] ?? '') : a === 'estanteria' ? (estanterias.value[0] ?? '') : ''
+  filtro.valor = a === 'pasillo' ? String(pasillos.value[0] ?? '') : a === 'estanteria' ? (estanterias.value[0] ?? '') : a==='sector' ? sectores.value[0]??'' : ''
 })
-const elegidas = computed(() => filtrar(todas.value, filtro))
+watch(()=>[filtro.alcance,filtro.valor],()=>{ filtro.tramo=0; filtro.nivel=0 })
+watch(()=>filtro.tramo,()=>{ filtro.nivel=0 })
+const disponibles = computed(()=>filtrar(todas.value,{...filtro,tramo:0,nivel:0,soloPendientes:false}).filter(e=>e.estanteriaId))
+const tramos = computed(()=>[...new Set(disponibles.value.map(e=>e.tramo??1))].sort((a,b)=>a-b))
+const niveles = computed(()=>[...new Set(disponibles.value.filter(e=>!filtro.tramo||(e.tramo??1)===filtro.tramo).map(e=>e.nivel).filter((n):n is number=>n!=null))].sort((a,b)=>a-b))
+const filtradas = computed(()=>filtrar(todas.value,filtro).sort(ordenFisico))
+const seleccion = ref<Set<string>|null>(null)
+const consulta = ref('')
+const visibles = computed(()=>filtradas.value.filter(e=>e.codigo.toUpperCase().includes(consulta.value.trim().toUpperCase())))
+watch(filtro,()=>{ seleccion.value=null; consulta.value='' })
+function marcar(id:string) {
+  const ids=seleccion.value??new Set(filtradas.value.map(e=>e.id))
+  if(ids.has(id)) ids.delete(id)
+  else ids.add(id)
+  seleccion.value=ids
+}
+const elegidas = computed(()=>filtradas.value.filter(e=>seleccion.value?.has(e.id)??true))
+const copias=ref(1)
+const copiasTanda=ref(1)
+const cantidad=computed(()=>elegidas.value.length*copias.value)
+const vertical=ref(false)
 const pendientes = computed(() => todas.value.filter((e) => !e.impresa).length)
 
 // ——— Cómo ———
 const formato = reactive<Formato>({ ...FORMATO_ROLLO })
 const medidas = reactive({ ancho: String(FORMATO_ROLLO.ancho), alto: String(FORMATO_ROLLO.alto) })
 function elegirTipo(tipo: Formato['tipo']) {
+  vertical.value=false
   Object.assign(formato, tipo === 'rollo' ? FORMATO_ROLLO : FORMATO_A4)
   Object.assign(medidas, { ancho: String(formato.ancho), alto: String(formato.alto) })
 }
@@ -66,14 +88,19 @@ function medida(clave: 'ancho' | 'alto') {
   medidas[clave] = String(formato[clave]).replace('.', ',')
 }
 const problemaFormato = computed(() => errorFormato(formato))
-const grilla = computed(() => grillaA4(formato))
+const papel=computed(()=>vertical.value?{tipo:formato.tipo,ancho:formato.alto,alto:formato.ancho}:formato)
+const grilla = computed(() => grillaA4(papel.value))
+const caja=computed(()=>({width:papel.value.ancho+'mm',height:papel.value.alto+'mm',display:'flex',alignItems:'center',justifyContent:'center',overflow:'hidden'}))
+const contenido=computed(()=>({width:formato.ancho+'mm',height:formato.alto+'mm',transform:vertical.value?'rotate(90deg)':'none',flex:'none'}))
 
 /** Lo que se va a imprimir: una tanda o la de prueba. */
 const tanda = ref<Etiqueta[]>([])
 const modulo = computed(() => elegirModulo(elegidas.value.map((e) => e.codigo), formato.ancho))
 const masLargo = computed(() => elegidas.value.reduce((a, e) => (e.codigo.length > a.length ? e.codigo : a), ''))
-const cantidadPaginas = computed(() => paginas(elegidas.value, formato).length)
+const cantidadPaginas = computed(() => Math.ceil(cantidad.value/(formato.tipo==='rollo'?1:grilla.value.porHoja)))
 const motivoNoImprimir = computed(() => {
+  if(!Number.isInteger(copias.value)||copias.value<1||copias.value>99) return 'Indicá de 1 a 99 copias por etiqueta.'
+  if(formato.tipo==='a4' && !grilla.value.porHoja) return 'La etiqueta no entra en A4 con esa orientación.'
   if (editorSinGuardar.value) return 'El plano tiene cambios sin guardar en el editor. Guardalos o descartalos antes de imprimir: las etiquetas salen de lo guardado.'
   if (problemaFormato.value) return problemaFormato.value
   if (!elegidas.value.length) return 'No hay etiquetas con esa elección.'
@@ -89,8 +116,10 @@ function dibujar(e: Etiqueta): Dibujo {
   const b = code128(e.codigo)
   return { e, barras: rectangulosDe(b), modulos: b.modulos + 2 * SILENCIO, letra: altoDeLetra(e.codigo, formato), linea: detalle(e) }
 }
-const hojas = computed(() => paginas(tanda.value.map(dibujar), formato))
-const muestra = computed(() => elegidas.value.slice(0, 6).map(dibujar))
+const hojas = computed(() => paginas(tanda.value.map(dibujar).flatMap(d=>Array<Dibujo>(copiasTanda.value).fill(d)), papel.value))
+const inicio=ref(0)
+watch(elegidas,()=>{inicio.value=0})
+const muestra = computed(() => elegidas.value.slice(inicio.value,inicio.value+6).map(dibujar))
 const muestraModulo = computed(() => modulo.value ?? 0.25)
 /** Alto de las barras: lo que queda después del código en letra y la línea de abajo. */
 const altoBarras = (d: Dibujo) => Math.max(8, formato.alto - d.letra * 1.25 - 4.5 - 2 * 2.5)
@@ -100,7 +129,7 @@ let estiloPagina: HTMLStyleElement | null = null
 function ponerPagina() {
   if (!estiloPagina) { estiloPagina = document.createElement('style'); estiloPagina.id = 'pagina-etiquetas'; document.head.appendChild(estiloPagina) }
   estiloPagina.textContent = formato.tipo === 'rollo'
-    ? `@page { size: ${formato.ancho}mm ${formato.alto}mm; margin: 0; }`
+    ? `@page { size: ${papel.value.ancho}mm ${papel.value.alto}mm; margin: 0; }`
     : '@page { size: A4 portrait; margin: 0; }'
 }
 
@@ -129,6 +158,7 @@ async function imprimir(prueba = false) {
   const m = elegirModulo(lista.map((e) => e.codigo), formato.ancho)
   if (m === null) { toast.add({ severity: 'warn', summary: motivoNoImprimir.value || 'La etiqueta de prueba no entra en esa medida.', life: 6000 }); return }
   moduloTanda.value = m
+  copiasTanda.value = prueba ? 1 : copias.value
   tanda.value = lista
   ponerPagina()
   // El navegador dibuja la tanda antes de abrir el cuadro de impresión.
@@ -203,10 +233,16 @@ onBeforeUnmount(() => {
               <label for="et-alcance">Ubicaciones</label>
               <select id="et-alcance" v-model="filtro.alcance" class="lista">
                 <option value="todas">Todas</option>
+                <option value="sector" :disabled="!sectores.length">Un sector</option>
                 <option value="pasillo" :disabled="!pasillos.length">Un pasillo</option>
                 <option value="estanteria" :disabled="!estanterias.length">Una estantería</option>
+                <option value="contenedores">Contenedores y cajones</option>
                 <option value="zona" :disabled="!zonas.length">Zonas</option>
               </select>
+            </div>
+            <div v-if="filtro.alcance==='sector'" class="campo">
+              <label for="et-sector">Sector</label>
+              <select id="et-sector" v-model="filtro.valor" class="lista"><option v-for="s in sectores" :key="s" :value="s">{{ s || 'Sin sector' }}</option></select>
             </div>
             <div v-if="filtro.alcance === 'pasillo'" class="campo">
               <label for="et-pasillo">Pasillo</label>
@@ -216,6 +252,13 @@ onBeforeUnmount(() => {
               <label for="et-estanteria">Estantería</label>
               <select id="et-estanteria" v-model="filtro.valor" class="lista"><option v-for="e in estanterias" :key="e" :value="e">{{ e }}</option></select>
             </div>
+            <div v-else-if="filtro.alcance === 'contenedores'" class="campo">
+              <label for="et-contenedor">Código</label>
+              <select id="et-contenedor" v-model="filtro.valor" class="lista">
+                <option value="">Todos</option>
+                <option v-for="c in todas.filter(e=>e.contenedor)" :key="c.id" :value="c.codigo">{{ c.codigo }}</option>
+              </select>
+            </div>
             <div v-else-if="filtro.alcance === 'zona'" class="campo">
               <label for="et-zona">Zona</label>
               <select id="et-zona" v-model="filtro.valor" class="lista">
@@ -223,7 +266,25 @@ onBeforeUnmount(() => {
                 <option v-for="z in zonas" :key="z.id" :value="z.zonaId!">{{ z.zona }} ({{ z.codigo }})</option>
               </select>
             </div>
+            <div v-if="disponibles.length" class="dos">
+              <label class="campo">Tramo<select v-model="filtro.tramo" class="lista"><option :value="0">Todos</option><option v-for="n in tramos" :key="n" :value="n">{{ n }}</option></select></label>
+              <label class="campo">Nivel<select v-model="filtro.nivel" class="lista"><option :value="0">Todos</option><option v-for="n in niveles" :key="n" :value="n">{{ n }}</option></select></label>
+            </div>
             <label class="tilde"><input v-model="filtro.soloPendientes" type="checkbox" /> Sólo las pendientes (nunca impresas o con el código cambiado)</label>
+            <details v-if="filtradas.length">
+              <summary>Elegir ubicaciones · {{ elegidas.length }} de {{ filtradas.length }}</summary>
+              <div class="botones">
+                <Button type="button" size="small" text label="Todas" @click="seleccion=null" />
+                <Button type="button" size="small" text label="Ninguna" @click="seleccion=new Set<string>()" />
+              </div>
+              <InputText v-model="consulta" placeholder="Buscar código" aria-label="Buscar código" @keydown.enter.prevent />
+              <div class="confirmar">
+                <label v-for="et in visibles" :key="et.id" class="tilde">
+                  <input type="checkbox" :checked="seleccion?.has(et.id)??true" @change="marcar(et.id)" />
+                  <code>{{ et.codigo }}</code> {{ et.impresa?'· Reimpresión':'' }}
+                </label>
+              </div>
+            </details>
           </fieldset>
 
           <fieldset>
@@ -236,36 +297,47 @@ onBeforeUnmount(() => {
               <div class="campo"><label for="et-ancho">Ancho de la etiqueta (mm)</label><InputText id="et-ancho" v-model="medidas.ancho" inputmode="decimal" @change="medida('ancho')" /></div>
               <div class="campo"><label for="et-alto">Alto (mm)</label><InputText id="et-alto" v-model="medidas.alto" inputmode="decimal" @change="medida('alto')" /></div>
             </div>
+            <div class="dos">
+              <label class="campo">Orientación<select v-model="vertical" class="lista"><option :value="false">0°</option><option :value="true">90°</option></select></label>
+              <label class="campo">Copias por código<input v-model.number="copias" class="lista" type="number" min="1" max="99" required /></label>
+            </div>
             <p v-if="formato.tipo === 'a4' && !problemaFormato" class="nota chico">{{ grilla.columnas }} × {{ grilla.filas }} = {{ grilla.porHoja }} por hoja, sin espacio entre una y otra.</p>
           </fieldset>
 
           <Message severity="info" :closable="false" class="cien">
             En el cuadro de impresión elegí <strong>escala 100 %</strong> (o «tamaño real»), márgenes <strong>ninguno</strong>, y sacá «ajustar a la página».
-            <template v-if="formato.tipo === 'rollo'"> En la impresora térmica, el papel de {{ fmt(formato.ancho) }} × {{ fmt(formato.alto) }} mm.</template>
+            <template v-if="formato.tipo === 'rollo'"> En la impresora térmica, el papel de {{ fmt(papel.ancho) }} × {{ fmt(papel.alto) }} mm.</template>
             <template v-else> El papel, A4.</template>
           </Message>
 
           <Message v-if="motivoNoImprimir" severity="warn" :closable="false">{{ motivoNoImprimir }}</Message>
           <p v-else class="resumen">
-            {{ elegidas.length }} {{ elegidas.length === 1 ? 'etiqueta' : 'etiquetas' }} en {{ cantidadPaginas }} {{ cantidadPaginas === 1 ? 'página' : 'páginas' }}.
+            {{ cantidad }} {{ cantidad === 1 ? 'etiqueta' : 'etiquetas' }} en {{ cantidadPaginas }} {{ cantidadPaginas === 1 ? 'página' : 'páginas' }}.
             Barra más fina: {{ fmt(modulo!) }} mm.
           </p>
           <div class="botones">
-            <Button type="submit" :label="`Imprimir ${elegidas.length || ''}`.trim()" icon="pi pi-print" :disabled="!!motivoNoImprimir" />
+            <Button type="submit" :label="`Imprimir ${cantidad || ''}`.trim()" icon="pi pi-print" :disabled="!!motivoNoImprimir" />
             <Button label="Imprimir una de prueba" icon="pi pi-check-square" severity="secondary" :disabled="editorSinGuardar || !!problemaFormato" title="Con el código más largo posible: para probar la impresora y el lector" @click="imprimir(true)" />
           </div>
         </form>
 
         <section class="muestra" aria-label="Cómo van a salir">
-          <h2>Así van a salir <span v-if="elegidas.length > muestra.length" class="nota chico">(las primeras {{ muestra.length }})</span></h2>
+          <h2>Así van a salir</h2>
+          <div v-if="elegidas.length>6" class="botones">
+            <Button type="button" text size="small" label="Anterior" :disabled="!inicio" @click="inicio-=6" />
+            {{ inicio+1 }}–{{ inicio+muestra.length }} de {{ elegidas.length }}
+            <Button type="button" text size="small" label="Siguiente" :disabled="inicio+6>=elegidas.length" @click="inicio+=6" />
+          </div>
           <div class="muestras">
-            <div v-for="d in muestra" :key="d.e.id" class="etiqueta en-pantalla" :style="{ width: `${formato.ancho}mm`, height: `${formato.alto}mm` }">
+            <div v-for="d in muestra" :key="d.e.id" class="en-pantalla" :style="caja">
+              <div class="etiqueta" :style="contenido">
               <div class="codigo" :style="{ fontSize: `${d.letra}mm` }">{{ d.e.codigo }}</div>
               <svg :width="`${d.modulos * muestraModulo}mm`" :height="`${altoBarras(d)}mm`" :viewBox="`0 0 ${d.modulos} 1`" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">
                 <rect x="0" y="0" :width="d.modulos" height="1" fill="#fff" />
                 <rect v-for="(r, i) in d.barras" :key="i" :x="r.x" y="0" :width="r.ancho" height="1" fill="#000" />
               </svg>
               <div class="linea">{{ d.linea }}</div>
+              </div>
             </div>
           </div>
           <p v-if="!muestra.length" class="nota">Nada para mostrar con esa elección.</p>
@@ -276,14 +348,16 @@ onBeforeUnmount(() => {
     <!-- Lo que sale en el papel: sólo existe al imprimir, fuera de la aplicación. -->
     <Teleport to="body">
       <div class="impresion-etiquetas" :class="formato.tipo">
-        <div v-for="(hoja, h) in hojas" :key="h" class="pagina" :style="formato.tipo === 'a4' ? { gridTemplateColumns: `repeat(${grilla.columnas}, ${formato.ancho}mm)`, gridAutoRows: `${formato.alto}mm` } : undefined">
-          <div v-for="d in hoja" :key="d.e.id" class="etiqueta" :style="{ width: `${formato.ancho}mm`, height: `${formato.alto}mm` }">
+        <div v-for="(hoja, h) in hojas" :key="h" class="pagina" :style="formato.tipo === 'a4' ? { gridTemplateColumns: `repeat(${grilla.columnas}, ${papel.ancho}mm)`, gridAutoRows: `${papel.alto}mm` } : undefined">
+          <div v-for="(d,i) in hoja" :key="i" :style="caja">
+            <div class="etiqueta" :style="contenido">
             <div class="codigo" :style="{ fontSize: `${d.letra}mm` }">{{ d.e.codigo }}</div>
             <svg :width="`${d.modulos * moduloTanda}mm`" :height="`${altoBarras(d)}mm`" :viewBox="`0 0 ${d.modulos} 1`" preserveAspectRatio="none" shape-rendering="crispEdges">
               <rect x="0" y="0" :width="d.modulos" height="1" fill="#fff" />
               <rect v-for="(r, i) in d.barras" :key="i" :x="r.x" y="0" :width="r.ancho" height="1" fill="#000" />
             </svg>
             <div class="linea">{{ d.linea }}</div>
+            </div>
           </div>
         </div>
       </div>

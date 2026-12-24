@@ -1,3 +1,4 @@
+import { errorMesa } from './estaciones'
 ﻿import { errorAcceso } from './acceso'
 import { adentro, errorContorno, formaDelPlano, seTocan } from './contorno'
 import { penetracion, rectanguloDe, esquinas } from './huellas'
@@ -112,7 +113,7 @@ export function errorCambio(antes: Documento, despues: Documento, maniobra = fal
   const anteriores = new Map(antes.estanterias.map(e => [e.id,e]))
   const planta = perimetro(p)
   for (const e of despues.estanterias) {
-    const problema = errorAcceso(e)
+    const problema = errorAcceso(e) || errorMesa(e)
     if (problema) return problema
     const a = anteriores.get(e.id)
     const igual = a && a.x === e.x && a.y === e.y && a.rotacion === e.rotacion &&

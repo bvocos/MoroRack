@@ -69,3 +69,14 @@ it('dice lo del local según Dux, con el sobrante o sin dato', () => {
   expect(textoLocal({ cantidad: 0, sobrante: 2, sinDato: false })).toBe('Local: 0 (según Dux), sobrante 2')
   expect(textoLocal({ cantidad: null, sobrante: 0, sinDato: true })).toBe('Local: sin dato (Dux no informa stock)')
 })
+
+it('un nicho con contenedores muestra sus contenedores en el mismo lugar', () => {
+  const e = estanteria()
+  const lugares = lugaresDe(e)
+  const nicho = lugares[0]!
+  const contenedor: Lugar = { ...nicho, dentroDe: nicho.ubicacion.codigo, ubicacion: { ...nicho.ubicacion, id: 'CT-1', codigo: 'CT-1', tipo: 'contenedor', descripcion: `Contenedor en ${nicho.ubicacion.codigo}` } }
+  const filas = armarFrente(e, [contenedor, ...lugares.slice(1)])[0]!.filas
+  const fila = filas.find(f => f.celdas.some(c => c.lugar.ubicacion.codigo === 'CT-1'))!
+  expect(fila.celdas.find(c => c.lugar.ubicacion.codigo === 'CT-1')!.titulo).toBe(`Contenedor en ${nicho.ubicacion.codigo}`)
+  expect(fila.titulo).toBe(`Nivel ${nicho.nivel}`)
+})

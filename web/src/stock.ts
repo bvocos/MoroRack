@@ -2,7 +2,7 @@
 
 export type Modo = 'guardar' | 'mover' | 'retirar' | 'consultar'
 /** «piso»: piso o pallet. «sector»: el sector entero, sin estante exacto. */
-export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona' | 'piso' | 'sector'
+export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona' | 'piso' | 'sector' | 'contenedor'
 
 export interface FichaUbicacion {
   id: string
@@ -17,6 +17,8 @@ export interface FichaUbicacion {
 }
 
 export interface ArticuloStock {
+  marcaLocal?: string | null
+  categoriaLocal?: string | null
   id: string
   codigo: string
   nombre: string
