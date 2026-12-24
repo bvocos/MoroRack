@@ -9,3 +9,10 @@
 - Dux y Tienda Nube se leen; no se escribe en ninguno de los dos sin una decisión explícita anotada en el plan.
 - Tokens y contraseñas nunca van al repositorio. Las pruebas usan servidores falsos de Dux y Tienda Nube.
 - Los datos personales de los compradores se guardan al mínimo: lo necesario para preparar el pedido.
+
+## Trabajo en equipo
+
+- Nunca se sube directo a `develop` ni a `main`: cada cambio va en una rama y un PR chico, con la CI en verde.
+- Antes de empezar, traé `develop` y mirá los PR abiertos.
+- José lleva depósito, muebles, 3D, contenedores y etiquetas. Bruno lleva stock, pedidos, Tienda Nube, Dux y usuarios.
+- Si una tarea cruza ese límite, avisá antes de hacerla.
