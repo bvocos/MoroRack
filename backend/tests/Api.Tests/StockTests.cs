@@ -512,6 +512,36 @@ public sealed class StockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Conciliacion_separa_faltantes_sobrantes_y_pendientes_sin_ajustar()
+    {
+        if (!datos.Disponible) return;
+        var id=articulos["PELOTAS"];
+        var url="/api/pedidos/comparacion";
+        var uno="P01-E01-N01";
+        var dos="P01-E01-N02";
+        await MoverBien(admin,"PELOTAS",3,null,uno);
+        var revision=await MoverBien(admin,"PELOTAS",2,null,dos);
+        foreach (var (lugar,n) in new[]{(uno,2),(dos,3)})
+            (await admin.PostAsJsonAsync("/api/stock/conteos",new {articuloId=id,ubicacionId=lugares[lugar],cantidad=n,
+                revisionStock=revision,idLectura=Guid.NewGuid()})).EnsureSuccessStatusCode();
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{id}/clasificacion",new {marca="Cancha",categoria="Juego"})).EnsureSuccessStatusCode();
+        var pagina=await admin.GetFromJsonAsync<JsonElement>(url+"?tipo=fisico&marca=Cancha&categoria=Juego&buscar=PEL-3&exportar=true");
+        var fila=Assert.Single(pagina.GetProperty("filas").EnumerateArray());
+        Assert.Equal(5,fila.GetProperty("porLocalizar").GetDecimal());
+        Assert.Equal(5,fila.GetProperty("verificado").GetDecimal());
+        Assert.Equal(1,fila.GetProperty("faltanteFisico").GetDecimal());
+        Assert.Equal(1,fila.GetProperty("sobranteFisico").GetDecimal());
+        Assert.NotEqual(JsonValueKind.Null,fila.GetProperty("ultimoConteo").ValueKind);
+        var ruta=$"{url}/{id}/revision";
+        (await admin.PostAsJsonAsync(ruta,new {resolver=false,nota="Revisar ambos niveles"})).EnsureSuccessStatusCode();
+        Assert.Single((await admin.GetFromJsonAsync<JsonElement>(url+"?tipo=reconteo")).GetProperty("filas").EnumerateArray());
+        (await admin.PostAsJsonAsync(ruta,new {resolver=true,nota="Se identificó un error de ubicación"})).EnsureSuccessStatusCode();
+        Assert.Empty((await admin.GetFromJsonAsync<JsonElement>(url+"?tipo=reconteo")).GetProperty("filas").EnumerateArray());
+        Assert.Equal(3,await Saldo(uno,"PELOTAS"));
+        Assert.Equal(2,await Saldo(dos,"PELOTAS"));
+    }
+
+    [Fact]
     public async Task Progreso_parcial_conteos_y_reintentos_conservan_saldos()
     {
         if (!datos.Disponible) return;

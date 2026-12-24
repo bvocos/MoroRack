@@ -3,6 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Message from 'primevue/message'
 import Tag from 'primevue/tag'
+import Button from 'primevue/button'
+import { recorrido, type DetallePedido } from '@/pedidos'
+import { verCantidad } from '@/stock'
+import PedidoView from './PedidoView.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { antiguedad, ESTADOS, marcas, type EstadoPedido, type ListaPedidos } from '@/pedidos'
@@ -14,6 +18,49 @@ const error = ref('')
 const ahora = ref(Date.now())
 const estado = computed<EstadoPedido>(() => (ESTADOS.some(e => e.valor === ruta.query.estado) ? ruta.query.estado as EstadoPedido : 'PorPreparar'))
 const pedidos = computed(() => lista.value?.pedidos.filter(p => p.estado === estado.value) ?? [])
+const seleccion=ref<string[]>([])
+const operarios=ref<Record<string,string>>({})
+const operario=ref('')
+const procesando=ref(false)
+const aviso=ref('')
+const grupo=ref<DetallePedido[]>([])
+const activo=ref('')
+const detalle=ref<InstanceType<typeof PedidoView>>()
+const rutaPicking=computed(()=>recorrido(grupo.value))
+const asignable=computed(()=>sesion.puede('pedidos.armar') && ['PorPreparar','Armando'].includes(estado.value))
+watch(estado,()=>{ seleccion.value=[] })
+onMounted(async()=>{
+  if(asignable.value && sesion.puede('pedidos.emparejar')) {
+    try {operarios.value=(await http.get('/pedidos/operarios')).data}
+    catch(e){aviso.value=mensajeError(e)}
+  }
+})
+async function asignar() {
+  if(procesando.value || !seleccion.value.length) return
+  procesando.value=true
+  aviso.value=''
+  try {
+    const ids=seleccion.value.slice()
+    const {data}=await http.post('/pedidos/lote',{pedidos:ids,operarioId:operario.value||null})
+    if(operario.value) aviso.value=ids.length+' pedidos asignados a '+data.operario
+    else {
+      grupo.value=await Promise.all(ids.map(async id=>(await http.get<DetallePedido>('/pedidos/'+id)).data))
+      activo.value=rutaPicking.value[0]?.pedido??ids[0]!
+    }
+    seleccion.value=[]
+    await cargar()
+  } catch(e){aviso.value=mensajeError(e)}
+  finally {procesando.value=false}
+}
+function cambiarPedido(id:string) {
+  if(detalle.value?.pendiente()) {aviso.value='Terminá la lectura pendiente antes de cambiar.'; return}
+  aviso.value=''
+  activo.value=id
+  if(!id) {grupo.value=[]; void cargar()}
+}
+function actualizar(p:DetallePedido) {
+  grupo.value=grupo.value.map(g=>g.id===p.id?p:g)
+}
 let sondeo: number | undefined
 
 async function cargar() {
@@ -37,6 +84,23 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
 </script>
 
 <template>
+  <Message v-if="aviso" severity="info">{{aviso}}</Message>
+  <template v-if="activo">
+    <div class="estados">
+      <button type="button" @click="cambiarPedido('')">Volver a pedidos</button>
+      <button v-for="p in grupo" :key="p.id" :class="{elegido:activo===p.id}" @click="cambiarPedido(p.id)">#{{p.numero}} · {{p.estado}}</button>
+    </div>
+    <details open>
+      <summary>Recorrido sugerido · {{rutaPicking.length}} extracciones</summary>
+      <div class="paradas">
+        <button v-for="u in rutaPicking" :key="u.linea+u.ubicacion.id" @click="cambiarPedido(u.pedido)">
+          {{u.ubicacion.codigo}} · #{{u.numero}} · {{u.producto}} × {{verCantidad(u.reservado!)}}
+        </button>
+      </div>
+    </details>
+    <PedidoView ref="detalle" :key="activo" :pedido-id="activo" @actualizado="actualizar"/>
+  </template>
+  <template v-else>
   <div class="encabezado">
     <div>
       <h1>Pedidos</h1>
@@ -53,8 +117,16 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
   <p v-if="!lista && !error" class="nota">Cargando…</p>
   <p v-else-if="lista && !pedidos.length" class="nota vacio">No hay pedidos {{ ESTADOS.find(e => e.valor === estado)?.texto.toLowerCase() }}.</p>
 
+  <div v-if="asignable && seleccion.length" class="lote">
+    <select v-if="Object.keys(operarios).length" v-model="operario" aria-label="Operario" :disabled="procesando">
+      <option value="">Preparar yo</option><option v-for="(nombre,id) in operarios" :key="id" :value="id">{{nombre}}</option>
+    </select>
+    <Button :label="(operario?'Asignar':'Preparar')+' ('+seleccion.length+')'" :loading="procesando" @click="asignar"/>
+    <Button label="Limpiar" text :disabled="procesando" @click="seleccion=[]"/>
+  </div>
   <ul v-if="pedidos.length" class="pedidos">
     <li v-for="p in pedidos" :key="p.id" :data-numero="p.numero">
+      <label v-if="asignable && !p.cancelado && !p.salioSinRegistrar" class="seleccion"><input v-model="seleccion" :value="p.id" type="checkbox" :aria-label="'Seleccionar pedido '+p.numero" :disabled="procesando"></label>
       <RouterLink :to="`/pedidos/${p.id}`">
         <span class="numero">#{{ p.numero }}</span>
         <span class="dato ant"><small>Antigüedad</small>{{ antiguedad(p, ahora) }}</span>
@@ -65,10 +137,19 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
       </RouterLink>
     </li>
   </ul>
+  </template>
 </template>
 
 <style scoped>
 .enlace { color: var(--acento); }
+.lote {position:sticky;top:0;display:flex;gap:.5rem;background:white;padding:.5rem;flex-wrap:wrap;z-index:2}
+.lote select,.paradas button {font:inherit;min-height:44px;border:1px solid var(--linea);background:white;border-radius:6px;padding:.5rem;cursor:pointer}
+.paradas {display:flex;gap:.4rem;overflow:auto;margin:.5rem 0}
+.paradas button {flex:none;max-width:80vw}
+.pedidos li {display:flex;align-items:stretch}
+.pedidos a {flex:1;min-width:0}
+.seleccion {display:grid;place-items:center;width:40px;cursor:pointer}
+.seleccion input {width:20px;height:20px;accent-color:var(--acento)}
 .estados { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0 1rem; }
 .estados button { font: inherit; padding: .5rem .85rem; border: 1px solid var(--linea); background: #fff; border-radius: 999px; cursor: pointer; color: var(--tinta); }
 .estados button.elegido { background: var(--tinta); color: #fff; border-color: var(--tinta); }

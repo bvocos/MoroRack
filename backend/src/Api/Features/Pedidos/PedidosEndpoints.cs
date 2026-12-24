@@ -8,15 +8,14 @@ using Microsoft.EntityFrameworkCore;
 namespace Api.Features.Pedidos;
 
 public sealed record PedidoEleccion(Guid? ArticuloId, bool NoSeArma = false);
-public sealed record PedidoRetiro(Guid UbicacionId, string? Codigo, decimal Cantidad, Guid? IdLectura);
+public sealed record PedidoRetiro(Guid UbicacionId, string? Codigo, decimal Cantidad, Guid? IdLectura, Guid? LineaId=null, bool Manual=false);
 public sealed record PedidoDevolucion(Guid LineaId, Guid UbicacionId, decimal Cantidad, Guid? IdLectura);
-public sealed record PedidoControl(string? Codigo);
 
 /// <summary>
 /// Los pedidos para preparar: la lista por estado, el detalle con dónde está cada producto, armar (retirar del estante con
 /// la pistola), controlar (volver a escanear) y despachar.
 /// </summary>
-public static class PedidosEndpoints
+public static partial class PedidosEndpoints
 {
     /// <summary>Quien tiene tomado un pedido lo pierde si pasa este rato sin escanear nada: otro lo puede tomar.</summary>
     public static readonly TimeSpan TomadoSinActividad = TimeSpan.FromMinutes(20);
@@ -29,12 +28,16 @@ public static class PedidosEndpoints
         g.MapGet("/{id:guid}", Ver).RequerirPermiso("pedidos.ver");
         g.MapPut("/{id:guid}/lineas/{linea:guid}/articulo", Elegir).RequerirPermiso("pedidos.emparejar");
         g.MapPost("/{id:guid}/tomar", Tomar).RequerirPermiso("pedidos.armar");
+        g.MapPost("/lote", Asignar).RequerirPermiso("pedidos.armar");
+        g.MapPost("/{id:guid}/faltante", Faltante).RequerirPermiso("pedidos.armar");
+        g.MapGet("/operarios", Operarios).RequerirPermiso("pedidos.emparejar");
         g.MapPost("/{id:guid}/soltar", Soltar).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/retiros", Retirar).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/devoluciones", Devolver).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/controles", Controlar).RequerirPermiso("pedidos.controlar");
         g.MapPost("/{id:guid}/despachar", Despachar).RequerirPermiso("pedidos.despachar");
         g.MapGet("/comparacion", Comparacion.Ver).RequerirPermiso("stock.ver");
+        g.MapPost("/comparacion/{id:guid}/revision", Comparacion.Revisar).RequerirPermiso("stock.mover");
     }
 
     private static IResult Conflicto(string motivo, string titulo, object? detalle = null) => StockEndpoints.Conflicto(motivo, titulo, detalle);
@@ -86,16 +89,28 @@ public static class PedidosEndpoints
         var avance = await Preparacion.Avance(db, p, ct);
         var articulos = await Preparacion.Articulos(db, p.Lineas, ct);
         var ids = articulos.Keys.ToList();
-        var saldos = new List<Saldo>();
-        foreach (var a in ids) saldos.AddRange((await Saldos.Calcular(db, articulo: a, ct: ct)).Where(s => s.Cantidad > 0));
+        var saldos = (await Saldos.Calcular(db,articulos:ids.ToArray(),ct:ct)).Where(s=>s.Cantidad>0).ToList();
+        var reservas=await Reservar(db,saldos,ct);
         var fichas = await StockEndpoints.Fichas(db, saldos.Select(s => s.UbicacionId), ct);
+        var muebles=fichas.Values.Select(f=>f.EstanteriaId).OfType<Guid>().ToArray();
+        var zonas=fichas.Values.Select(f=>f.ZonaId).OfType<Guid>().ToArray();
+        var puntos=await db.Estanterias.Where(e=>muebles.Contains(e.Id)).Select(e=>new {e.Id,e.X,e.Y})
+            .Concat(db.Zonas.Where(z=>zonas.Contains(z.Id)).Select(z=>new {z.Id,z.X,z.Y}))
+            .ToDictionaryAsync(e=>e.Id,ct);
+        var inicio=await db.RegistrosAuditoria.Where(r=>r.Entidad=="Pedido" && r.EntidadId==p.Id.ToString() && r.Accion==Asignacion)
+            .MaxAsync(r=>(DateTimeOffset?)r.FechaHora,ct);
+        var incidencias=(await db.RegistrosAuditoria.Where(r=>r.Entidad=="Pedido" && r.EntidadId==p.Id.ToString() && r.Accion=="Faltante de picking")
+            .OrderByDescending(r=>r.Id).Select(r=>r.DetalleJson).ToListAsync(ct))
+            .Select(j=>JsonSerializer.Deserialize<Incidencia>(j,Json)!).DistinctBy(i=>i.LineaId).ToDictionary(i=>i.LineaId);
         var tomado = p.ArmandoPorId is not null && p.ArmandoDesde > DateTimeOffset.UtcNow - TomadoSinActividad;
         return new
         {
             p.Id, p.Numero, p.Comprador, p.CreadoEnTienda, p.PagadoEn, p.Retiro, p.Estado, p.Cancelado, p.SalioSinRegistrar,
             p.EstadoTienda, p.PagoTienda, p.EnvioTienda,
             armandoPor = tomado ? p.ArmandoPor : null, tomadoPorMi = tomado && p.ArmandoPorId == yo.IdUsuario(),
+            inicioPicking=inicio, ultimaActividad=p.ArmandoDesde,
             p.ArmadoPor, p.ArmadoEn, armadoPorMi = p.ArmadoPorId == yo.IdUsuario(), p.ControladoPor, p.ControladoEn, p.ControloQuienArmo, p.DespachadoPor, p.DespachadoEn,
+            embalaje = EstadoEmbalaje(p)?.Vista(),
             hayQueDevolver = Preparacion.HayQueDevolver(avance),
             completo = Preparacion.Completo(p, avance),
             lineas = p.Lineas.OrderByDescending(l => l.Vigente).ThenBy(l => l.Sku).ThenBy(l => l.Nombre).Select(l =>
@@ -106,8 +121,14 @@ public static class PedidosEndpoints
                 {
                     l.Id, l.Sku, l.Nombre, l.Variante, l.Cantidad, l.Vigente, l.Estado, l.Como, l.Motivo, l.Controlado, l.IdVariante,
                     av.Requerido, av.Retirado, av.Falta, av.Sobra,
+                    faltante=av.Falta>0 ? incidencias.GetValueOrDefault(l.Id)?.Nota : null,
                     articulo = a is null ? null : StockEndpoints.Datos(a),
-                    ubicaciones = a is null ? [] : saldos.Where(s => s.ArticuloId == a.Id).Select(s => new { ubicacion = fichas[s.UbicacionId], s.Cantidad })
+                    ubicaciones = a is null ? [] : saldos.Where(s => s.ArticuloId == a.Id).Select(s => {
+                        var ubicacion=fichas[s.UbicacionId];
+                        var punto=puntos.GetValueOrDefault(ubicacion.EstanteriaId ?? ubicacion.ZonaId ?? Guid.Empty);
+                        return new { ubicacion, s.Cantidad, x=punto?.X, y=punto?.Y,
+                            reservado=reservas.De(l.Id,s.UbicacionId), disponible=reservas.Disponible(l.Id,a.Id,s.UbicacionId) };
+                    })
                         .OrderBy(u => u.ubicacion.Codigo, StringComparer.Ordinal).ToList(),
                 };
             }),
@@ -160,37 +181,28 @@ public static class PedidosEndpoints
 
     // ——— Armar ———
 
-    /// <summary>Lo toma para armarlo. Dos personas no arman el mismo pedido a la vez; la condición va en el mismo UPDATE.</summary>
+    /// <summary>Usa la misma asignación transaccional que el lote.</summary>
     private static async Task<IResult> Tomar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {
-        var ahora = DateTimeOffset.UtcNow;
-        var libre = ahora - TomadoSinActividad;
-        var usuario = yo.IdUsuario();
-        var nombre = Nombre(yo);
-        var tomados = await db.Pedidos.Where(p => p.Id == id && !p.Cancelado && (p.Estado == EstadoPedido.PorPreparar || p.Estado == EstadoPedido.Armando) &&
-                (p.ArmandoPorId == null || p.ArmandoPorId == usuario || p.ArmandoDesde < libre))
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.ArmandoPorId, usuario).SetProperty(p => p.ArmandoPor, nombre)
-                .SetProperty(p => p.ArmandoDesde, ahora).SetProperty(p => p.Estado, EstadoPedido.Armando), ct);
-        if (await Buscar(db, id, ct) is not { } pedido) return Results.NotFound();
-        if (tomados == 0)
-        {
-            if (pedido.Cancelado) return Conflicto("cancelado", "El pedido se canceló en Tienda Nube.");
-            if (pedido.Estado is not (EstadoPedido.PorPreparar or EstadoPedido.Armando)) return Conflicto("estado", "El pedido ya está armado.");
-            return Conflicto("tomado", $"Lo está armando {pedido.ArmandoPor}.", new { pedido.ArmandoPor });
-        }
-        return Results.Ok(await Detalle(db, pedido, yo, ct));
+        var resultado=await Asignar(new Lote([id],null),yo,db,ct);
+        if(resultado is not IStatusCodeHttpResult {StatusCode:200}) return resultado;
+        return Results.Ok(await Detalle(db,(await Buscar(db,id,ct))!,yo,ct));
     }
 
     /// <summary>Lo deja para que lo arme otro. Quien lo tiene, o alguien que puede emparejar (el encargado).</summary>
     private static async Task<IResult> Soltar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {
+        await using var tx=await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db,ct);
         if (await Buscar(db, id, ct) is not { } p) return Results.NotFound();
         if (p.ArmandoPorId is null) return Results.Ok(await Detalle(db, p, yo, ct));
         if (p.ArmandoPorId != yo.IdUsuario() && !yo.HasClaim(Autorizacion.ClaimPermiso, "pedidos.emparejar"))
             return Conflicto("tomado", $"Lo está armando {p.ArmandoPor}: lo puede soltar esa persona o el encargado.");
         (p.ArmandoPorId, p.ArmandoPor, p.ArmandoDesde) = (null, null, null);
         if (p.Estado == EstadoPedido.Armando) p.Estado = EstadoPedido.PorPreparar;
+        AuditarPicking(db,yo,p,"Liberación de picking",new {p.Numero});
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return Results.Ok(await Detalle(db, p, yo, ct));
     }
 
@@ -209,7 +221,10 @@ public static class PedidosEndpoints
         await StockEndpoints.Cerrar(db, ct);
         if (r.IdLectura is { } lectura && await db.Movimientos.AsNoTracking().SingleOrDefaultAsync(m => m.IdLectura == lectura, ct) is { } anterior)
         {
-            if (anterior.DesdeId != r.UbicacionId || anterior.Cantidad != r.Cantidad || anterior.LineaPedidoId is null)
+            if (anterior.DesdeId != r.UbicacionId || anterior.Cantidad != r.Cantidad || anterior.LineaPedidoId is null ||
+                (r.LineaId.HasValue && r.LineaId!=anterior.LineaPedidoId) ||
+                !await db.LineasPedido.AnyAsync(l=>l.Id==anterior.LineaPedidoId && l.PedidoId==id,ct) ||
+                !(await ArticulosDelCodigo(db,codigo,ct)).Contains(anterior.ArticuloId))
                 return Conflicto("lecturaRepetida", "Esa lectura ya se registró con otro producto, cantidad o ubicación.");
             return await Buscar(db, id, ct) is { } yaHecho ? Results.Ok(new { repetido = true, pedido = await Detalle(db, yaHecho, yo, ct) }) : Results.NotFound();
         }
@@ -224,8 +239,12 @@ public static class PedidosEndpoints
 
         var avance = await Preparacion.Avance(db, p, ct);
         var candidatos = await ArticulosDelCodigo(db, codigo, ct);
-        var linea = p.Lineas.Where(l => l.Estado == EstadoLinea.Emparejada && l.ArticuloId is { } a && candidatos.Contains(a) && avance[l.Id].Falta > 0)
-            .OrderBy(l => l.Sku).FirstOrDefault();
+        if(candidatos.Count>1 && !(r.Manual && r.LineaId.HasValue))
+            return Conflicto("variante","Código compartido. Escaneá la variante exacta o confirmá la línea manualmente.");
+        var saldos=await Saldos.Calcular(db,articulos:candidatos.ToArray(),ct:ct);
+        var reservas=await Reservar(db,saldos,ct);
+        var linea = p.Lineas.Where(l => (!r.LineaId.HasValue || l.Id==r.LineaId) && l.Estado == EstadoLinea.Emparejada && l.ArticuloId is { } a && candidatos.Contains(a) && avance[l.Id].Falta > 0)
+            .OrderByDescending(l=>reservas.De(l.Id,r.UbicacionId)).ThenBy(l=>l.Id).FirstOrDefault();
         if (linea is null)
         {
             var esDelPedido = p.Lineas.Any(l => l.ArticuloId is { } a && candidatos.Contains(a) && avance[l.Id].Requerido > 0);
@@ -234,6 +253,10 @@ public static class PedidosEndpoints
         if (r.Cantidad > avance[linea.Id].Falta)
             return Conflicto("deMas", $"Del pedido falta sacar {avance[linea.Id].Falta:0.###} de {linea.Sku}, no {r.Cantidad:0.###}.");
         var articulo = await db.Articulos.SingleAsync(a => a.Id == linea.ArticuloId, ct);
+        if(!p.SalioSinRegistrar && reservas.Disponible(linea.Id,articulo.Id,r.UbicacionId)<r.Cantidad &&
+            saldos.Any(s=>s.UbicacionId==r.UbicacionId && s.ArticuloId==articulo.Id && s.Cantidad>=r.Cantidad))
+            return Conflicto("reservado","Estas unidades están reservadas para otra línea. Revisá las ubicaciones disponibles.");
+        if(r.Manual) AuditarPicking(db,yo,p,"Retiro manual",new {linea.Id,r.UbicacionId,r.Cantidad,articulo.Codigo});
         var resultado = await StockEndpoints.Registrar(db, yo, articulo, r.Cantidad, r.UbicacionId, null, MotivoMovimiento.Retirar,
             $"Pedido {p.Numero}", null, false, r.IdLectura, ct, linea.Id);
         if (resultado.Error is not null) return resultado.Error;
@@ -282,48 +305,7 @@ public static class PedidosEndpoints
         return Results.Ok(new { repetido = false, movimiento = resultado.Respuesta, pedido = await Detalle(db, p, yo, ct) });
     }
 
-    // ——— Controlar y despachar ———
-
-    /// <summary>
-    /// Vuelve a escanear cada producto. No lo controla quien lo armó, salvo un administrador, y queda a la vista y en la
-    /// auditoría. Si el producto no es del pedido o ya se contó todo, frena.
-    /// </summary>
-    private static async Task<IResult> Controlar(Guid id, PedidoControl c, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
-    {
-        var codigo = c.Codigo?.Trim() ?? "";
-        if (codigo.Length is 0 or > 100) return Invalido("codigo", "Escaneá el producto.");
-        await using var transaccion = await db.Database.BeginTransactionAsync(ct);
-        await StockEndpoints.Cerrar(db, ct);
-        if (await Buscar(db, id, ct) is not { } p) return Results.NotFound();
-        if (p.Estado != EstadoPedido.Armado) return Conflicto("estado", p.Estado == EstadoPedido.Controlado ? "El pedido ya está controlado." : "El pedido todavía no está armado.");
-        var esAdmin = yo.IsInRole(Perfiles.Administrador);
-        if (p.ArmadoPorId == yo.IdUsuario() && !esAdmin) return Conflicto("quienArmo", "Lo armaste vos: lo tiene que controlar otra persona.");
-
-        var avance = await Preparacion.Avance(db, p, ct);
-        var candidatos = await ArticulosDelCodigo(db, codigo, ct);
-        var linea = p.Lineas.Where(l => l.ArticuloId is { } a && candidatos.Contains(a) && l.Controlado < avance[l.Id].Requerido).OrderBy(l => l.Sku).FirstOrDefault();
-        if (linea is null)
-        {
-            var esDelPedido = p.Lineas.Any(l => l.ArticuloId is { } a && candidatos.Contains(a) && avance[l.Id].Requerido > 0);
-            return Conflicto("noCoincide", esDelPedido ? $"«{codigo}» ya se contó todo: sobra uno en el paquete." : $"«{codigo}» no es de este pedido: sacalo del paquete.");
-        }
-        linea.Controlado += Math.Min(1, avance[linea.Id].Requerido - linea.Controlado);
-        if (p.Lineas.All(l => l.Controlado >= avance[l.Id].Requerido))
-        {
-            var mismo = p.ArmadoPorId == yo.IdUsuario();
-            (p.Estado, p.ControladoPorId, p.ControladoPor, p.ControladoEn, p.ControloQuienArmo) = (EstadoPedido.Controlado, yo.IdUsuario(), Nombre(yo), DateTimeOffset.UtcNow, mismo);
-            if (mismo)
-                db.RegistrosAuditoria.Add(new RegistroAuditoria
-                {
-                    FechaHora = DateTimeOffset.UtcNow, UsuarioId = yo.IdUsuario(), Usuario = Nombre(yo), Accion = "Controló lo que armó",
-                    Entidad = "Pedido", EntidadId = p.Id.ToString(), Descripcion = $"Pedido {p.Numero}", DetalleJson = "{}",
-                });
-        }
-        try { await db.SaveChangesAsync(ct); }
-        catch (DbUpdateConcurrencyException) { return Conflicto("cambio", "El pedido cambió mientras escaneabas: volvé a escanear ese producto."); }
-        await transaccion.CommitAsync(ct);
-        return Results.Ok(await Detalle(db, p, yo, ct));
-    }
+    // El control de bultos está en Embalaje.cs.
 
     private static async Task<IResult> Despachar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {

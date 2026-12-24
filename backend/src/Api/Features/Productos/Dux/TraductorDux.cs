@@ -130,8 +130,10 @@ public static class TraductorDux
         foreach (var grupo in filas.GroupBy(f => f.IdDetItem).OrderBy(g => g.Key is null ? 0 : 1).ThenBy(g => g.Key))
         {
             var delDeposito = contexto.IdDeposito is { } dep ? grupo.Where(f => f.Deposito == dep).ToList() : [];
-            if (delDeposito.Count > 1) problemas.Add($"Más de una fila de stock del depósito {contexto.IdDeposito} para el detalle {grupo.Key?.ToString() ?? "único"}: se suman.");
-            decimal? stock = delDeposito.Count == 0 || delDeposito.All(f => f.Disponible is null) ? null : delDeposito.Sum(f => f.Disponible ?? 0);
+            var disponibles = delDeposito.Select(f => f.Disponible).OfType<decimal>().Distinct().ToArray();
+            if (disponibles.Length > 1)
+                problemas.Add($"Stock contradictorio del depósito {contexto.IdDeposito} para el detalle {grupo.Key?.ToString() ?? "único"}. Se deja sin dato.");
+            decimal? stock = disponibles.Length == 1 ? disponibles[0] : null;
             detalles.Add(new DetalleDuxLeido(grupo.Key, grupo.Select(f => f.Talle).FirstOrDefault(t => t is not null),
                 grupo.Select(f => f.Color).FirstOrDefault(c => c is not null), grupo.Select(f => f.CodigoBarra).FirstOrDefault(c => c is not null), stock));
         }

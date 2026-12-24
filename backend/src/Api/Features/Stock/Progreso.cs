@@ -12,7 +12,7 @@ public static partial class StockEndpoints
     public sealed record Conteo(Guid ArticuloId, Guid UbicacionId, [property: JsonRequired] decimal Cantidad,
         [property: JsonRequired] long RevisionStock, Guid IdLectura, Guid? SectorId = null);
     public sealed record Clasificacion(string? Marca, string? Categoria);
-    private sealed record Verificacion(decimal Cantidad, string Usuario, DateTimeOffset FechaHora);
+    internal sealed record Verificacion(decimal Cantidad, string Usuario, DateTimeOffset FechaHora);
     private const string AccionConteo = "Conteo físico";
 
     private static async Task<long> Revision(AppDbContext db, Guid id, CancellationToken ct) =>
@@ -25,21 +25,30 @@ public static partial class StockEndpoints
 
     // Un conteo es evidencia, nunca una entrada de stock. Cada movimiento invalida solo sus extremos.
     private static async Task<Dictionary<Guid,Verificacion>> Vigentes(AppDbContext db, Guid id, CancellationToken ct)
+        => (await Verificaciones(db,id,ct)).GetValueOrDefault(id) ?? [];
+
+    internal static async Task<Dictionary<Guid,Dictionary<Guid,Verificacion>>> Verificaciones(AppDbContext db, Guid? articulo, CancellationToken ct,
+        Dictionary<Guid,DateTimeOffset>? ultimas = null)
     {
-        var registros = await Conteos(db,id).OrderByDescending(r=>r.Id)
+        var consulta = articulo is Guid id ? Conteos(db,id) : db.RegistrosAuditoria.AsNoTracking()
+            .Where(r=>r.Entidad=="Articulo" && r.Accion==AccionConteo);
+        var registros = await consulta.OrderByDescending(r=>r.Id)
             .Select(r=>new {r.DetalleJson,r.Usuario,r.FechaHora}).ToListAsync(ct);
-        var resultado = new Dictionary<Guid,Verificacion>();
+        var resultado = new Dictionary<Guid,Dictionary<Guid,Verificacion>>();
         if (registros.Count==0) return resultado;
-        var movimientos = db.Movimientos.Where(m=>m.ArticuloId==id);
-        var ultimos = await movimientos.Where(m=>m.DesdeId!=null).Select(m=>new {Lugar=m.DesdeId!.Value,m.Id})
-            .Concat(movimientos.Where(m=>m.HaciaId!=null).Select(m=>new {Lugar=m.HaciaId!.Value,m.Id}))
-            .GroupBy(m=>m.Lugar).Select(g=>new { Lugar=g.Key, Ultimo=g.Max(m=>m.Id) })
-            .ToDictionaryAsync(m=>m.Lugar,m=>m.Ultimo,ct);
+        var movimientos = db.Movimientos.AsNoTracking();
+        if (articulo.HasValue) movimientos = movimientos.Where(m=>m.ArticuloId==articulo.Value);
+        var ultimos = await movimientos.Where(m=>m.DesdeId!=null).Select(m=>new {m.ArticuloId,Lugar=m.DesdeId!.Value,m.Id})
+            .Concat(movimientos.Where(m=>m.HaciaId!=null).Select(m=>new {m.ArticuloId,Lugar=m.HaciaId!.Value,m.Id}))
+            .GroupBy(m=>new {m.ArticuloId,m.Lugar}).Select(g=>new {g.Key.ArticuloId,g.Key.Lugar,Ultimo=g.Max(m=>m.Id)})
+            .ToDictionaryAsync(m=>(m.ArticuloId,m.Lugar),m=>m.Ultimo,ct);
         foreach (var r in registros)
         {
             var c = JsonSerializer.Deserialize<Conteo>(r.DetalleJson)!;
-            if (ultimos.GetValueOrDefault(c.UbicacionId)<=c.RevisionStock)
-                resultado.TryAdd(c.UbicacionId,new(c.Cantidad,r.Usuario,r.FechaHora));
+            ultimas?.TryAdd(c.ArticuloId,r.FechaHora);
+            if (ultimos.GetValueOrDefault((c.ArticuloId,c.UbicacionId))>c.RevisionStock) continue;
+            if (!resultado.TryGetValue(c.ArticuloId,out var lugares)) resultado[c.ArticuloId]=lugares=[];
+            lugares.TryAdd(c.UbicacionId,new(c.Cantidad,r.Usuario,r.FechaHora));
         }
         return resultado;
     }

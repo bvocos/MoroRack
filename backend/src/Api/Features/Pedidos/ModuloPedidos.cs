@@ -14,6 +14,7 @@ public sealed class ModuloPedidos : IModulo
         new("ver", "Ver los pedidos y dónde está cada producto", Perfiles.Encargado, Perfiles.Recepcion, Perfiles.Armador, Perfiles.Embalador, Perfiles.Consulta),
         new("armar", "Tomar un pedido y retirar sus productos del estante", Perfiles.Encargado, Perfiles.Armador),
         new("controlar", "Volver a escanear lo armado antes de embalar", Perfiles.Encargado, Perfiles.Embalador),
+        new("resolvercontrol", "Confirmar manualmente y resolver incidencias de embalaje", Perfiles.Encargado),
         new("despachar", "Marcar un pedido controlado como despachado", Perfiles.Encargado, Perfiles.Embalador),
         new("emparejar", "Elegir el artículo de un producto sin emparejar o de un kit, y soltar un pedido tomado", Perfiles.Encargado),
     ];

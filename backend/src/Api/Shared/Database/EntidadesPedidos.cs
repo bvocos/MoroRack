@@ -142,6 +142,7 @@ public sealed class Pedido
     public Guid? ArmadoPorId { get; set; }
     public string? ArmadoPor { get; set; }
     public DateTimeOffset? ArmadoEn { get; set; }
+    public string? EmbalajeJson { get; set; }
     public Guid? ControladoPorId { get; set; }
     public string? ControladoPor { get; set; }
     public DateTimeOffset? ControladoEn { get; set; }

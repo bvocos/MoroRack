@@ -659,6 +659,9 @@ namespace Api.Migrations
                     b.Property<string>("DespachadoPor")
                         .HasColumnType("text");
 
+                    b.Property<string>("EmbalajeJson")
+                        .HasColumnType("citext");
+
                     b.Property<string>("EnvioTienda")
                         .HasColumnType("text");
 

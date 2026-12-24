@@ -444,6 +444,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 
 <template>
   <h1>Stock</h1>
+  <RouterLink to="/stock/comparacion">Conciliar inventario con Dux</RouterLink>
   <p class="nota">Lo que hay en cada ubicación del depósito, según lo que se guarda y se saca con la pistola.</p>
 
   <SelectButton :key="claveModos" v-model="modo" :options="modos" option-label="texto" option-value="valor" :allow-empty="false" class="modos" aria-label="Qué vas a hacer" />

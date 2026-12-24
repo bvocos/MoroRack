@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accion, antiguedad, marcas, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
+import { accion, antiguedad, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
 
 const fila = (cambios: Partial<FilaPedido> = {}): FilaPedido => ({
   id: '1', numero: 100, comprador: 'Ana', pagadoEn: null, creadoEnTienda: '2026-12-01T10:00:00Z', retiro: false, estado: 'PorPreparar',
@@ -56,6 +56,18 @@ describe('acción', () => {
   it('el que salió sin registrar pide de dónde salió', () => {
     expect(accion(detalle({ salioSinRegistrar: true, estado: 'PorPreparar' }), todo)).toBe('registrarSalida')
   })
+})
+
+it('sugiere vecinos por coordenadas y deja al final lo que no tiene posición',()=>{
+  const parada=(id:string,x:number|null,y:number|null,reservado=1)=>({
+    ubicacion:{id,codigo:id,tipo:'rack' as const,descripcion:'',activa:true,unArticulo:true,estanteriaId:null,zonaId:null},
+    x,y,reservado,cantidad:1,
+  })
+  const orden=recorrido([
+    detalle({id:'a',lineas:[linea({ubicaciones:[parada('sin plano',null,null),parada('A',0,4)]})]}),
+    detalle({id:'b',lineas:[linea({ubicaciones:[parada('B',3,0),parada('C',5,0),parada('sin reserva',1,1,0)]})]})
+  ])
+  expect(orden.map(o=>o.ubicacion.id)).toEqual(['B','C','A','sin plano'])
 })
 
 describe('ubicaciones para el 3D', () => {
