@@ -21,6 +21,8 @@ export interface FilaPedido {
   pagadoEn: string | null
   creadoEnTienda: string
   retiro: boolean
+  /** El nombre de la forma de entrega en Tienda Nube («Empire Padel», «Punto de retiro»). */
+  formaEntrega?: string | null
   estado: EstadoPedido
   cancelado: boolean
   salioSinRegistrar: boolean
@@ -32,9 +34,33 @@ export interface FilaPedido {
   porResolver: number
 }
 
+/** Cómo está la lectura de Tienda Nube: para decir por qué no hay pedidos. El error lo ve sólo el administrador. */
+export interface LecturaTienda {
+  estado: 'sinConectar' | 'sinActivar' | 'sinRevisar' | 'conError' | 'alDia'
+  ultimaExitosa: string | null
+  error: string | null
+}
+
 export interface ListaPedidos {
   cuantos: Record<EstadoPedido, number>
   pedidos: FilaPedido[]
+  tiendaNube?: LecturaTienda
+}
+
+/** «Retira · Empire Padel», «Envío · Punto de retiro»: siempre con el nombre de la forma de entrega si Tienda Nube lo da. */
+export const textoEntrega = (p: { retiro: boolean; formaEntrega?: string | null }) =>
+  [p.retiro ? 'Retira en el local' : 'Envío', p.formaEntrega].filter(Boolean).join(' · ')
+
+/** Por qué la lista está vacía, según la lectura de Tienda Nube. */
+export function motivoSinPedidos(t: LecturaTienda | undefined): string | null {
+  switch (t?.estado) {
+    case 'sinConectar': return 'Tienda Nube no está conectada: la conecta un administrador en la pantalla Tienda Nube.'
+    case 'sinActivar': return 'La lectura de pedidos de Tienda Nube no está activada: la activa un administrador después del diagnóstico.'
+    case 'sinRevisar': return 'La lectura de Tienda Nube todavía no hizo la primera revisión: en unos minutos aparecen los pedidos.'
+    case 'conError': return `La lectura de Tienda Nube tiene un error${t.error ? `: ${t.error}` : ': avisale a un administrador'}.`
+    case 'alDia': return 'Tienda Nube está al día: no hay pedidos pagados pendientes.'
+    default: return null
+  }
 }
 
 export interface LineaDetalle {
@@ -95,6 +121,9 @@ export interface DetallePedido {
   creadoEnTienda: string
   pagadoEn: string | null
   retiro: boolean
+  formaEntrega?: string | null
+  /** El administrador que lo trajo a mano por número. */
+  traidoPor?: string | null
   estado: EstadoPedido
   cancelado: boolean
   salioSinRegistrar: boolean

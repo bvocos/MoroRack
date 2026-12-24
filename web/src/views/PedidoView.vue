@@ -16,7 +16,7 @@ import {
   cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, textoLocal, verCantidad,
   type FichaUbicacion, type Lectura, type ResultadoLectura,
 } from '@/stock'
-import { accion, lineasVisibles, marcas, porResolver, textoEstado, ubicacionesPendientes, type DetallePedido, type LineaDetalle } from '@/pedidos'
+import { accion, lineasVisibles, marcas, porResolver, textoEntrega, textoEstado, ubicacionesPendientes, type DetallePedido, type LineaDetalle } from '@/pedidos'
 
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 
@@ -389,7 +389,7 @@ const estadoLinea = (l: LineaDetalle) =>
         <h1>Pedido #{{ pedido.numero }}</h1>
         <small v-if="pedido.inicioPicking">Inicio {{verFecha(pedido.inicioPicking)}} · {{pedido.armandoPor || pedido.armadoPor || 'Sin asignar'}} · {{pedido.armadoEn?'Armado':'Actividad'}} {{verFecha(pedido.armadoEn??pedido.ultimaActividad??null)}}</small>
         <p class="nota">
-          <span data-prueba="estado">{{ textoEstado(pedido.estado) }}</span> · {{ pedido.retiro ? 'Retira en el local' : 'Envío' }}
+          <span data-prueba="estado">{{ textoEstado(pedido.estado) }}</span> · <span data-prueba="entrega">{{ textoEntrega(pedido) }}</span><template v-if="pedido.traidoPor"> · traído a mano por {{ pedido.traidoPor }}</template>
           <template v-if="pedido.comprador"> · {{ pedido.comprador }}</template>
           · pagado {{ verFecha(pedido.pagadoEn ?? pedido.creadoEnTienda) }}
         </p>

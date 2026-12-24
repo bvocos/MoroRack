@@ -738,6 +738,176 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.Equal("Elegido", (await PedidoPorNumero(encargado, 3)).GetProperty("lineas")[0].GetProperty("como").GetString());
     }
 
+    // ——— Retiros, parciales, emparejado desde el diagnóstico, traer por número ———
+
+    [Fact]
+    public async Task Retiro_es_el_local_de_la_tienda_y_no_una_sucursal_del_correo_y_lo_parcial_no_es_embalado()
+    {
+        if (!datos.Disponible) return;
+        JsonObject Paleta() => ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1);
+        tn.Pedido(1001, Ayer, entrega: "local", productos: [Paleta()]);
+        tn.Pedido(1002, Ayer, entrega: "sucursal", productos: [Paleta()]);
+        tn.Pedido(1003, Ayer, entrega: "domicilio", productos: [Paleta()]);
+        // Sin órdenes de despacho: los campos del pedido (shipping «branch»).
+        tn.Pedido(1004, Ayer, entrega: "local", conDespachos: false, productos: [Paleta()]);
+        tn.Pedido(1005, Ayer, envio: "partially_packed", productos: [Paleta()]);
+        tn.Pedido(1006, Ayer, envio: "partially_fulfilled", entrega: "sucursal", productos: [Paleta()]);
+        tn.Pedido(1007, Ayer, envio: "shipped", productos: [Paleta()]);
+        await Conectar();
+        var d = await Cuerpo(await admin.PostAsync("/api/tiendanube/diagnostico", null));
+        Assert.Equal((2, 5, 1, 2), (d.GetProperty("retiro").GetInt32(), d.GetProperty("envio").GetInt32(), d.GetProperty("yaEmbalados").GetInt32(),
+            d.GetProperty("parciales").GetInt32()));
+        var entregas = d.GetProperty("entregas").EnumerateArray().Select(e => (e.GetProperty("nombre").GetString(), e.GetProperty("retiro").GetBoolean(),
+            e.GetProperty("criterio").GetString()!, e.GetProperty("pedidos").GetInt32())).ToList();
+        Assert.Contains(("Empire Padel", true, "orden de despacho: tipo pickup, transportista locale", 1), entregas);
+        Assert.Contains(("Empire Padel", true, "pedido: shipping_pickup_type pickup, shipping branch, con local", 1), entregas);
+        Assert.Contains(("Punto de retiro", false, "orden de despacho: tipo pickup, transportista api", 2), entregas);
+        Assert.Contains(entregas, e => e.Item1 == "Correo Argentino a domicilio" && !e.Item2);
+        // Se piden las órdenes de despacho: sin ellas, Tienda Nube manda sólo los Id.
+        Assert.All(tn.Recibidos.Where(p => p.Ruta.EndsWith("/orders")), p => Assert.Equal("fulfillment_orders", p.Consulta["aggregates"]));
+
+        (await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true })).EnsureSuccessStatusCode();
+        await Leer();
+        var lista = (await admin.GetFromJsonAsync<JsonElement>("/api/pedidos"))!.GetProperty("pedidos").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("numero").GetInt64(), p => (p.GetProperty("retiro").GetBoolean(), p.GetProperty("formaEntrega").GetString()));
+        // Lo parcialmente embalado o despachado entra en la carga inicial; lo despachado del todo, no.
+        Assert.Equal([1, 2, 3, 4, 5, 6], lista.Keys.Order());
+        Assert.Equal((true, "Empire Padel"), lista[1]);
+        Assert.Equal((false, "Punto de retiro"), lista[2]);
+        Assert.Equal((true, "Empire Padel"), lista[4]);
+        Assert.False((await PedidoPorNumero(admin, 5)).GetProperty("salioSinRegistrar").GetBoolean());
+        Assert.Equal("Empire Padel", (await PedidoPorNumero(admin, 1)).GetProperty("formaEntrega").GetString());
+    }
+
+    [Fact]
+    public async Task Los_productos_sin_emparejar_se_resuelven_desde_el_diagnostico_por_variante_con_candidatos_y_sugerencia()
+    {
+        if (!datos.Disponible) return;
+        var ids = await EnBase(async db =>
+        {
+            var detalle = 900L;
+            Articulo Nuevo(string codigo, string? talle, string? color, decimal stock, string? nombre = null)
+            {
+                var a = new Articulo { Codigo = codigo, IdDetalle = detalle++, Nombre = nombre ?? $"Artículo {codigo}", Talle = talle, Color = color, Stock = stock, Busqueda = codigo.ToLowerInvariant() };
+                db.Articulos.Add(a);
+                return a;
+            }
+            var r = new Dictionary<string, Guid>
+            {
+                ["A206-Azul"] = Nuevo("A206", null, "Azul", 3).Id, ["A206-Blanco"] = Nuevo("A206", null, "Blanco", 1).Id, ["A206-Rojo"] = Nuevo("A206", null, "Rojo", 0).Id,
+                ["A314-SM"] = Nuevo("A314", "S-M", "Blanco", 2).Id, ["A314-LXL"] = Nuevo("A314", "L-XL", "Blanco", 4).Id, ["A314-LXL-N"] = Nuevo("A314", "L-XL", "Negro", 1).Id,
+            };
+            for (var i = 1; i <= 15; i++) r[$"B100-{i}"] = Nuevo("B100", null, null, i, $"Pelota modelo {i}").Id;
+            await db.SaveChangesAsync();
+            return r;
+        });
+        JsonObject Paleta(string color, long variante) => ServidorTiendaNubeFalso.Producto(1, "A206", $"Paleta Nox Series {color}", 1, variante: variante);
+        tn.Pedido(1001, Ayer, productos: [Paleta("Blue", 7001)]);
+        tn.Pedido(1002, Ayer, productos: [Paleta("White", 7002)]);
+        tn.Pedido(1003, Ayer, productos: [Paleta("Blue", 7001)]);
+        tn.Pedido(1004, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "A314", "Remera Dry", 1, variante: 7003, valores: ["Blanco", "L/XL"])]);
+        tn.Pedido(1005, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "B100", "Pelotas", 1, variante: 7004)]);
+        await Conectar();
+        var d = await Cuerpo(await admin.PostAsync("/api/tiendanube/diagnostico", null));
+        var sin = d.GetProperty("sinEmparejar").EnumerateArray().ToList();
+        // Una fila por variante (Blue y White comparten SKU), la de más pedidos primero.
+        Assert.Equal([7001L, 7002L, 7003L, 7004L], sin.Select(s => s.GetProperty("idVariante").GetInt64()).Take(1).Concat(sin.Skip(1).Select(s => s.GetProperty("idVariante").GetInt64()).Order()));
+        Assert.Equal(2, sin[0].GetProperty("pedidos").GetInt32());
+        Guid? Sugerido(long variante) => sin.Single(s => s.GetProperty("idVariante").GetInt64() == variante).GetProperty("sugerido") is { ValueKind: JsonValueKind.String } g ? g.GetGuid() : null;
+        Assert.Equal(ids["A206-Azul"], Sugerido(7001));
+        Assert.Equal(ids["A206-Blanco"], Sugerido(7002));
+        Assert.Equal(ids["A314-LXL"], Sugerido(7003));
+        Assert.Null(Sugerido(7004));
+        var candidatos = sin[0].GetProperty("candidatos").EnumerateArray().ToList();
+        Assert.Equal(3, candidatos.Count);
+        Assert.Contains(candidatos, c => c.GetProperty("color").GetString() == "Azul" && c.GetProperty("stock").GetDecimal() == 3);
+        Assert.Equal(15, sin.Single(s => s.GetProperty("idVariante").GetInt64() == 7004).GetProperty("candidatos").GetArrayLength());
+
+        // Sólo el administrador, y nunca solo: lo confirma una persona. Antes de que llegue un pedido, queda recordado.
+        var encargado = await Persona("encargado1", "encargado");
+        Assert.Equal(HttpStatusCode.Forbidden, (await encargado.PostAsJsonAsync("/api/tiendanube/diagnostico/elegir", new { idVariante = 7001, articuloId = ids["A206-Azul"] })).StatusCode);
+        var r = await Cuerpo(await admin.PostAsJsonAsync("/api/tiendanube/diagnostico/elegir", new { idVariante = 7001, articuloId = ids["A206-Azul"] }));
+        Assert.Equal(0, r.GetProperty("lineas").GetInt32());
+        (await admin.PutAsJsonAsync("/api/tiendanube/activa", new { activa = true })).EnsureSuccessStatusCode();
+        await Leer();
+        var linea = (await PedidoPorNumero(admin, 1)).GetProperty("lineas")[0];
+        Assert.Equal(("Emparejada", "Elegido"), (linea.GetProperty("estado").GetString(), linea.GetProperty("como").GetString()));
+        // Con pedidos ya leídos, se aplica a los abiertos con esa variante.
+        Assert.Equal(1, (await Cuerpo(await admin.PostAsJsonAsync("/api/tiendanube/diagnostico/elegir", new { idVariante = 7003, articuloId = ids["A314-LXL"] })))
+            .GetProperty("lineas").GetInt32());
+        Assert.Equal("Emparejada", (await PedidoPorNumero(admin, 4)).GetProperty("lineas")[0].GetProperty("estado").GetString());
+        var elegidas = (await admin.GetFromJsonAsync<JsonElement>("/api/tiendanube"))!.GetProperty("diagnostico").GetProperty("elegidas").EnumerateArray()
+            .Select(e => e.GetProperty("idVariante").GetInt64()).Order().ToList();
+        Assert.Equal([7001L, 7003L], elegidas);
+        Assert.Equal(2, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == "Emparejar desde el diagnóstico")));
+    }
+
+    [Fact]
+    public async Task El_administrador_trae_por_numero_un_pedido_pagado_aunque_figure_embalado()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, envio: "unshipped");
+        PedidoSimple(1002, Ayer, envio: "unshipped");
+        tn.Pedidos[1002]["contact_name"] = "Comprador 1"; // «q» también busca en el nombre: vale sólo el número exacto.
+        tn.Pedido(1003, Ayer, pago: "pending", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        await Conectar();
+        Assert.Equal("sinActivar", await Motivo(await admin.PostAsJsonAsync("/api/tiendanube/pedidos/traer", new { numero = 1 })));
+        await Activar();
+        await Leer();
+        Assert.Empty((await admin.GetFromJsonAsync<JsonElement>("/api/pedidos"))!.GetProperty("pedidos").EnumerateArray());
+
+        var encargado = await Persona("encargado1", "encargado");
+        Assert.Equal(HttpStatusCode.Forbidden, (await encargado.PostAsJsonAsync("/api/tiendanube/pedidos/traer", new { numero = 1 })).StatusCode);
+        Assert.Equal("noEncontrado", await Motivo(await admin.PostAsJsonAsync("/api/tiendanube/pedidos/traer", new { numero = 99 })));
+        Assert.Equal("sinPagar", await Motivo(await admin.PostAsJsonAsync("/api/tiendanube/pedidos/traer", new { numero = 3 })));
+        // Primero muestra qué se va a traer, sin guardar nada.
+        var vista = await Cuerpo(await admin.PostAsJsonAsync("/api/tiendanube/pedidos/traer", new { numero = 1 }));
+        Assert.Equal((true, 1L, "embalado", false), (vista.GetProperty("confirmar").GetBoolean(), vista.GetProperty("numero").GetInt64(),
+            vista.GetProperty("envio").GetString(), vista.GetProperty("yaEsta").GetBoolean()));
+        Assert.Equal(0, await EnBase(db => db.Pedidos.CountAsync()));
+        var traido = await Cuerpo(await admin.PostAsJsonAsync("/api/tiendanube/pedidos/traer", new { numero = 1, confirmar = true }));
+        Assert.Equal("Nuevo", traido.GetProperty("resultado").GetString());
+        var p = await PedidoPorNumero(admin, 1);
+        Assert.Equal(("PorPreparar", false, "admin"), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean(), p.GetProperty("traidoPor").GetString()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == "Traer pedido por número")));
+        Assert.Equal(1, await EnBase(db => db.Pedidos.CountAsync()));
+
+        // Sigue embalado en Tienda Nube y cambia: no queda «salió sin registrar». Si lo despachan, sí.
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        await Leer();
+        Assert.False((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+        tn.Pedidos[1001]["shipping_status"] = "shipped";
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow.AddSeconds(1));
+        await Leer();
+        Assert.True((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Si_no_hay_pedidos_dice_por_que_sin_conectar_sin_activar_con_error_o_al_dia()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador1", "armador");
+        async Task<(string, string?)> Estado(HttpClient c)
+        {
+            var t = (await c.GetFromJsonAsync<JsonElement>("/api/pedidos"))!.GetProperty("tiendaNube");
+            return (t.GetProperty("estado").GetString()!, t.GetProperty("error").ValueKind == JsonValueKind.String ? t.GetProperty("error").GetString() : null);
+        }
+        Assert.Equal("sinConectar", (await Estado(armador)).Item1);
+        await Conectar();
+        Assert.Equal("sinActivar", (await Estado(armador)).Item1);
+        await Activar();
+        Assert.Equal("sinRevisar", (await Estado(armador)).Item1);
+        await Leer();
+        Assert.Equal(("alDia", null), await Estado(armador));
+        tn.Fallar(p => p.Ruta.EndsWith("/orders"), () => new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }, veces: 20);
+        try { await Leer(); } catch (TiendaNubeException) { }
+        // El detalle del error, sólo para el administrador.
+        Assert.Equal(("conError", null), await Estado(armador));
+        var (estado, error) = await Estado(admin);
+        Assert.Equal("conError", estado);
+        Assert.False(string.IsNullOrEmpty(error));
+    }
+
     // ——— Comparación con Dux ———
 
     [Fact]

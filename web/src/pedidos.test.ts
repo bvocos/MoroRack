@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accion, antiguedad, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
+import { accion, antiguedad, motivoSinPedidos, textoEntrega, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
 
 const fila = (cambios: Partial<FilaPedido> = {}): FilaPedido => ({
   id: '1', numero: 100, comprador: 'Ana', pagadoEn: null, creadoEnTienda: '2026-12-01T10:00:00Z', retiro: false, estado: 'PorPreparar',
@@ -83,5 +83,23 @@ describe('ubicaciones para el 3D', () => {
       linea({ id: 'c', ubicaciones: [u('P01-E01')] }),
     ] })
     expect(ubicacionesPendientes(p)).toEqual(['P01-E01', 'P01-E02'])
+  })
+})
+
+describe('forma de entrega y lista vacía', () => {
+  it('siempre con el nombre de la forma de entrega', () => {
+    expect(textoEntrega({ retiro: true, formaEntrega: 'Empire Padel' })).toBe('Retira en el local · Empire Padel')
+    expect(textoEntrega({ retiro: false, formaEntrega: 'Punto de retiro' })).toBe('Envío · Punto de retiro')
+    expect(textoEntrega({ retiro: false, formaEntrega: null })).toBe('Envío')
+  })
+  it('dice por qué no hay pedidos; el error, sólo si viene', () => {
+    const lectura = (estado: 'sinConectar' | 'sinActivar' | 'sinRevisar' | 'conError' | 'alDia', error: string | null = null) => ({ estado, ultimaExitosa: null, error })
+    expect(motivoSinPedidos(lectura('sinConectar'))).toContain('no está conectada')
+    expect(motivoSinPedidos(lectura('sinActivar'))).toContain('no está activada')
+    expect(motivoSinPedidos(lectura('sinRevisar'))).toContain('primera revisión')
+    expect(motivoSinPedidos(lectura('conError'))).toBe('La lectura de Tienda Nube tiene un error: avisale a un administrador.')
+    expect(motivoSinPedidos(lectura('conError', 'Token inválido'))).toBe('La lectura de Tienda Nube tiene un error: Token inválido.')
+    expect(motivoSinPedidos(lectura('alDia'))).toContain('al día')
+    expect(motivoSinPedidos(undefined)).toBeNull()
   })
 })

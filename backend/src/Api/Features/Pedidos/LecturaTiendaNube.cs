@@ -36,7 +36,9 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
         try
         {
             List<(string, string?)> filtros = inicial
-                ? [("payment_status", "paid"), ("status", "open"), ("shipping_status", "unpacked")]
+                // Sin filtrar por envío: los parcialmente embalados o despachados también entran (falta preparar el resto).
+                // Los embalados o despachados del todo los descarta el importador.
+                ? [("payment_status", "paid"), ("status", "open")]
                 : [("updated_at_min", (revision.ModificadosDesde ?? inicio).Subtract(Margen).ToString("yyyy-MM-ddTHH:mm:ssK", CultureInfo.InvariantCulture))];
             var crudos = await cliente.Pedidos(conexion.Tienda, conexion.Token, filtros, ct);
             int nuevos = 0, actualizados = 0;
@@ -74,6 +76,17 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
             log.LogWarning("Tienda Nube: falló la revisión de pedidos ({Motivo}).", ex.Message);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Busca un pedido por número (<c>q</c> busca también en el nombre o el correo del comprador: vale sólo el número exacto).
+    /// La tienda tiene que estar conectada.
+    /// </summary>
+    public async Task<PedidoLeido?> BuscarPorNumero(long numero, CancellationToken ct)
+    {
+        if (await Conectada(ct) is not { } conexion) return null;
+        var crudos = await cliente.Pedidos(conexion.Tienda, conexion.Token, [("q", numero.ToString(CultureInfo.InvariantCulture))], ct, maximo: 200);
+        return crudos.Select(LectorTiendaNube.Pedido).OfType<PedidoLeido>().FirstOrDefault(p => p.Numero == numero);
     }
 
     /// <summary>Los avisos pendientes, del más viejo al más nuevo. Cada uno se procesa aparte: si uno falla, se reintenta después.</summary>

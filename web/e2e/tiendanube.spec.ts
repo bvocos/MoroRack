@@ -43,7 +43,7 @@ test('desconectar, volver a conectar, diagnosticar y activar, sin mostrar el sec
   await page.getByRole('button', { name: 'Hacer el diagnóstico' }).click()
   const diagnostico = page.locator('[data-prueba="diagnostico"]')
   await expect(diagnostico.getByText('Es de antes de la última conexión')).toHaveCount(0)
-  await expect(diagnostico.locator('table').first()).toContainText('ZZZ-999')
+  await expect(diagnostico.locator('[data-prueba="sin-emparejar"]', { hasText: 'ZZZ-999' })).toBeVisible()
   await expect(diagnostico).toContainText('KIT-1')
   await expect(diagnostico).not.toContainText('Ana Compradora')
 

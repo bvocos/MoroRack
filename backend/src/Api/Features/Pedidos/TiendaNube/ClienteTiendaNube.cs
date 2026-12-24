@@ -90,7 +90,13 @@ public sealed class ClienteTiendaNube(HttpClient http, EsperaTiendaNube espera, 
     public Task<JsonElement> UnProducto(long tienda, string token, CancellationToken ct) => Pedir(token, $"{tienda}/products?per_page=1", ct);
 
     public Task<JsonElement> Pedido(long tienda, string token, long id, CancellationToken ct) =>
-        Pedir(token, $"{tienda}/orders/{id}", ct);
+        Pedir(token, $"{tienda}/orders/{id}?{ConDespachos}", ct);
+
+    /// <summary>
+    /// Las órdenes de despacho dicen cómo se entrega (retiro en un local de la tienda, sucursal del correo o a domicilio).
+    /// Sin este agregado, Tienda Nube manda sólo sus Id.
+    /// </summary>
+    public const string ConDespachos = "aggregates=fulfillment_orders";
 
     /// <summary>Todas las páginas (de a 200, hasta 10.000). <paramref name="maximo"/> corta antes.</summary>
     public async Task<List<JsonElement>> Pedidos(long tienda, string token, IEnumerable<(string Clave, string? Valor)> filtros, CancellationToken ct,
@@ -100,7 +106,7 @@ public sealed class ClienteTiendaNube(HttpClient http, EsperaTiendaNube espera, 
         var todos = new List<JsonElement>();
         for (var pagina = 1; pagina <= PaginasMaximas; pagina++)
         {
-            var consulta = string.Join("&", parametros.Append(("per_page", PorPagina.ToString(CultureInfo.InvariantCulture)))
+            var consulta = string.Join("&", parametros.Append(("aggregates", "fulfillment_orders")).Append(("per_page", PorPagina.ToString(CultureInfo.InvariantCulture)))
                 .Append(("page", pagina.ToString(CultureInfo.InvariantCulture))).Select(p => $"{p.Item1}={Uri.EscapeDataString(p.Item2!)}"));
             JsonElement lote;
             try { lote = await Pedir(token, $"{tienda}/orders?{consulta}", ct); }

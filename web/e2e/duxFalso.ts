@@ -45,6 +45,12 @@ export const ITEMS: Item[] = [
   ] },
   { cod: 'PALETA-AJ', nombre: 'Paleta Ajustes', stock: 20, barras: ['7790000120603'] },
   { cod: 'ARMADO-AJ', nombre: 'Armado a Medida', stock: 0, barras: ['7790000120604'] },
+  // Sólo para los ajustes de Tienda Nube: un código con tres colores (como A206), y Tienda Nube los vende como productos separados.
+  { cod: 'SERIE-TN', nombre: 'Paleta Serie', detalles: [
+    { id: 71, talle: null, color: 'Azul', stock: 3, barras: '7790000120801' },
+    { id: 72, talle: null, color: 'Blanco', stock: 1, barras: '7790000120802' },
+    { id: 73, talle: null, color: 'Rojo', stock: 0, barras: '7790000120803' },
+  ] },
   { cod: 'TOALLA', nombre: 'Toalla por Pantalla', detalles: [
     { id: 31, talle: null, color: 'computadora', stock: 5, barras: '7790000120301' },
     { id: 32, talle: null, color: 'tablet', stock: 5, barras: '7790000120302' },

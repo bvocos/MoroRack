@@ -23,9 +23,13 @@ export interface PedidoTn {
   numero: number
   productos: ProductoTn[]
   pago?: 'paid' | 'pending' | 'refunded'
-  envio?: 'unpacked' | 'unshipped' | 'shipped'
+  envio?: 'unpacked' | 'unshipped' | 'shipped' | 'partially_packed' | 'partially_fulfilled'
   estado?: 'open' | 'closed' | 'cancelled'
   retiro?: boolean
+  /** «local» (retiro en Empire Padel), «sucursal» (el «Punto de retiro» del correo, un envío) o «domicilio». Sin dato, según retiro. */
+  entrega?: 'local' | 'sucursal' | 'domicilio'
+  /** El nombre del comprador (inventado). */
+  comprador?: string
   /** Horas desde el pago (para la antigüedad). */
   horas?: number
 }
@@ -34,15 +38,31 @@ export interface PedidoTn {
 const fecha = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, '+0000')
 
 /** Un pedido como lo manda Tienda Nube, con datos del comprador que MoroRack no tiene que guardar. */
+const ENTREGAS = {
+  local: { tipo: 'pickup', transportista: 'locale', opcion: 'Empire Padel' },
+  sucursal: { tipo: 'pickup', transportista: 'api', opcion: 'Punto de retiro' },
+  domicilio: { tipo: 'ship', transportista: 'api', opcion: 'Correo Argentino a domicilio' },
+} as const
+
 function comoTn(p: PedidoTn, modificado: Date) {
   const pagado = new Date(modificado.getTime() - (p.horas ?? 1) * 3600_000)
+  const e = ENTREGAS[p.entrega ?? (p.retiro ? 'local' : 'domicilio')]
+  const nombre = p.comprador ?? 'Ana Compradora'
   return {
     id: p.id, number: p.numero, token: 'tok', store_id: TIENDA_FALSA,
-    contact_name: 'Ana Compradora', contact_email: 'ana@ejemplo.com', contact_phone: '+54 11 5555-0000', note: 'Tocar timbre 3B',
-    customer: { id: 55, name: 'Ana Compradora', email: 'ana@ejemplo.com', phone: '+54 11 5555-0000' },
+    contact_name: nombre, contact_email: 'ana@ejemplo.com', contact_phone: '+54 11 5555-0000', note: 'Tocar timbre 3B',
+    customer: { id: 55, name: nombre, email: 'ana@ejemplo.com', phone: '+54 11 5555-0000' },
     shipping_address: { name: 'Ana Compradora', address: 'Calle Falsa', number: '123', city: 'Rosario' },
     status: p.estado ?? 'open', payment_status: p.pago ?? 'paid', shipping_status: p.envio ?? 'unpacked',
-    shipping_pickup_type: p.retiro ? 'pickup' : 'ship',
+    shipping_pickup_type: e.tipo, shipping: e.transportista === 'locale' ? 'branch' : 'api', shipping_option: e.opcion,
+    shipping_store_branch_name: e.transportista === 'locale' ? e.opcion : null,
+    fulfillments: [{
+      id: `01FO${p.id}`, status: (p.envio ?? 'unpacked') === 'unpacked' ? 'UNPACKED' : 'PACKED',
+      shipping: {
+        type: e.tipo, carrier: { code: e.transportista, name: e.transportista === 'locale' ? e.opcion : 'Correo Argentino' },
+        option: { name: e.opcion, code: p.entrega ?? 'domicilio' }, pickup_details: e.tipo === 'pickup' ? { name: e.opcion } : null,
+      },
+    }] as unknown[],
     created_at: fecha(new Date(pagado.getTime() - 600_000)), updated_at: fecha(modificado),
     paid_at: (p.pago ?? 'paid') === 'paid' ? fecha(pagado) : null,
     products: p.productos.map((x, i) => ({
@@ -126,9 +146,12 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
       return enviar(200, { id: duenio.tienda, name: { es: duenio.tienda === TIENDA_FALSA ? NOMBRE_TIENDA_FALSA : 'Otra tienda' }, original_domain: 'empire-pruebas.mitiendanube.com' })
     if (partes[2] === 'products') return enviar(200, [])
     const limite = { 'x-rate-limit-limit': '40', 'x-rate-limit-remaining': '39', 'x-rate-limit-reset': '500' }
+    // Sin aggregates=fulfillment_orders, sólo los Id de las órdenes de despacho.
+    const conDespachos = (p: ReturnType<typeof comoTn>) => url.searchParams.get('aggregates') === 'fulfillment_orders'
+      ? p : { ...p, fulfillments: p.fulfillments.map(f => (f as { id: string }).id) }
     if (partes[2] === 'orders' && partes.length === 4) {
       const p = pedidos.get(Number(partes[3]))
-      return p ? enviar(200, p, limite) : enviar(404, { code: 404 })
+      return p ? enviar(200, conDespachos(p), limite) : enviar(404, { code: 404 })
     }
     if (partes[2] === 'orders') {
       const q = url.searchParams
@@ -137,6 +160,9 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
         const v = q.get(filtro)
         if (v && v !== 'any') lista = lista.filter(p => p[campo] === v)
       }
+      // Como la tienda: el número, o un texto en el nombre del comprador.
+      const buscar = q.get('q')
+      if (buscar) lista = lista.filter(p => String(p.number) === buscar || p.contact_name.toLowerCase().includes(buscar.toLowerCase()))
       const desde = q.get('updated_at_min')
       if (desde) lista = lista.filter(p => new Date(p.updated_at.replace('+0000', 'Z')) >= new Date(desde))
       lista.sort((a, b) => b.id - a.id)
@@ -144,7 +170,7 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
       const pagina = Number(q.get('page') ?? 1)
       const lote = lista.slice((pagina - 1) * porPagina, pagina * porPagina)
       if (!lote.length && pagina > 1) return enviar(404, { code: 404, description: `Last page is ${pagina - 1}` })
-      return enviar(200, lote, { ...limite, 'x-total-count': String(lista.length) })
+      return enviar(200, lote.map(conDespachos), { ...limite, 'x-total-count': String(lista.length) })
     }
     if (partes[2] === 'webhooks' && pedido.method === 'POST') {
       const d = JSON.parse(cuerpo || '{}') as { event: string; url: string }

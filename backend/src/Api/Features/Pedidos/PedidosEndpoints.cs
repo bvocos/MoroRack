@@ -56,7 +56,7 @@ public static partial class PedidosEndpoints
     /// Por estado, del más viejo al más nuevo (por fecha de pago). Los anulados sin nada retirado no se muestran; los
     /// despachados, los de la última semana.
     /// </summary>
-    private static async Task<IResult> Listar(EstadoPedido? estado, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Listar(EstadoPedido? estado, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {
         var semana = DateTimeOffset.UtcNow.AddDays(-7);
         var pedidos = await db.Pedidos.AsNoTracking().Include(p => p.Lineas)
@@ -72,7 +72,7 @@ public static partial class PedidosEndpoints
             var avance = p.Lineas.ToDictionary(l => l.Id, l => new AvanceLinea(Preparacion.Requerido(p, l, articulos), retirado.GetValueOrDefault(l.Id)));
             return new
             {
-                p.Id, p.Numero, p.Comprador, p.PagadoEn, p.CreadoEnTienda, p.Retiro, p.Estado, p.Cancelado, p.SalioSinRegistrar, p.ArmandoPor,
+                p.Id, p.Numero, p.Comprador, p.PagadoEn, p.CreadoEnTienda, p.Retiro, p.FormaEntrega, p.Estado, p.Cancelado, p.SalioSinRegistrar, p.ArmandoPor,
                 hayQueDevolver = Preparacion.HayQueDevolver(avance),
                 nadaParaPreparar = p.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando && !p.Cancelado && !p.SalioSinRegistrar
                     && Preparacion.Completo(p, avance) && p.Lineas.All(l => !conMovimientos.Contains(l.Id)),
@@ -84,6 +84,8 @@ public static partial class PedidosEndpoints
         {
             cuantos = Enum.GetValues<EstadoPedido>().ToDictionary(e => e.ToString(), e => filas.Count(f => f.Estado == e)),
             pedidos = filas.Where(f => estado is null || f.Estado == estado).OrderBy(f => f.PagadoEn ?? f.CreadoEnTienda),
+            // Para decir por qué no hay pedidos: sin conectar, sin activar, con error o al día.
+            tiendaNube = await ConexionTiendaNubeEndpoints.EstadoLectura(db, yo.IsInRole(Perfiles.Administrador), ct),
         });
     }
 
@@ -114,7 +116,7 @@ public static partial class PedidosEndpoints
         var tomado = p.ArmandoPorId is not null && p.ArmandoDesde > DateTimeOffset.UtcNow - TomadoSinActividad;
         return new
         {
-            p.Id, p.Numero, p.Comprador, p.CreadoEnTienda, p.PagadoEn, p.Retiro, p.Estado, p.Cancelado, p.SalioSinRegistrar,
+            p.Id, p.Numero, p.Comprador, p.CreadoEnTienda, p.PagadoEn, p.Retiro, p.FormaEntrega, p.TraidoPor, p.Estado, p.Cancelado, p.SalioSinRegistrar,
             p.EstadoTienda, p.PagoTienda, p.EnvioTienda,
             armandoPor = tomado ? p.ArmandoPor : null, tomadoPorMi = tomado && p.ArmandoPorId == yo.IdUsuario(),
             inicioPicking=inicio, ultimaActividad=p.ArmandoDesde,
@@ -167,17 +169,7 @@ public static partial class PedidosEndpoints
                 return Invalido("articuloId", "Elegí un artículo.");
             articulo = art;
             (l.Estado, l.ArticuloId, l.Como, l.Motivo) = (EstadoLinea.Emparejada, art.Id, ComoSeEmparejo.Elegido, null);
-            if (l.IdVariante is { } variante)
-            {
-                var anterior = await db.EleccionesVariante.SingleOrDefaultAsync(x => x.IdVariante == variante, ct);
-                if (anterior is null) db.EleccionesVariante.Add(anterior = new EleccionVariante { IdVariante = variante });
-                (anterior.ArticuloId, anterior.Usuario, anterior.FechaHora) = (art.Id, Nombre(yo), DateTimeOffset.UtcNow);
-                // Los otros pedidos sin terminar con la misma variante, si no tienen nada retirado.
-                var otras = await db.LineasPedido.Where(o => o.IdVariante == variante && o.Id != l.Id && o.Estado != EstadoLinea.NoSeArma && o.Como != ComoSeEmparejo.Elegido)
-                    .Join(db.Pedidos.Where(x => x.Estado == EstadoPedido.PorPreparar || x.Estado == EstadoPedido.Armando), o => o.PedidoId, x => x.Id, (o, x) => o).ToListAsync(ct);
-                var conRetiro = (await Preparacion.Retirado(db, otras.Select(o => o.Id).ToList(), ct)).Where(r => r.Value != 0).Select(r => r.Key).ToHashSet();
-                foreach (var o in otras.Where(o => !conRetiro.Contains(o.Id))) (o.Estado, o.ArticuloId, o.Como, o.Motivo) = (EstadoLinea.Emparejada, art.Id, ComoSeEmparejo.Elegido, null);
-            }
+            if (l.IdVariante is { } variante) await RecordarVariante(db, variante, art.Id, Nombre(yo), l.Id, ct);
         }
         db.RegistrosAuditoria.Add(new RegistroAuditoria
         {
@@ -190,6 +182,23 @@ public static partial class PedidosEndpoints
         await db.SaveChangesAsync(ct);
         await transaccion.CommitAsync(ct);
         return Results.Ok(await Detalle(db, p, yo, ct));
+    }
+
+    /// <summary>
+    /// Recuerda el artículo de una variante de Tienda Nube y lo aplica a los otros pedidos sin terminar con esa variante que
+    /// no tienen nada retirado (ni elegido a mano ni «no sale del depósito»). Devuelve cuántas líneas cambió.
+    /// </summary>
+    public static async Task<int> RecordarVariante(AppDbContext db, long variante, Guid articuloId, string quien, Guid? salvoLinea, CancellationToken ct)
+    {
+        var anterior = await db.EleccionesVariante.SingleOrDefaultAsync(x => x.IdVariante == variante, ct);
+        if (anterior is null) db.EleccionesVariante.Add(anterior = new EleccionVariante { IdVariante = variante });
+        (anterior.ArticuloId, anterior.Usuario, anterior.FechaHora) = (articuloId, quien, DateTimeOffset.UtcNow);
+        var otras = await db.LineasPedido.Where(o => o.IdVariante == variante && o.Id != salvoLinea && o.Estado != EstadoLinea.NoSeArma && o.Como != ComoSeEmparejo.Elegido)
+            .Join(db.Pedidos.Where(x => x.Estado == EstadoPedido.PorPreparar || x.Estado == EstadoPedido.Armando), o => o.PedidoId, x => x.Id, (o, x) => o).ToListAsync(ct);
+        var conRetiro = (await Preparacion.Retirado(db, otras.Select(o => o.Id).ToList(), ct)).Where(r => r.Value != 0).Select(r => r.Key).ToHashSet();
+        var cambian = otras.Where(o => !conRetiro.Contains(o.Id)).ToList();
+        foreach (var o in cambian) (o.Estado, o.ArticuloId, o.Como, o.Motivo) = (EstadoLinea.Emparejada, articuloId, ComoSeEmparejo.Elegido, null);
+        return cambian.Count;
     }
 
     // ——— Armar ———
