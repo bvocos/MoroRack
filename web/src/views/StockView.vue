@@ -144,8 +144,19 @@ function limpiar() {
   enfocar()
 }
 
-function enfocar() {
-  void nextTick(() => campo.value?.$el.focus())
+/**
+ * Vuelve a la pistola. Si la persona está escribiendo en otro campo (la cantidad, un filtro), no le saca el foco: una respuesta que
+ * llega tarde mandaba lo que se estaba tipeando al campo de lectura. Enter en la cantidad sí vuelve (forzar).
+ */
+function enfocar(forzar = false) {
+  void nextTick(() => {
+    const activo = document.activeElement
+    const propio = campo.value?.$el as HTMLElement | undefined
+    const escribiendo = activo !== propio && (activo instanceof HTMLTextAreaElement
+      || activo instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit'].includes(activo.type))
+    if (!forzar && escribiendo) return
+    propio?.focus()
+  })
 }
 
 /** Cambiar de modo o de ubicaciones descarta lo pendiente: si es un movimiento sin confirmar, se pregunta antes. */
@@ -531,7 +542,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       </div>
       <div v-if="paso.modo !== 'consultar'" class="campo cantidad">
         <label for="s-cantidad">Cantidad</label>
-        <InputText id="s-cantidad" v-model="cantidadTexto" inputmode="decimal" autocomplete="off" :invalid="(enCarga && accion==='contar'?cantidadFisica:cantidad) === null" fluid @keydown.enter.prevent="enfocar" @focus="($event.target as HTMLInputElement).select()" />
+        <InputText id="s-cantidad" v-model="cantidadTexto" inputmode="decimal" autocomplete="off" :invalid="(enCarga && accion==='contar'?cantidadFisica:cantidad) === null" fluid @keydown.enter.prevent="enfocar(true)" @focus="($event.target as HTMLInputElement).select()" />
       </div>
     </form>
     <div v-if="enCarga" class="progresivo">
@@ -561,10 +572,10 @@ onMounted(() => { void cargarRecientes(); enfocar() })
   </section>
 
   <SelectorUbicacion v-if="paso.modo !== 'consultar'" ref="selector" :titulo="tituloSelector" :elegida-id="elegidaEnSelector" :bloqueado="bloqueoSelector"
-    @elegir="elegirDelSelector" @reenfocar="enfocar" />
+    @elegir="elegirDelSelector" @reenfocar="enfocar(true)" />
 
   <!-- La carga progresiva de José y la carga inicial no se muestran juntas: cada una tiene su lista. -->
-  <CargaInicial v-if="paso.modo === 'guardar' && !enCarga" ref="carga" :bloqueado="!!bloqueoSelector" :puede-marcar="puedeMover" :puede-configurar="puedeConfigurar" @guardar="guardarDesdeLista" @reenfocar="enfocar" />
+  <CargaInicial v-if="paso.modo === 'guardar' && !enCarga" ref="carga" :bloqueado="!!bloqueoSelector" :puede-marcar="puedeMover" :puede-configurar="puedeConfigurar" @guardar="guardarDesdeLista" @reenfocar="enfocar(true)" />
 
   <section v-if="consulta?.tipo === 'ubicacion'" class="consulta">
     <header>
@@ -648,7 +659,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     </template>
   </Dialog>
 
-  <Dialog v-model:visible="viendo3D" modal :header="resaltados.join(', ')" class="dialogo3d" :style="{ width: '64rem', maxWidth: '98vw' }" @hide="enfocar">
+  <Dialog v-model:visible="viendo3D" modal :header="resaltados.join(', ')" class="dialogo3d" :style="{ width: '64rem', maxWidth: '98vw' }" @hide="enfocar(true)">
     <div class="marco3d"><Vista3D v-if="documento && viendo3D" :documento="documento" :resaltados="resaltados" /></div>
   </Dialog>
 </template>

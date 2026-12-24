@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
-import { apiDe, aviso, cambiarModo, enUbicacion, escanear, guardarPorApi, irAStock, saldo } from './ayudas'
+import { apiDe, aviso, cambiarModo, enUbicacion, escanear, guardarPorApi, irAStock, retener, saldo } from './ayudas'
 
 test.use({ storageState: sesionDe('armador') })
 
@@ -21,11 +21,21 @@ test('carga progresiva móvil separa asignación y conteo sin duplicar lecturas'
   await expect(confirmar).toBeDisabled()
   await expect(page.locator('.totales')).toContainText('sin conteos')
   await page.getByLabel('Conteo físico total').check()
+  // Mientras llega el producto, la persona ya escribe lo contado: cuando llega la respuesta no le saca el foco (antes lo
+  // tipeado después iba al campo de lectura y «Registrar conteo» quedaba deshabilitado).
+  const producto=retener(page,u=>/\/api\/stock\/articulos\/[^/]+$/.test(u.pathname))
+  const registrarConteo=page.getByRole('button',{name:'Registrar conteo'})
   await escanear(page,PELOTAS)
   await expect(page.locator('#s-cantidad')).toHaveValue('')
-  await expect(page.getByRole('button',{name:'Registrar conteo'})).toBeDisabled()
-  await page.locator('#s-cantidad').fill('1')
-  await page.getByRole('button',{name:'Registrar conteo'}).click()
+  await expect(registrarConteo).toBeDisabled()
+  await page.locator('#s-cantidad').click()
+  await page.locator('#s-cantidad').pressSequentially('1')
+  producto.soltar()
+  await expect(registrarConteo).toBeEnabled()
+  await expect(page.locator('#s-cantidad')).toHaveValue('1')
+  await expect(page.locator('#s-cantidad')).toBeFocused()
+  await expect(page.locator('#s-lectura')).toHaveValue('')
+  await registrarConteo.click()
   await expect(page.locator('.totales')).toContainText('Verificado físicamente: 1')
   await expect(page.locator('.consulta .lista')).toContainText('diferencia -1')
   await expect(page.locator('.consulta li').filter({hasText:'P01-E02-N03-C03'}).locator('.numero')).toHaveText('2')
