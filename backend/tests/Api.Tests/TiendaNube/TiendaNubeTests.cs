@@ -478,7 +478,7 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Quien_armo_puede_controlar_con_permiso_y_queda_registrado()
+    public async Task Quien_armo_no_controla_salvo_el_administrador_y_queda_registrado()
     {
         if (!datos.Disponible) return;
         PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
@@ -488,19 +488,189 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         await Guardar("P01-E01-N01", "BP1027", 1);
         await Guardar("P01-E01-N02", "BP1028", 1);
         var encargado = await Persona("encargado1", "encargado");
+        var embalador = await Persona("embalador1", "embalador");
         var uno = (await PedidoPorNumero(encargado, 1)).GetProperty("id").GetGuid();
         var dos = (await PedidoPorNumero(encargado, 2)).GetProperty("id").GetGuid();
 
+        // El encargado tiene permiso de controlar, pero no lo que armó él.
         (await encargado.PostAsync($"/api/pedidos/{uno}/tomar", null)).EnsureSuccessStatusCode();
         (await Retirar(encargado, uno, "P01-E01-N01", "BP1027")).EnsureSuccessStatusCode();
-        var propio=await Cuerpo(await encargado.PostAsJsonAsync($"/api/pedidos/{uno}/controles", new { codigo = "BP1027" }));
-        Assert.True(propio.GetProperty("controloQuienArmo").GetBoolean());
+        Assert.True((await PedidoPorNumero(encargado, 1)).GetProperty("armadoPorMi").GetBoolean());
+        var propio = await encargado.PostAsJsonAsync($"/api/pedidos/{uno}/controles", new { codigo = "BP1027" });
+        Assert.Equal(HttpStatusCode.Conflict, propio.StatusCode);
+        Assert.Equal("quienArmo", await Motivo(propio));
+        Assert.Equal("quienArmo", await Motivo(await encargado.PostAsJsonAsync($"/api/pedidos/{uno}/controles",
+            new { accion = "pausar", version = 0, idLectura = Guid.NewGuid() })));
+        var otro = await Cuerpo(await embalador.PostAsJsonAsync($"/api/pedidos/{uno}/controles", new { codigo = "BP1027" }));
+        Assert.Equal(("Controlado", "embalador1", false), (otro.GetProperty("estado").GetString(), otro.GetProperty("controladoPor").GetString(),
+            otro.GetProperty("controloQuienArmo").GetBoolean()));
 
+        // El administrador sí puede, y queda registrado.
         (await admin.PostAsync($"/api/pedidos/{dos}/tomar", null)).EnsureSuccessStatusCode();
         (await Retirar(admin, dos, "P01-E01-N02", "BP1028")).EnsureSuccessStatusCode();
         var c = await Cuerpo(await admin.PostAsJsonAsync($"/api/pedidos/{dos}/controles", new { codigo = "BP1028" }));
+        Assert.Equal("Controlado", c.GetProperty("estado").GetString());
         Assert.True(c.GetProperty("controloQuienArmo").GetBoolean());
-        Assert.Equal(2, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == "Controló lo que armó")));
+        var registro = Assert.Single(await EnBase(db => db.RegistrosAuditoria.AsNoTracking().Where(r => r.Accion == "Controló lo que armó").ToListAsync()));
+        Assert.Equal((dos.ToString(), "admin"), (registro.EntidadId, registro.Usuario));
+    }
+
+    // ——— Pedidos trabados ———
+
+    [Fact]
+    public async Task Se_destraba_con_no_sale_del_deposito_no_se_guarda_y_cambios_en_Tienda_Nube_y_conserva_quien_armo()
+    {
+        if (!datos.Disponible) return;
+        JsonObject Jo(long id) => ServidorTiendaNubeFalso.Producto(id, "JO002", "Zapatilla Joma", 1, variante: 5001, valores: ["41,5", "Blanco"]);
+        PedidoSimple(1001, Ayer, productos: [Jo(1), ServidorTiendaNubeFalso.Producto(2, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "CESPED", "Colocación", 1)]);
+        PedidoSimple(1003, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "PEL-3", "Flete", 1)]);
+        PedidoSimple(1004, Ayer, productos: [Jo(1), ServidorTiendaNubeFalso.Producto(2, "BP1028", "Paleta", 1)]);
+        PedidoSimple(1005, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "CESPED", "Colocación", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 2);
+        await Guardar("P01-E01-N02", "BP1028", 2);
+        var armador = await Persona("armador1", "armador");
+        var encargado = await Persona("encargado1", "encargado");
+        async Task<Guid> ArmarUno(int numero, string ubicacion, string codigo)
+        {
+            var id = (await PedidoPorNumero(armador, numero)).GetProperty("id").GetGuid();
+            (await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).EnsureSuccessStatusCode();
+            var r = await Cuerpo(await Retirar(armador, id, ubicacion, codigo));
+            Assert.Equal("Armando", r.GetProperty("pedido").GetProperty("estado").GetString());
+            return id;
+        }
+        async Task Armado(int numero)
+        {
+            var p = await PedidoPorNumero(encargado, numero);
+            Assert.Equal(("Armado", "armador1", false), (p.GetProperty("estado").GetString(), p.GetProperty("armadoPor").GetString(),
+                p.GetProperty("nadaParaPreparar").GetBoolean()));
+        }
+
+        // «No sale del depósito» en lo único que faltaba.
+        var uno = await ArmarUno(1, "P01-E01-N01", "7790000004150");
+        var linea = (await PedidoPorNumero(encargado, 1)).GetProperty("lineas").EnumerateArray().Single(l => l.GetProperty("sku").GetString() == "BP1027");
+        (await encargado.PutAsJsonAsync($"/api/pedidos/{uno}/lineas/{linea.GetProperty("id").GetGuid()}/articulo", new { noSeArma = true })).EnsureSuccessStatusCode();
+        await Armado(1);
+
+        // «No se guarda en el depósito», de a uno (la ficha del artículo)…
+        await ArmarUno(2, "P01-E01-N02", "7790000102800");
+        (await encargado.PutAsJsonAsync($"/api/stock/articulos/{articulos["CESPED"]}/configuracion", new { noSeGuarda = true })).EnsureSuccessStatusCode();
+        await Armado(2);
+        // …y de a varios.
+        await ArmarUno(3, "P01-E01-N02", "7790000102800");
+        (await encargado.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["PEL-3"] }, noSeGuarda = true })).EnsureSuccessStatusCode();
+        await Armado(3);
+
+        // En Tienda Nube sacaron del pedido lo que faltaba.
+        await ArmarUno(4, "P01-E01-N01", "7790000004150");
+        tn.Pedidos[1004]["products"] = new JsonArray(Jo(1));
+        tn.Pedidos[1004]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        await Leer();
+        await Armado(4);
+
+        // Nunca hubo nada para sacar: no pasa solo a Armado.
+        var cinco = await PedidoPorNumero(encargado, 5);
+        Assert.Equal(("PorPreparar", true), (cinco.GetProperty("estado").GetString(), cinco.GetProperty("nadaParaPreparar").GetBoolean()));
+
+        var registros = await EnBase(db => db.RegistrosAuditoria.AsNoTracking().Where(r => r.Accion == "Armado sin más retiros").OrderBy(r => r.Id).ToListAsync());
+        Assert.Equal(["encargado1", "encargado1", "encargado1", "Tienda Nube"], registros.Select(r => r.Usuario));
+        Assert.All(registros, r => Assert.Contains("armador1", r.DetalleJson));
+        Assert.Equal(4, await EnBase(db => db.Movimientos.CountAsync(m => m.LineaPedidoId != null)));
+    }
+
+    [Fact]
+    public async Task Un_producto_real_con_ENVIO_se_arma_y_controla_y_solo_ENVIO_lo_cierra_una_persona()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ENVIO", "Envío", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "ENVIO", "Envío", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "BP1027", 1);
+        var armador = await Persona("armador1", "armador");
+        var encargado = await Persona("encargado1", "encargado");
+        var embalador = await Persona("embalador1", "embalador");
+
+        var uno = await PedidoPorNumero(encargado, 1);
+        var idUno = uno.GetProperty("id").GetGuid();
+        Assert.False(uno.GetProperty("nadaParaPreparar").GetBoolean());
+        Assert.Equal("estado", await Motivo(await encargado.PostAsync($"/api/pedidos/{idUno}/cerrar", null)));
+        (await armador.PostAsync($"/api/pedidos/{idUno}/tomar", null)).EnsureSuccessStatusCode();
+        var armado = await Cuerpo(await Retirar(armador, idUno, "P01-E01-N01", "7790000102700"));
+        Assert.Equal("Armado", armado.GetProperty("pedido").GetProperty("estado").GetString());
+        var controlado = await Cuerpo(await embalador.PostAsJsonAsync($"/api/pedidos/{idUno}/controles", new { codigo = "7790000102700" }));
+        Assert.Equal("Controlado", controlado.GetProperty("estado").GetString());
+
+        var lista = await encargado.GetFromJsonAsync<JsonElement>("/api/pedidos");
+        var fila = lista.GetProperty("pedidos").EnumerateArray().Single(p => p.GetProperty("numero").GetInt64() == 2);
+        Assert.Equal(("PorPreparar", true), (fila.GetProperty("estado").GetString(), fila.GetProperty("nadaParaPreparar").GetBoolean()));
+        var idDos = fila.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PostAsync($"/api/pedidos/{idDos}/cerrar", null)).StatusCode);
+        var cerrado = await Cuerpo(await encargado.PostAsync($"/api/pedidos/{idDos}/cerrar", null));
+        Assert.Equal(("Despachado", "encargado1"), (cerrado.GetProperty("estado").GetString(), cerrado.GetProperty("despachadoPor").GetString()));
+        Assert.Equal("estado", await Motivo(await encargado.PostAsync($"/api/pedidos/{idDos}/cerrar", null)));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == "Cerrado sin preparar" && r.Usuario == "encargado1")));
+        Assert.Equal(1, await EnBase(db => db.Movimientos.CountAsync(m => m.LineaPedidoId != null)));
+    }
+
+    // ——— Códigos compartidos en el embalaje ———
+
+    [Fact]
+    public async Task Un_codigo_de_varias_variantes_lo_elige_quien_embala_sin_incidencia()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [
+            ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla Joma", 1, variante: 5001, valores: ["41,5", "Blanco"]),
+            ServidorTiendaNubeFalso.Producto(2, "JO002", "Zapatilla Joma", 1, variante: 5002, valores: ["42", "Blanco"]),
+            ServidorTiendaNubeFalso.Producto(3, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 1);
+        await Guardar("P01-E01-N02", "JO002-42", 1);
+        await Guardar("P01-E01-N03", "BP1027", 1);
+        var armador = await Persona("armador1", "armador");
+        var embalador = await Persona("embalador1", "embalador");
+        var id = (await PedidoPorNumero(armador, 1)).GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).EnsureSuccessStatusCode();
+        (await Retirar(armador, id, "P01-E01-N01", "7790000004150")).EnsureSuccessStatusCode();
+        (await Retirar(armador, id, "P01-E01-N02", "7790000004200")).EnsureSuccessStatusCode();
+        (await Retirar(armador, id, "P01-E01-N03", "7790000102700")).EnsureSuccessStatusCode();
+        var ruta = $"/api/pedidos/{id}/controles";
+        var version = 0;
+        async Task<HttpResponseMessage> Enviar(object datos) => await embalador.PostAsJsonAsync(ruta, datos);
+
+        // «JO002» es de las dos variantes del pedido: el embalador elige, sin incidencia y sin pedir al encargado.
+        var compartido = await Enviar(new { accion = "leer", codigo = "JO002", version, idLectura = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.Conflict, compartido.StatusCode);
+        var cuerpo = await Cuerpo(compartido);
+        Assert.Equal("elegirVariante", cuerpo.GetProperty("motivo").GetString());
+        var opciones = cuerpo.GetProperty("detalle").GetProperty("opciones").EnumerateArray().ToList();
+        Assert.Equal([("41.5", "Blanco"), ("42", "Blanco")], opciones.Select(o => (o.GetProperty("talle").GetString(), o.GetProperty("color").GetString())));
+        Assert.Empty((await PedidoPorNumero(embalador, 1)).GetProperty("embalaje").GetProperty("incidencias").EnumerateArray());
+        var elegida = opciones[1].GetProperty("lineaId").GetGuid();
+        var r = await Enviar(new { accion = "elegir", codigo = "JO002", lineaId = elegida, version, idLectura = Guid.NewGuid() });
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        var pedido = await Cuerpo(r);
+        Assert.Equal(1, pedido.GetProperty("lineas").EnumerateArray().Single(l => l.GetProperty("id").GetGuid() == elegida).GetProperty("controlado").GetDecimal());
+        version = pedido.GetProperty("embalaje").GetProperty("version").GetInt32();
+
+        // Queda una sola variante del pedido con ese código: entra directo.
+        pedido = await Cuerpo(await Enviar(new { accion = "leer", codigo = "JO002", version, idLectura = Guid.NewGuid() }));
+        Assert.Empty(pedido.GetProperty("embalaje").GetProperty("incidencias").EnumerateArray());
+        version = pedido.GetProperty("embalaje").GetProperty("version").GetInt32();
+
+        // Un producto que no es del pedido sigue siendo una incidencia.
+        var ajeno = await Enviar(new { accion = "leer", codigo = "7790000102800", version, idLectura = Guid.NewGuid() });
+        Assert.Equal("noCoincide", await Motivo(ajeno));
+        pedido = await PedidoPorNumero(embalador, 1);
+        Assert.Contains("no es de este pedido", Assert.Single(pedido.GetProperty("embalaje").GetProperty("incidencias").EnumerateArray()).GetString());
+
+        var registro = Assert.Single(await EnBase(db => db.RegistrosAuditoria.AsNoTracking().Where(x => x.Accion == "Embalaje · elegir").ToListAsync()));
+        Assert.Equal("embalador1", registro.Usuario);
+        Assert.Contains("JO002", registro.DetalleJson);
+        Assert.Contains(elegida.ToString(), registro.DetalleJson);
     }
 
     // ——— Casos especiales ———

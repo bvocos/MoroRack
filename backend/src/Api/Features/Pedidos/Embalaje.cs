@@ -43,6 +43,11 @@ public static partial class PedidosEndpoints
         return estado;
     }
 
+    /// <summary>
+    /// El control de embalaje, por bultos. No lo hace quien armó el pedido, salvo un administrador, y entonces queda registrado.
+    /// Un código compartido por varias variantes no es una incidencia: si en el pedido hay más de una, quien embala elige cuál
+    /// («elegir», con la línea) y queda en la auditoría. Un producto que no es del pedido sí es una incidencia.
+    /// </summary>
     private static async Task<IResult> Controlar(Guid id, PedidoControl c, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {
         var accion=c.Accion??"leer";
@@ -52,7 +57,8 @@ public static partial class PedidosEndpoints
             return Results.Forbid();
         if(c.Version<0 || c.IdLectura==Guid.Empty || (c.Accion!=null && (c.Version==null || c.IdLectura==null)))
             return Invalido("version","Actualizá el pedido antes de continuar.");
-        if(accion=="leer" && codigo.Length is 0 or >100) return Invalido("codigo","Escaneá un producto.");
+        if(accion is "leer" or "elegir" && codigo.Length is 0 or >100) return Invalido("codigo","Escaneá un producto.");
+        if(accion=="elegir" && c.LineaId==null) return Invalido("lineaId","Elegí la variante.");
         if(accion is "resolver" or "incidencia" && nota.Length is 0 or >300) return Invalido("nota","Explicá el motivo en hasta 300 caracteres.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         await StockEndpoints.Cerrar(db,ct);
@@ -66,6 +72,9 @@ public static partial class PedidosEndpoints
         }
         if(p.Cancelado || p.SalioSinRegistrar || p.Estado!=EstadoPedido.Armado || estado==null)
             return Conflicto("estado","El pedido no está disponible para embalar.");
+        // Quien armó no controla lo que armó; el administrador sí, y queda registrado.
+        if(p.ArmadoPorId==yo.IdUsuario() && !yo.IsInRole(Perfiles.Administrador))
+            return Conflicto("quienArmo","Lo armaste vos: lo tiene que controlar otra persona.");
         if(c.Version!=null && c.Version!=estado.Version) return Conflicto("cambio","El control cambió. Revisá el bulto antes de repetir.");
         if(estado.Pausado && accion!="continuar") return Conflicto("estado","Reanudá el embalaje.");
         var avance=await Preparacion.Avance(db,p,ct);
@@ -95,17 +104,30 @@ public static partial class PedidosEndpoints
                 estado.Incidencias.Clear();
                 break;
             case "leer":
+            case "elegir":
             case "manual":
             case "quitar":
             {
-                var leer=accion=="leer";
+                var leer=accion is "leer" or "elegir";
                 var candidatos=leer ? await ArticulosDelCodigo(db,codigo,ct) : null;
-                var linea=p.Lineas.Where(l=>l.ArticuloId!=null && avance[l.Id].Retirado>0 &&
-                    (leer ? candidatos!.Count==1 && candidatos.Contains(l.ArticuloId.Value) : l.Id==c.LineaId))
-                    .OrderByDescending(l=>avance[l.Id].Retirado-l.Controlado).FirstOrDefault();
+                var posibles=p.Lineas.Where(l=>l.ArticuloId!=null && avance[l.Id].Retirado>0 &&
+                    (leer ? candidatos!.Contains(l.ArticuloId.Value) : l.Id==c.LineaId) && (accion!="elegir" || l.Id==c.LineaId)).ToList();
+                // Un código de varias variantes: si del pedido falta controlar más de una, elige quien embala.
+                var pendientes=posibles.Where(l=>avance[l.Id].Retirado-l.Controlado>0).ToList();
+                if(accion=="leer" && pendientes.Select(l=>l.ArticuloId).Distinct().Count()>1)
+                {
+                    var arts=await Preparacion.Articulos(db,pendientes,ct);
+                    return Conflicto("elegirVariante",$"«{codigo}» es de varias variantes del pedido: elegí cuál estás embalando.", new {
+                        codigo,
+                        opciones=pendientes.OrderBy(l=>l.Sku).ThenBy(l=>arts[l.ArticuloId!.Value].Talle).ThenBy(l=>arts[l.ArticuloId!.Value].Color).Select(l=>new {
+                            lineaId=l.Id, l.Sku, l.Nombre, l.Variante, arts[l.ArticuloId!.Value].Talle, arts[l.ArticuloId!.Value].Color,
+                            falta=avance[l.Id].Retirado-l.Controlado }),
+                    });
+                }
+                var linea=(pendientes.Count>0 ? pendientes : posibles).OrderByDescending(l=>avance[l.Id].Retirado-l.Controlado).FirstOrDefault();
                 if(linea==null)
                 {
-                    problema=candidatos?.Count>1 ? "Código compartido. Escaneá la variante exacta." : $"«{codigo}» no es de este pedido: sacalo del paquete.";
+                    problema=$"«{codigo}» no es de este pedido: sacalo del paquete.";
                     break;
                 }
                 lineaId=linea.Id;
@@ -152,7 +174,8 @@ public static partial class PedidosEndpoints
         if(c.IdLectura is Guid key) estado.Lecturas[key]=c;
         if(c.IdLectura is Guid rechazo && problema!=null) estado.Rechazos[rechazo]=problema;
         p.EmbalajeJson=JsonSerializer.Serialize(estado,Json);
-        AuditarPicking(db,yo,p,"Embalaje · "+accion,new {bulto.Codigo,lineaId,cantidad,nota,problema,estado.Version,c.IdLectura});
+        AuditarPicking(db,yo,p,"Embalaje · "+accion,new {bulto.Codigo,lineaId,cantidad,nota,problema,estado.Version,c.IdLectura,
+            leido=codigo.Length>0 ? codigo : null});
         try { await db.SaveChangesAsync(ct); }
         catch(DbUpdateConcurrencyException) { return Conflicto("cambio","El pedido cambió. Actualizá el control."); }
         await tx.CommitAsync(ct);

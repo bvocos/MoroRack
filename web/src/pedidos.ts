@@ -26,6 +26,8 @@ export interface FilaPedido {
   salioSinRegistrar: boolean
   armandoPor: string | null
   hayQueDevolver: boolean
+  /** No hay nada que sacar del estante y nunca se sacó nada (por ejemplo, sólo el envío): lo cierra una persona. */
+  nadaParaPreparar?: boolean
   productos: number
   porResolver: number
 }
@@ -111,6 +113,7 @@ export interface DetallePedido {
   despachadoEn: string | null
   hayQueDevolver: boolean
   completo: boolean
+  nadaParaPreparar?: boolean
   lineas: LineaDetalle[]
 }
 
@@ -130,17 +133,19 @@ export function marcas(p: FilaPedido): { texto: string; tipo: 'danger' | 'warn' 
   if (p.cancelado) m.push({ texto: 'Cancelado', tipo: 'danger' })
   if (p.hayQueDevolver) m.push({ texto: 'Hay que devolver', tipo: 'danger' })
   if (p.salioSinRegistrar) m.push({ texto: 'Salió sin registrar', tipo: 'danger' })
+  if (p.nadaParaPreparar) m.push({ texto: 'Nada para preparar', tipo: 'info' })
   if (p.porResolver) m.push({ texto: p.porResolver === 1 ? '1 producto por resolver' : `${p.porResolver} productos por resolver`, tipo: 'warn' })
   if (p.armandoPor && p.estado === 'Armando') m.push({ texto: `Lo arma ${p.armandoPor}`, tipo: 'info' })
   return m
 }
 
 /** Qué se puede hacer con el pedido ahora, según el estado y quién mira. */
-export type Accion = 'tomar' | 'armar' | 'controlar' | 'despachar' | 'registrarSalida' | 'nada'
+export type Accion = 'tomar' | 'armar' | 'controlar' | 'despachar' | 'registrarSalida' | 'cerrar' | 'nada'
 
 export function accion(p: DetallePedido, puede: (permiso: string) => boolean): Accion {
   if (p.cancelado) return 'nada'
   if (p.salioSinRegistrar) return puede('pedidos.armar') ? 'registrarSalida' : 'nada'
+  if (p.nadaParaPreparar) return puede('pedidos.emparejar') ? 'cerrar' : 'nada'
   switch (p.estado) {
     case 'PorPreparar':
     case 'Armando':

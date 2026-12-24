@@ -38,6 +38,13 @@ export const ITEMS: Item[] = [
   { cod: 'CUBRE-2', nombre: 'Cubregrip Elegido Dos', stock: 50, barras: ['7790000120202'] },
   // Sólo para la prueba de ocupación: mide el volumen de un producto que nadie más guarda.
   { cod: 'OCUP-1', nombre: 'Caja para Ocupación', stock: 10, barras: ['7790000120401'] },
+  // Sólo para los ajustes de pedidos: un código con dos talles, un producto real y un servicio que traba pedidos.
+  { cod: 'ZAPA-AJ', nombre: 'Zapatilla Ajustes', detalles: [
+    { id: 41, talle: '40', color: 'Negro', stock: 5, barras: '7790000120601' },
+    { id: 42, talle: '41', color: 'Negro', stock: 5, barras: '7790000120602' },
+  ] },
+  { cod: 'PALETA-AJ', nombre: 'Paleta Ajustes', stock: 20, barras: ['7790000120603'] },
+  { cod: 'ARMADO-AJ', nombre: 'Armado a Medida', stock: 0, barras: ['7790000120604'] },
   { cod: 'TOALLA', nombre: 'Toalla por Pantalla', detalles: [
     { id: 31, talle: null, color: 'computadora', stock: 5, barras: '7790000120301' },
     { id: 32, talle: null, color: 'tablet', stock: 5, barras: '7790000120302' },

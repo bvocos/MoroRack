@@ -36,6 +36,7 @@ public static partial class PedidosEndpoints
         g.MapPost("/{id:guid}/devoluciones", Devolver).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/controles", Controlar).RequerirPermiso("pedidos.controlar");
         g.MapPost("/{id:guid}/despachar", Despachar).RequerirPermiso("pedidos.despachar");
+        g.MapPost("/{id:guid}/cerrar", CerrarSinPreparar).RequerirPermiso("pedidos.emparejar");
         g.MapGet("/comparacion", Comparacion.Ver).RequerirPermiso("stock.ver");
         g.MapPost("/comparacion/{id:guid}/revision", Comparacion.Revisar).RequerirPermiso("stock.mover");
     }
@@ -60,8 +61,12 @@ public static partial class PedidosEndpoints
         var semana = DateTimeOffset.UtcNow.AddDays(-7);
         var pedidos = await db.Pedidos.AsNoTracking().Include(p => p.Lineas)
             .Where(p => p.Estado != EstadoPedido.Despachado || p.DespachadoEn > semana || p.SalioSinRegistrar).ToListAsync(ct);
-        var retirado = await Preparacion.Retirado(db, pedidos.SelectMany(p => p.Lineas).Select(l => l.Id).ToList(), ct);
+        var todas = pedidos.SelectMany(p => p.Lineas).Select(l => l.Id).ToList();
+        var retirado = await Preparacion.Retirado(db, todas, ct);
         var articulos = await Preparacion.Articulos(db, pedidos.SelectMany(p => p.Lineas), ct);
+        // Las líneas que tuvieron algún movimiento (aunque después se haya devuelto): para «nada para preparar».
+        var conMovimientos = (await db.Movimientos.AsNoTracking().Where(m => m.LineaPedidoId != null && todas.Contains(m.LineaPedidoId.Value))
+            .Select(m => m.LineaPedidoId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
         var filas = pedidos.Select(p =>
         {
             var avance = p.Lineas.ToDictionary(l => l.Id, l => new AvanceLinea(Preparacion.Requerido(p, l, articulos), retirado.GetValueOrDefault(l.Id)));
@@ -69,6 +74,8 @@ public static partial class PedidosEndpoints
             {
                 p.Id, p.Numero, p.Comprador, p.PagadoEn, p.CreadoEnTienda, p.Retiro, p.Estado, p.Cancelado, p.SalioSinRegistrar, p.ArmandoPor,
                 hayQueDevolver = Preparacion.HayQueDevolver(avance),
+                nadaParaPreparar = p.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando && !p.Cancelado && !p.SalioSinRegistrar
+                    && Preparacion.Completo(p, avance) && p.Lineas.All(l => !conMovimientos.Contains(l.Id)),
                 productos = p.Lineas.Where(l => l.Vigente).Sum(l => l.Cantidad),
                 porResolver = p.Lineas.Count(l => l.Vigente && l.Estado is EstadoLinea.SinEmparejar or EstadoLinea.Kit),
             };
@@ -115,6 +122,7 @@ public static partial class PedidosEndpoints
             embalaje = EstadoEmbalaje(p)?.Vista(),
             hayQueDevolver = Preparacion.HayQueDevolver(avance),
             completo = Preparacion.Completo(p, avance),
+            nadaParaPreparar = await Preparacion.NadaParaPreparar(db, p, avance, ct),
             lineas = p.Lineas.OrderByDescending(l => l.Vigente).ThenBy(l => l.Sku).ThenBy(l => l.Nombre).Select(l =>
             {
                 var a = l.ArticuloId is { } x ? articulos.GetValueOrDefault(x) : null;
@@ -177,6 +185,8 @@ public static partial class PedidosEndpoints
             Entidad = "LineaPedido", EntidadId = l.Id.ToString(), Descripcion = $"Pedido {p.Numero}: {l.Sku ?? l.Nombre}{(l.Variante is null ? "" : $" ({l.Variante})")}",
             DetalleJson = JsonSerializer.Serialize(new { l.IdVariante, articulo = articulo?.Codigo, articulo?.Talle, articulo?.Color }, Json),
         });
+        // Si era lo único que faltaba, el pedido queda armado (con quien hizo los retiros).
+        if (e.NoSeArma) await Preparacion.Destrabar(db, [p], yo.IdUsuario(), Nombre(yo), "No sale del depósito", ct);
         await db.SaveChangesAsync(ct);
         await transaccion.CommitAsync(ct);
         return Results.Ok(await Detalle(db, p, yo, ct));
@@ -304,11 +314,32 @@ public static partial class PedidosEndpoints
         var resultado = await StockEndpoints.Registrar(db, yo, articulo, d.Cantidad, null, d.UbicacionId, MotivoMovimiento.Guardar,
             $"Devuelto del pedido {p.Numero}", null, d.IdLectura, ct, linea.Id);
         if (resultado.Error is not null) return resultado.Error;
+        await Preparacion.Destrabar(db, [p], yo.IdUsuario(), Nombre(yo), "Devolución de lo que sobraba", ct);
+        await db.SaveChangesAsync(ct);
         await transaccion.CommitAsync(ct);
         return Results.Ok(new { repetido = false, movimiento = resultado.Respuesta, pedido = await Detalle(db, p, yo, ct) });
     }
 
     // El control de bultos está en Embalaje.cs.
+
+    /// <summary>
+    /// «Nada para preparar» (no hay nada que sacar del estante y nunca se sacó nada, como un pedido que sólo tiene el envío):
+    /// una persona lo cierra. Queda despachado por ella y en la auditoría.
+    /// </summary>
+    private static async Task<IResult> CerrarSinPreparar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db, ct);
+        if (await Buscar(db, id, ct) is not { } p) return Results.NotFound();
+        if (!await Preparacion.NadaParaPreparar(db, p, await Preparacion.Avance(db, p, ct), ct))
+            return Conflicto("estado", "Este pedido tiene algo para preparar: se arma y se controla como siempre.");
+        (p.ArmandoPorId, p.ArmandoPor, p.ArmandoDesde) = (null, null, null);
+        (p.Estado, p.DespachadoEn, p.DespachadoPor) = (EstadoPedido.Despachado, DateTimeOffset.UtcNow, Nombre(yo));
+        AuditarPicking(db, yo, p, "Cerrado sin preparar", new { p.Numero, motivo = "Nada para sacar del depósito" });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(await Detalle(db, p, yo, ct));
+    }
 
     private static async Task<IResult> Despachar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {

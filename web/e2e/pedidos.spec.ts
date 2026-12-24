@@ -76,15 +76,24 @@ test('lista, detalle y armado: ubicación y producto, frena si no coincide y uno
   expect(await saldo(api, 'P01-E06-N01-C02', BARRAS.pelotas)).toBe(1)
 })
 
-test('embalaje: autocontrol, pausa, incidencia, resolución y finalización por otro operario', async ({ browser }) => {
+test('embalaje: quien armó no controla; pausa, incidencia, resolución y finalización por otro operario', async ({ browser }) => {
   await guardarPorApi(await apiDe('encargado'), 'P01-E06-N01-C03', BARRAS.joma42, 1)
   const id = await llega({ id: 910102, numero: 102, retiro: true, productos: [joma('42', 1)] })
   await armarPorApi('encargado', id, [['P01-E06-N01-C03', BARRAS.joma42, 1]])
 
+  // Lo armó el encargado: tiene permiso de controlar, pero no lo que armó él.
   const encargado = await browser.newContext({ storageState: sesionDe('encargado') })
-  const pagina = await encargado.newPage()
+  const delEncargado = await encargado.newPage()
+  await abrirPedido(delEncargado, id)
+  await expect(delEncargado.locator('[data-prueba="quien-armo"]')).toHaveText('Lo armaste vos: lo tiene que controlar otra persona.')
+  await expect(campo(delEncargado)).toHaveCount(0)
+  await expect(delEncargado.getByRole('button',{name:'Pausar'})).toHaveCount(0)
+  await encargado.close()
+
+  // Las incidencias las resuelve otro con permiso: el administrador.
+  const admin = await browser.newContext({ storageState: sesionDe('admin') })
+  const pagina = await admin.newPage()
   await abrirPedido(pagina, id)
-  await expect(pagina.locator('[data-prueba="quien-armo"]')).toContainText('Controlás tu propio picking')
   await pagina.getByRole('button',{name:'Pausar'}).click()
   await expect(pagina.getByRole('button',{name:'Reanudar embalaje'})).toBeVisible()
 
@@ -104,7 +113,7 @@ test('embalaje: autocontrol, pausa, incidencia, resolución y finalización por 
   await pagina.getByLabel('Nota de embalaje').fill('Producto equivocado retirado')
   await pagina.getByRole('button',{name:'Resolver incidencias'}).click()
   await expect(pagina.getByRole('button',{name:'Finalizar embalaje'})).toBeEnabled()
-  await encargado.close()
+  await admin.close()
   await page.reload()
   await page.getByRole('button',{name:'Finalizar embalaje'}).click()
   await expect(avisoPedido(page)).toHaveText('Embalado y pendiente de despacho.')

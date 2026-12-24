@@ -41,6 +41,9 @@ const aviso = ref<{ tipo: 'success' | 'info' | 'warn' | 'error'; texto: string }
 const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Argentina/Buenos_Aires' })
 const verFecha = (f: string | null) => (f ? fecha.format(new Date(f)) : '')
 const queHacer = computed(() => (pedido.value ? accion(pedido.value, sesion.puede) : 'nada'))
+const esAdministrador = computed(() => sesion.esAdministrador())
+/** Quien armó no controla lo que armó, salvo el administrador (y queda registrado). */
+const controlBloqueado = computed(() => controlando.value && pedido.value?.armadoPorMi === true && !esAdministrador.value)
 const lineas = computed(() => (pedido.value ? lineasVisibles(pedido.value) : []))
 const bulto=ref('')
 const enControl=ref(false)
@@ -83,6 +86,9 @@ const soltar = () => hacer('soltar', () => http.post(`/pedidos/${id.value}/solta
 const despachar = () => hacer('despachar', () => http.post(`/pedidos/${id.value}/despachar`), () => {
   aviso.value = { tipo: 'success', texto: `El pedido #${pedido.value?.numero} quedó despachado.` }
 })
+const cerrarSinPreparar = () => hacer('cerrar', () => http.post(`/pedidos/${id.value}/cerrar`), () => {
+  aviso.value = { tipo: 'success', texto: `El pedido #${pedido.value?.numero} quedó cerrado: no había nada para preparar.` }
+})
 
 // ——— Lecturas: armar, registrar de dónde salió y controlar ———
 
@@ -92,6 +98,20 @@ const ubicacion = ref<FichaUbicacion | null>(null)
 const cantidad = ref(1)
 /** Una lectura que no llegó por un corte: se reintenta con el mismo identificador, que nunca la registra dos veces. */
 const sinRespuesta = ref<{ texto: string; cuerpo: Record<string, unknown>; ruta: string } | null>(null)
+/** Un código de varias variantes del pedido: elige quien embala (no es una incidencia). */
+interface OpcionVariante { lineaId: string; sku: string | null; nombre: string; variante: string | null; talle: string | null; color: string | null; falta: number }
+const variantes = ref<{ codigo: string; opciones: OpcionVariante[] } | null>(null)
+async function elegirVariante(o: OpcionVariante) {
+  const v = variantes.value
+  if (!v) return
+  variantes.value = null
+  await controlar('elegir', { codigo: v.codigo, lineaId: o.lineaId })
+}
+function noEsNinguna() {
+  variantes.value = null
+  aviso.value = { tipo: 'info', texto: 'No se registró nada. Si el producto no es del pedido, sacalo del paquete.' }
+  enfocar()
+}
 const escaneando = computed(() => queHacer.value === 'armar' || queHacer.value === 'registrarSalida' || queHacer.value === 'controlar')
 const controlando = computed(() => queHacer.value === 'controlar')
 function datosControl(accion:string,datos:Record<string,unknown>={}) {
@@ -118,7 +138,7 @@ function enfocar() {
 
 const cola = new ColaDeLecturas(
   procesar,
-  () => (sinRespuesta.value ? 'qué hacer con la lectura que no llegó' : null),
+  () => (sinRespuesta.value ? 'qué hacer con la lectura que no llegó' : variantes.value ? 'cuál de las variantes es' : null),
   (texto) => { aviso.value = { tipo: 'warn', texto } },
 )
 
@@ -190,6 +210,11 @@ async function enviar(texto: string, rutaApi: string, cuerpo: Record<string, unk
       aviso.value = { tipo: 'error', texto: `No hay conexión: no se sabe si quedó registrado «${texto}».` }
       return 'eleccion'
     }
+    if (e instanceof AxiosError && e.response?.data?.motivo === 'elegirVariante') {
+      variantes.value = e.response.data.detalle
+      aviso.value = { tipo: 'info', texto: mensajeError(e) }
+      return 'eleccion'
+    }
     // Frena: el producto no es del pedido, ya está todo, o lo tomó otro.
     aviso.value = { tipo: e instanceof AxiosError && e.response?.status === 409 ? 'warn' : 'error', texto: mensajeError(e) }
     if (e instanceof AxiosError && e.response?.data?.motivo && (cuerpo.accion || ['tomado', 'sinTomar', 'estado', 'cancelado', 'cambio'].includes(e.response.data.motivo))) await cargar()
@@ -204,7 +229,7 @@ function resumenLectura(texto: string, cuerpo: Record<string, unknown>, antes: D
   const nombre = (l: LineaDetalle) => `${l.sku ?? l.nombre}${l.variante ? ` (${l.variante})` : ''}`
   if (!('ubicacionId' in cuerpo)) {
     if (p.estado === 'Controlado') return 'Embalado y pendiente de despacho.'
-    if(cuerpo.accion!=='leer') return 'Embalaje actualizado.'
+    if(cuerpo.accion!=='leer' && cuerpo.accion!=='elegir') return 'Embalaje actualizado.'
     const l = p.lineas.find(x => x.controlado !== (previa(x.id)?.controlado ?? 0))
     return l ? `${nombre(l)} está bien: ${verCantidad(l.controlado)} de ${verCantidad(l.requerido)}.` : `«${texto}» está bien.`
   }
@@ -392,12 +417,19 @@ const estadoLinea = (l: LineaDetalle) =>
       </div>
     </section>
 
-    <ControlEmbalaje v-if="pedido.embalaje && (controlando || pedido.estado==='Controlado')" v-model="bulto" :pedido="pedido"
+    <section v-if="queHacer === 'cerrar'" class="panel" data-prueba="nada-para-preparar">
+      <p class="ayuda">Nada para preparar: no hay nada que sacar del depósito (por ejemplo, sólo tiene el envío). No pasa solo a armado: cerralo si está bien.</p>
+      <Button label="Cerrar el pedido" icon="pi pi-check" :loading="ocupado === 'cerrar'" data-prueba="cerrar" @click="cerrarSinPreparar" />
+    </section>
+    <Message v-else-if="pedido.nadaParaPreparar" severity="info">Nada para preparar: lo cierra el encargado.</Message>
+
+    <p v-if="controlBloqueado" class="ayuda" data-prueba="quien-armo">Lo armaste vos: lo tiene que controlar otra persona.</p>
+    <ControlEmbalaje v-if="pedido.embalaje && ((controlando && !controlBloqueado) || pedido.estado==='Controlado')" v-model="bulto" :pedido="pedido"
       :bloqueado="enControl || !!sinRespuesta" @accion="controlar" />
-    <section v-if="escaneando" class="panel lector" :class="{ control: controlando }">
+    <section v-if="escaneando && !controlBloqueado" class="panel lector" :class="{ control: controlando }">
       <p v-if="controlando && pedido.embalaje?.pausado">Embalaje pausado. Reanudá para continuar.</p>
       <template v-else>
-        <small v-if="controlando && pedido.armadoPorMi" data-prueba="quien-armo">Controlás tu propio picking. Queda registrado.</small>
+        <Message v-if="controlando && pedido.armadoPorMi" severity="warn" data-prueba="quien-armo">Lo armaste vos. Como sos administrador podés controlarlo, y queda registrado.</Message>
         <div v-if="!controlando" class="lugares">
           <span class="lugar" :class="{ vacio: !ubicacion }"><small>Sacás de</small><b>{{ ubicacion?.codigo ?? '—' }}</b></span>
           <span v-if="cantidad !== 1" class="lugar"><small>Próximo</small><b>× {{ verCantidad(cantidad) }}</b></span>
@@ -409,6 +441,11 @@ const estadoLinea = (l: LineaDetalle) =>
         <small v-if="!controlando" class="ayuda">Para sacar varios iguales, escribí «*3» antes del producto.</small>
       </template>
       <Message v-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
+      <div v-if="variantes" class="variantes" data-prueba="elegir-variante">
+        <Button v-for="o in variantes.opciones" :key="o.lineaId" severity="secondary" :data-linea="o.lineaId" :disabled="enControl"
+          :label="[o.sku, o.talle && `Talle ${o.talle}`, o.color].filter(Boolean).join(' · ') + ` (faltan ${verCantidad(o.falta)})`" @click="elegirVariante(o)" />
+        <Button label="No es ninguna" severity="secondary" text @click="noEsNinguna" />
+      </div>
       <div v-if="sinRespuesta" class="acciones">
         <Button label="Reintentar" @click="reintentar" />
         <Button label="Descartar" severity="secondary" text @click="descartar" />
@@ -420,7 +457,7 @@ const estadoLinea = (l: LineaDetalle) =>
     <Message v-else-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
 
     <section v-if="queHacer === 'despachar'" class="panel">
-      <p class="ayuda">Controlado por {{ pedido.controladoPor }}{{ pedido.controloQuienArmo ? ' (lo había armado la misma persona)' : '' }}.</p>
+      <p class="ayuda">Controlado por {{ pedido.controladoPor }}{{ pedido.controloQuienArmo ? ' (lo había armado la misma persona: quedó registrado)' : '' }}.</p>
       <Button label="Despachado" icon="pi pi-send" :loading="ocupado === 'despachar'" @click="despachar" />
     </section>
 
@@ -526,6 +563,7 @@ const estadoLinea = (l: LineaDetalle) =>
 .ayuda { color: var(--suave); margin: 0; }
 .aviso { margin: 0; }
 .acciones { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.variantes { display: flex; flex-wrap: wrap; gap: .5rem; }
 .lineas { list-style: none; margin: 1rem 0 0; padding: 0; border-top: 1px solid var(--linea); }
 .lineas li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(12rem, 22rem); gap: .5rem 1.25rem; align-items: start; padding: .75rem 0; border-bottom: 1px solid var(--linea); }
 .lineas li.completa .producto strong { text-decoration: line-through; color: var(--suave); }
