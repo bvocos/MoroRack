@@ -146,6 +146,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             l.HasIndex(x => new { x.PedidoId, x.IdTiendaNube }).IsUnique();
             l.Property(x => x.Cantidad).HasPrecision(14, 3);
             l.Property(x => x.Controlado).HasPrecision(14, 3);
+            l.Property(x => x.DelLocal).HasPrecision(14, 3);
             // «text»: el SKU se compara con el código de Dux, que distingue mayúsculas.
             l.Property(x => x.Sku).HasColumnType("text");
             l.Property(x => x.Nombre).HasColumnType("text");

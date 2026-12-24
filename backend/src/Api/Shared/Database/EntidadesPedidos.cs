@@ -193,6 +193,11 @@ public sealed class LineaPedido
     public string? Motivo { get; set; }
     /// <summary>Lo que ya se volvió a escanear al controlar.</summary>
     public decimal Controlado { get; set; }
+    /// <summary>
+    /// Lo que salió del local para esta línea (sólo productos marcados Local). No es un movimiento: el local no tiene
+    /// ubicaciones y su stock se calcula. Cuenta como retirado para armar, embalar, la conciliación y el cálculo del local.
+    /// </summary>
+    public decimal DelLocal { get; set; }
 }
 
 /// <summary>El artículo que alguien eligió para una variante de Tienda Nube: la próxima vez se empareja solo.</summary>

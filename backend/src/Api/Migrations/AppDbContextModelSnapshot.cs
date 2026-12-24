@@ -447,6 +447,10 @@ namespace Api.Migrations
                         .HasPrecision(14, 3)
                         .HasColumnType("numeric(14,3)");
 
+                    b.Property<decimal>("DelLocal")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
                     b.Property<string>("Estado")
                         .IsRequired()
                         .HasMaxLength(30)

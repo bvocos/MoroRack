@@ -738,6 +738,190 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.Equal("Elegido", (await PedidoPorNumero(encargado, 3)).GetProperty("lineas")[0].GetProperty("como").GetString());
     }
 
+    // ——— Sale del local ———
+
+    private async Task MarcarLocal(params string[] claves)
+    {
+        var r = await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = claves.Select(c => articulos[c]).ToArray(), enLocal = true });
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+    }
+
+    private static Task<HttpResponseMessage> DelLocal(HttpClient c, Guid pedido, Guid linea, decimal cantidad, Guid idLectura, bool volver = false) =>
+        c.PostAsJsonAsync($"/api/pedidos/{pedido}/lineas/{linea}/local", new { cantidad, idLectura, volver });
+
+    private static Guid Linea(JsonElement pedido, string sku) =>
+        pedido.GetProperty("lineas").EnumerateArray().Single(l => l.GetProperty("sku").GetString() == sku).GetProperty("id").GetGuid();
+
+    private static JsonElement LineaDe(JsonElement pedido, string sku) =>
+        pedido.GetProperty("lineas").EnumerateArray().Single(l => l.GetProperty("sku").GetString() == sku);
+
+    [Fact]
+    public async Task Sale_del_local_en_parte_cuenta_como_retirado_avisa_si_supera_a_Dux_y_no_cuenta_dos_veces()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 3),
+            ServidorTiendaNubeFalso.Producto(2, "JO002", "Zapatilla Joma", 1, variante: 5001, valores: ["41,5", "Blanco"])]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "PEL-3", "Pelotas", 1)]);
+        await Activar();
+        await Leer();
+        await MarcarLocal("BP1028", "PEL-3");
+        await Guardar("P01-E01-N01", "JO002-41.5", 1);
+        await Guardar("P01-E01-N02", "BP1028", 1);
+        var armador = await Persona("armador1", "armador");
+        var otro = await Persona("armador2", "armador");
+        var p = await PedidoPorNumero(armador, 1);
+        var id = p.GetProperty("id").GetGuid();
+        var paleta = Linea(p, "BP1028");
+        var zapatilla = Linea(p, "JO002");
+
+        Assert.Equal("sinTomar", await Motivo(await DelLocal(armador, id, paleta, 1, Guid.NewGuid())));
+        (await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).EnsureSuccessStatusCode();
+        Assert.Equal("tomado", await Motivo(await DelLocal(otro, id, paleta, 1, Guid.NewGuid())));
+        Assert.Equal("noLocal", await Motivo(await DelLocal(armador, id, zapatilla, 1, Guid.NewGuid())));
+        // Una línea sale en parte del depósito y en parte del local.
+        (await Retirar(armador, id, "P01-E01-N02", "7790000102800")).EnsureSuccessStatusCode();
+        Assert.Equal("deMas", await Motivo(await DelLocal(armador, id, paleta, 3, Guid.NewGuid())));
+        var lectura = Guid.NewGuid();
+        var r = await DelLocal(armador, id, paleta, 2, lectura);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        var cuerpo = await Cuerpo(r);
+        Assert.Equal(JsonValueKind.Null, cuerpo.GetProperty("aviso").ValueKind);
+        var linea = LineaDe(cuerpo.GetProperty("pedido"), "BP1028");
+        Assert.Equal((3m, 2m, 0m), (linea.GetProperty("retirado").GetDecimal(), linea.GetProperty("delLocal").GetDecimal(), linea.GetProperty("falta").GetDecimal()));
+        // Se cortó el wifi y se reintenta: no se cuenta dos veces; con otra cantidad, frena.
+        Assert.True((await Cuerpo(await DelLocal(armador, id, paleta, 2, lectura))).GetProperty("repetido").GetBoolean());
+        Assert.Equal("lecturaRepetida", await Motivo(await DelLocal(armador, id, paleta, 1, lectura)));
+        Assert.Equal(2, await EnBase(db => db.LineasPedido.Where(l => l.Id == paleta).Select(l => l.DelLocal).SingleAsync()));
+        var fin = await Cuerpo(await Retirar(armador, id, "P01-E01-N01", "7790000004150"));
+        Assert.Equal(("Armado", "armador1"), (fin.GetProperty("pedido").GetProperty("estado").GetString(), fin.GetProperty("pedido").GetProperty("armadoPor").GetString()));
+        // No hubo movimiento del local: sólo los dos retiros del depósito.
+        Assert.Equal(2, await EnBase(db => db.Movimientos.CountAsync(m => m.LineaPedidoId != null)));
+
+        // La conciliación y el cálculo del local: ya no está pagado sin retirar, así que el local queda en lo que dice Dux.
+        var fila = (await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion?tipo=todas&buscar=BP1028"))
+            .GetProperty("filas").EnumerateArray().Single(f => f.GetProperty("id").GetGuid() == articulos["BP1028"]);
+        Assert.Equal((0m, 5m), (fila.GetProperty("pendiente").GetDecimal(), fila.GetProperty("local").GetDecimal()));
+
+        // El embalaje controla lo que salió del local como cualquier retiro.
+        var embalador = await Persona("embalador1", "embalador");
+        for (var i = 0; i < 3; i++) (await embalador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "7790000102800" })).EnsureSuccessStatusCode();
+        var controlado = await Cuerpo(await embalador.PostAsJsonAsync($"/api/pedidos/{id}/controles", new { codigo = "7790000004150" }));
+        Assert.Equal("Controlado", controlado.GetProperty("estado").GetString());
+        Assert.Equal("estado", await Motivo(await DelLocal(armador, id, paleta, 1, Guid.NewGuid(), volver: true)));
+
+        // Más de lo que el local tendría según Dux (PEL-3: Dux −2): avisa sin frenar.
+        var dos = await PedidoPorNumero(armador, 2);
+        var idDos = dos.GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{idDos}/tomar", null)).EnsureSuccessStatusCode();
+        var lecturaPelotas = Guid.NewGuid();
+        var pelotas = await Cuerpo(await DelLocal(armador, idDos, Linea(dos, "PEL-3"), 1, lecturaPelotas));
+        Assert.Contains("Según Dux en el local hay 0", pelotas.GetProperty("aviso").GetString());
+        // Si se cortó el wifi, el reintento trae el mismo aviso.
+        Assert.Equal(pelotas.GetProperty("aviso").GetString(), (await Cuerpo(await DelLocal(armador, idDos, Linea(dos, "PEL-3"), 1, lecturaPelotas))).GetProperty("aviso").GetString());
+        Assert.Equal("Armado", pelotas.GetProperty("pedido").GetProperty("estado").GetString());
+        // Antes del control se puede deshacer: vuelve a armarse, tomado por quien deshace.
+        var deshecho = await Cuerpo(await DelLocal(armador, idDos, Linea(dos, "PEL-3"), 1, Guid.NewGuid(), volver: true));
+        Assert.Equal(("Armando", "armador1"), (deshecho.GetProperty("pedido").GetProperty("estado").GetString(), deshecho.GetProperty("pedido").GetProperty("armandoPor").GetString()));
+        Assert.Equal(0, LineaDe(deshecho.GetProperty("pedido"), "PEL-3").GetProperty("delLocal").GetDecimal());
+
+        var auditoria = await EnBase(db => db.RegistrosAuditoria.AsNoTracking().Where(x => x.Entidad == "LineaPedido").OrderBy(x => x.Id).Select(x => x.Accion).ToListAsync());
+        Assert.Equal([Preparacion.SalioDelLocal, Preparacion.SalioDelLocal, Preparacion.DeshizoDelLocal], auditoria);
+    }
+
+    [Fact]
+    public async Task Lo_que_salio_del_local_vuelve_si_se_cancela_y_lo_que_salio_sin_registrar_se_cierra_sin_quedar_trabado()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
+        PedidoSimple(1003, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "CESPED", "Colocación", 1)]);
+        await Activar();
+        await Leer();
+        await MarcarLocal("BP1028");
+        await Guardar("P01-E01-N01", "BP1027", 1);
+        var armador = await Persona("armador1", "armador");
+        var encargado = await Persona("encargado1", "encargado");
+
+        // Salió del local y después se canceló: se confirma que volvió al local.
+        var uno = await PedidoPorNumero(armador, 1);
+        var idUno = uno.GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{idUno}/tomar", null)).EnsureSuccessStatusCode();
+        (await DelLocal(armador, idUno, Linea(uno, "BP1028"), 1, Guid.NewGuid())).EnsureSuccessStatusCode();
+        tn.Pedidos[1001]["status"] = "cancelled";
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        // Los otros dos salieron de la tienda sin que acá se registrara nada.
+        foreach (var n in new[] { 1002L, 1003L })
+        {
+            tn.Pedidos[n]["shipping_status"] = "shipped";
+            tn.Pedidos[n]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        }
+        await Leer();
+        var cancelado = await PedidoPorNumero(armador, 1);
+        Assert.True(cancelado.GetProperty("hayQueDevolver").GetBoolean());
+        Assert.Equal("cancelado", await Motivo(await DelLocal(armador, idUno, Linea(uno, "BP1028"), 1, Guid.NewGuid())));
+        var volvio = await Cuerpo(await DelLocal(armador, idUno, Linea(uno, "BP1028"), 1, Guid.NewGuid(), volver: true));
+        Assert.False(volvio.GetProperty("pedido").GetProperty("hayQueDevolver").GetBoolean());
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == Preparacion.VolvioAlLocal)));
+
+        // Salió sin registrar: se dice que salió del local (sin tomarlo) y queda despachado.
+        var dos = await PedidoPorNumero(armador, 2);
+        Assert.True(dos.GetProperty("salioSinRegistrar").GetBoolean());
+        var salio = await Cuerpo(await DelLocal(armador, dos.GetProperty("id").GetGuid(), Linea(dos, "BP1028"), 1, Guid.NewGuid()));
+        Assert.Equal(("Despachado", false), (salio.GetProperty("pedido").GetProperty("estado").GetString(), salio.GetProperty("pedido").GetProperty("salioSinRegistrar").GetBoolean()));
+
+        // Salió sin registrar con algo del depósito y algo que no sale: se registra la paleta y, al marcar el resto «No sale
+        // del depósito», ya no queda nada por registrar y se cierra como despachado (antes Destrabar lo salteaba).
+        var tres = await PedidoPorNumero(armador, 3);
+        var idTres = tres.GetProperty("id").GetGuid();
+        (await Retirar(armador, idTres, "P01-E01-N01", "7790000102700")).EnsureSuccessStatusCode();
+        Assert.True((await PedidoPorNumero(armador, 3)).GetProperty("salioSinRegistrar").GetBoolean());
+        (await encargado.PutAsJsonAsync($"/api/pedidos/{idTres}/lineas/{Linea(tres, "CESPED")}/articulo", new { noSeArma = true })).EnsureSuccessStatusCode();
+        var cerrado = await PedidoPorNumero(armador, 3);
+        Assert.Equal(("Despachado", false, "encargado1", "armador1"), (cerrado.GetProperty("estado").GetString(), cerrado.GetProperty("salioSinRegistrar").GetBoolean(),
+            cerrado.GetProperty("despachadoPor").GetString(), cerrado.GetProperty("armadoPor").GetString()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == "Salida registrada sin más retiros")));
+    }
+
+    [Fact]
+    public async Task Salio_sin_registrar_sin_nada_retirado_se_cierra_al_marcar_no_se_guarda()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "CESPED", "Colocación", 1)]);
+        await Activar();
+        await Leer();
+        tn.Pedidos[1001]["shipping_status"] = "shipped";
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        await Leer();
+        var encargado = await Persona("encargado1", "encargado");
+        Assert.True((await PedidoPorNumero(encargado, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+        (await encargado.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["CESPED"] }, noSeGuarda = true })).EnsureSuccessStatusCode();
+        var p = await PedidoPorNumero(encargado, 1);
+        Assert.Equal(("Despachado", false), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task Un_pedido_a_medio_armar_que_cambia_y_se_despacha_en_la_misma_lectura_no_queda_trabado()
+    {
+        if (!datos.Disponible) return;
+        JsonObject Jo() => ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla Joma", 1, variante: 5001, valores: ["41,5", "Blanco"]);
+        PedidoSimple(1001, Ayer, productos: [Jo(), ServidorTiendaNubeFalso.Producto(2, "BP1028", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 1);
+        var armador = await Persona("armador1", "armador");
+        var id = (await PedidoPorNumero(armador, 1)).GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).EnsureSuccessStatusCode();
+        (await Retirar(armador, id, "P01-E01-N01", "7790000004150")).EnsureSuccessStatusCode();
+        // En la misma lectura: sacaron la paleta y lo despacharon.
+        tn.Pedidos[1001]["products"] = new JsonArray(Jo());
+        tn.Pedidos[1001]["shipping_status"] = "shipped";
+        tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        await Leer();
+        var p = await PedidoPorNumero(armador, 1);
+        Assert.Equal(("Despachado", "armador1", "Tienda Nube", false), (p.GetProperty("estado").GetString(), p.GetProperty("armadoPor").GetString(),
+            p.GetProperty("despachadoPor").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+    }
+
     // ——— Comparación con Dux ———
 
     [Fact]

@@ -138,9 +138,7 @@ Tienda Nube en pausa. Para cargar el depósito por primera vez sin escanear cada
 - **Medido** (ver PARADA): la lista con 21.000 artículos y el 3D con 2.000 ubicaciones.
 - **Base:** una migración que sólo agrega (`CargaInicialStock`, después de las de José): `Zonas.SectorId` (único, con clave foránea), `Articulos.EnLocal` y una zona con su ubicación por cada sector existente. No se revierte una vez que haya stock en un sector.
 
-Queda para después:
-
-- **Al armar un pedido va a hacer falta retirar productos que están en el local.** Hoy el pedido muestra «Local: N (según Dux)» pero sólo se retira de ubicaciones del depósito (ver el informe del 24/12).
+Retirar productos que están en el local: ver «Sale del local», más abajo.
 
 ### Conciliación, picking agrupado y embalaje por bultos (José, unido a develop el 24/12)
 
@@ -152,7 +150,20 @@ Queda para después:
 - **Incidencias:** lo que no es del pedido, lo que excede lo retirado y lo que informa el operario quedan en el control y frenan el final. Las resuelve `pedidos.resolvercontrol` (Encargado) con una nota, auditada.
 - **Pruebas:** xUnit (picking agrupado y reservas sin duplicar, bultos que se reanudan sin descontar stock, comparación) y Playwright (picking, incidencias, conciliación y embalaje).
 
-### Ajustes de pedidos (rama `pedidos-ajustes`; en revisión, PARADA)
+### Sale del local (rama `pedidos-local`; en revisión, PARADA)
+
+- **Qué es:** en la línea de un producto marcado Local, «Sale del local» con cantidad (`POST /api/pedidos/{id}/lineas/{linea}/local`, `pedidos.armar`). Lo usa quien tiene tomado el pedido, o cualquiera con `pedidos.armar` si salió sin registrar. Una línea puede salir en parte del depósito y en parte del local. No hay ubicación LOCAL ni movimientos: se guarda en `LineasPedido.DelLocal` y cuenta como retirado para armar, embalar, la conciliación y el cálculo del local (`Preparacion.Retirado`).
+- **Dux:** si sale más de lo que el local tendría según Dux, avisa («Según Dux en el local hay X, y salen Y. Revisá Dux.») sin frenar; si Dux no informa stock, también avisa.
+- **Deshacer y volver:** con `volver`, antes del control se deshace («Deshizo la salida del local»; si estaba Armado vuelve a Armando, tomado por quien deshace). Si el pedido se canceló o cambió y sobra, se confirma «Volvió al local». Ya controlado, embalado o despachado, 409 `estado`.
+- **Lecturas:** cada pedido lleva `idLectura`; la misma otra vez (se cortó el wifi) responde `repetido` con el mismo aviso y no se cuenta dos veces; con otra cantidad, 409 `lecturaRepetida`. Todo va a la auditoría por línea (`LineaPedido`), con lo que decía Dux.
+- **Salió sin registrar:** se puede decir que salió del local. Si ya no queda nada por registrar (también al marcar «No sale del depósito» o «No se guarda»), `Destrabar` lo cierra como despachado (antes lo salteaba y quedaba trabado), auditado («Salida registrada sin más retiros»).
+- **A medio armar que cambia y se embala en la misma lectura:** `Recalcular` llama a `Destrabar` también si Tienda Nube ya lo embaló o despachó; antes quedaba en Armando.
+- **Pantalla:** el cuadro lee la línea actual (si se abrió mientras volvía la lectura anterior, muestra lo que de verdad falta y ajusta la cantidad propuesta si nadie la tocó). «Devolver a una ubicación» sólo ofrece lo que salió del depósito.
+- **Base:** una migración que sólo agrega (`SaleDelLocal`): `LineasPedido.DelLocal` (numeric 14,3, 0 por defecto).
+- **Pruebas:** xUnit (parte y parte, de más, tomado y sin tomar, no Local, wifi, aviso de Dux, deshacer, cancelado que vuelve, salió sin registrar con local, con «No sale del depósito» y con «No se guarda», a medio armar que cambia y se despacha), vitest (`accionesLocal`, `sobraDelDeposito`) y Playwright (`pedidos-local.spec.ts`, con el producto LOCAL-SL del Dux falso).
+- **Aclaración del informe del 24/12:** «No sale del depósito» (`NoSeArma`) no se recuerda por variante: vale para esa línea. Sólo se recuerda el artículo elegido. Queda así.
+
+### Ajustes de pedidos (rama `pedidos-ajustes`; unido a develop el 24/12)
 
 - **Pedidos trabados:** `Preparacion.Destrabar` se llama al elegir «No sale del depósito», al marcar «no se guarda» (en la ficha o de a varios) y al leer un cambio de Tienda Nube, además de en cada retiro y devolución. Si no queda nada por sacar, no hay nada por devolver y hubo retiros, el pedido pasa a Armado: `ArmadoPor` es quien hizo el último retiro, y la auditoría («Armado sin más retiros») dice quién hizo el cambio («Tienda Nube» si vino de ahí) y el motivo.
 - **Nada para preparar:** pedidos por preparar o armando, completos, sin nada retirado y sin ningún movimiento (por ejemplo, sólo ENVIO). No pasan solos a Armado: la lista y el pedido lo muestran y `POST /api/pedidos/{id}/cerrar` (`pedidos.emparejar`) lo cierra como despachado por esa persona, auditado («Cerrado sin preparar»).
