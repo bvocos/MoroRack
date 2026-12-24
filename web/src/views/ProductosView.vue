@@ -8,6 +8,7 @@ import Paginator from 'primevue/paginator'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { cantidad, hace, type EstadoDux } from '@/dux'
 import { sesion } from '@/sesion'
+import { textoLocal, type DatosLocal } from '@/stock'
 
 interface Articulo {
   id: string
@@ -17,6 +18,8 @@ interface Articulo {
   color: string | null
   codigosBarra: string[]
   stock: number | null
+  enLocal: boolean
+  local: DatosLocal | null
 }
 
 const buscar = ref('')
@@ -126,6 +129,7 @@ onBeforeUnmount(() => { window.clearTimeout(espera); window.clearTimeout(sondeo)
         <div class="stock" :class="{ cero: (a.stock ?? 0) <= 0 }">
           <b>{{ a.stock === null ? 'Sin dato' : cantidad(a.stock) }}</b>
           <small v-if="a.stock !== null">en stock</small>
+          <small v-if="a.local" class="local" data-prueba="local">{{ textoLocal(a.local) }}</small>
         </div>
       </li>
     </ul>
@@ -143,6 +147,7 @@ li { display: flex; justify-content: space-between; align-items: center; gap: 1r
 li > div:first-child { display: grid; overflow-wrap: anywhere; }
 li small { color: var(--suave); }
 .donde { order: 9; font-size: .9rem; color: var(--acento); }
+.local { color: #7a5a12; }
 .stock { display: grid; justify-items: end; white-space: nowrap; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .stock b { font-size: 1.25rem; }
 .cero b { color: var(--suave); font-weight: 500; }

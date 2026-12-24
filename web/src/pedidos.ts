@@ -1,5 +1,5 @@
 /** Pedidos de Tienda Nube: tipos de la API y lo que no depende de la pantalla. */
-import type { ArticuloStock, FichaUbicacion } from './stock'
+import type { ArticuloStock, DatosLocal, FichaUbicacion } from './stock'
 
 export type EstadoPedido = 'PorPreparar' | 'Armando' | 'Armado' | 'Controlado' | 'Despachado'
 export type EstadoLinea = 'Emparejada' | 'SinEmparejar' | 'Kit' | 'NoSeArma'
@@ -53,6 +53,8 @@ export interface LineaDetalle {
   sobra: number
   articulo: ArticuloStock | null
   ubicaciones: { ubicacion: FichaUbicacion; cantidad: number }[]
+  /** Si está marcado Local: lo que hay en el local según Dux. Retirarlo de ahí al armar queda para después. */
+  local?: DatosLocal | null
 }
 
 export interface DetallePedido {

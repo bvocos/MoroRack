@@ -1,7 +1,8 @@
 /** Stock por ubicación: lo que no depende de la pantalla (lecturas, cantidades y los pasos de guardar, mover y retirar). */
 
 export type Modo = 'guardar' | 'mover' | 'retirar' | 'consultar'
-export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona' | 'contenedor'
+/** «piso»: piso o pallet. «sector»: el sector entero, sin estante exacto. */
+export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona' | 'piso' | 'sector' | 'contenedor'
 
 export interface FichaUbicacion {
   id: string
@@ -9,10 +10,10 @@ export interface FichaUbicacion {
   tipo: TipoUbicacion
   descripcion: string
   activa: boolean
-  /** Va un solo artículo (racks, modulares y cajones); en las zonas se mezcla. */
-  unArticulo: boolean
   estanteriaId: string | null
   zonaId: string | null
+  /** Si es la ubicación de un sector. */
+  sectorId?: string | null
 }
 
 export interface ArticuloStock {
@@ -27,6 +28,8 @@ export interface ArticuloStock {
   stockDux: number | null
   activo: boolean
   noSeGuarda: boolean
+  /** Está físicamente en el local (no tiene ubicación en el plano). */
+  enLocal?: boolean
   ubicacionFija: { id: string; codigo: string | null } | null
 }
 
@@ -110,10 +113,25 @@ export function falta(p: Paso): string | null {
   }
 }
 
-/** Lo que se le pide a la API por cada producto leído. */
-export function pedidoDe(p: Paso, articuloId: string, cantidad: number, otroArticulo = false) {
+/**
+ * Lo que se le pide a la API por cada producto leído. `faltaVista`: al guardar «todo lo que falta», lo que faltaba al tocar
+ * el botón; si otra persona ubicó algo en el medio, la API no guarda y devuelve lo que falta ahora.
+ */
+export function pedidoDe(p: Paso, articuloId: string, cantidad: number, faltaVista?: number) {
   if (falta(p)) return null
-  return { articuloId, cantidad, desdeId: p.origen?.id ?? null, haciaId: p.destino?.id ?? null, otroArticulo }
+  return { articuloId, cantidad, desdeId: p.origen?.id ?? null, haciaId: p.destino?.id ?? null, ...(faltaVista !== undefined ? { faltaVista } : {}) }
+}
+
+// ——— El local ———
+
+/** Lo que la API calcula para un producto marcado Local: no es un conteo, sale de Dux. */
+export interface DatosLocal { cantidad: number | null; sobrante: number; sinDato: boolean }
+
+/** «Local: 4 (según Dux)», con el sobrante si se ubicó de más, o «sin dato» si Dux no informa stock. */
+export function textoLocal(l: DatosLocal | null | undefined): string | null {
+  if (!l) return null
+  if (l.sinDato || l.cantidad === null) return 'Local: sin dato (Dux no informa stock)'
+  return `Local: ${verCantidad(l.cantidad)} (según Dux)${l.sobrante > 0 ? `, sobrante ${verCantidad(l.sobrante)}` : ''}`
 }
 
 /** La indicación de arriba del campo. */

@@ -83,13 +83,16 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 
 ## Stock por ubicación
 
-- **El saldo es la suma de los movimientos** (guardar, mover, retirar, deshacer). Los movimientos no se editan ni se borran: la base lo impide. Un error se corrige con otro movimiento, o deshaciendo uno propio de los últimos 10 minutos (vuelve a su lugar aunque la gaveta tenga otro artículo; queda registrado).
+- **El saldo es la suma de los movimientos** (guardar, mover, retirar, deshacer). Los movimientos no se editan ni se borran: la base lo impide. Un error se corrige con otro movimiento, o deshaciendo uno propio de los últimos 10 minutos (vuelve a su lugar).
 - **Cantidades con hasta tres decimales** (el césped va por metro). En pantalla, con coma.
 - **Pantalla Stock:** primero la ubicación y después los productos. Si un código tiene varias variantes, hay que elegir antes de seguir escaneando. Cada lectura lleva un identificador: un reintento por un corte de wifi no cuenta dos veces. Cada lectura suma la cantidad del campo (1 de entrada); escaneando «*3» el próximo va por 3. Sirve igual para la carga inicial: una ubicación y muchos productos seguidos.
-- **Un artículo por gaveta** en racks, modulares y cajones; en las zonas se mezcla. Las mesas no tienen ubicaciones.
-- **Ubicación fija** opcional y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`). Dux no las pisa.
+- **Elegir sin escanear:** en Guardar, Mover y Retirar hay un 3D chico (o una lista, si no hay 3D): tocar un mueble abre su frente con cada nivel, nicho o cajón como un botón; tocar el piso elige la zona o el sector. Lo elegido queda como si se hubiera escaneado. En el celular arranca cerrado.
+- **Cualquier producto en cualquier lugar.** Cada sector es también una ubicación («SEC-CALZADO»), y hay zonas «Piso o pallet». Las mesas no tienen ubicaciones.
+- **Carga inicial** (en Guardar): el avance, «Falta ubicar» (lo que Dux dice que hay y no está ubicado, con filtro, orden y páginas) y «Buscar» sin acentos. Cada producto tiene «Guardar 12» (todo lo que falta) u otra cantidad; si otra persona ubicó parte mientras tanto, avisa y no guarda de más.
+- **Local:** lo marcado «Local» está en el local, sin ubicación. Lo que hay ahí se calcula: stock de Dux + lo pagado sin retirar − lo ubicado, y se muestra «Local: 4 (según Dux)». Se marca desde el producto o de a varios en «Falta ubicar» (`stock.mover`).
+- **Ubicación fija** opcional (un nivel, nicho, cajón, zona o sector) y marca **«no se guarda en el depósito»**, desde la consulta del producto (`stock.configurar`). Dux no las pisa.
 - **El plano no deja inactiva una ubicación con stock**, aunque se confirme; renumerar con stock pide confirmación y el stock sigue en su lugar.
-- **Permisos:** `stock.ver` (todos), `stock.mover` (Encargado, Recepción, Armador), `stock.mezclar` y `stock.configurar` (Encargado).
+- **Permisos:** `stock.ver` (todos), `stock.mover` (Encargado, Recepción, Armador) y `stock.configurar` (Encargado).
 
 ## Pedidos de Tienda Nube
 
@@ -129,6 +132,7 @@ cd web; npm test
 
 - **xUnit** (`dotnet test`) y **Vitest** (`npm test`): lo que no se ve en pantalla, como permisos, cerrojos, la base y la lógica de las lecturas.
 - **Playwright** (`npm run test:e2e`, en `web/e2e`): todas las pruebas de pantalla. Arman una base temporal `mororack_e2e_*` en postgres-pruebas (nunca la base de todos los días ni Railway), compilan y levantan una API (puerto 5390), la web (5190), un Dux falso (5391) y un Tienda Nube falso (5392), y cargan sus propios datos: plano, usuarios por perfil, catálogo y la tienda conectada con sus pedidos. Corren en tamaño computadora, tablet y celular; la pistola se simula escribiendo el código y Enter, también con lecturas muy seguidas. Al terminar borran la base y las contraseñas de la corrida. Si una falla, quedan la traza y la captura en `web/test-results`, con contraseñas y cookies tapadas.
+- **Mediciones de la carga inicial:** `RendimientoCargaTests` (xUnit, 21.000 artículos y 2.000 ubicaciones: escribe los tiempos en la salida, `dotnet test --logger "console;verbosity=detailed"`) y `e2e/medicion-carga.spec.ts` (el 3D del selector con 2.000 ubicaciones; los tiempos quedan como anotaciones).
 
 ```powershell
 cd web

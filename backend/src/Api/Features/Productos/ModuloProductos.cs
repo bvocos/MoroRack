@@ -64,7 +64,13 @@ public sealed class ModuloProductos : IModulo
         var total = await consulta.CountAsync(ct);
         var lista = await consulta.OrderBy(a => a.Nombre).ThenBy(a => a.Codigo).ThenBy(a => a.Color).ThenBy(a => a.IdDetalle)
             .Skip((Math.Clamp(pagina ?? 1, 1, 100_000) - 1) * porPagina).Take(porPagina)
-            .Select(a => new { a.Id, a.Codigo, a.Nombre, a.Talle, a.Color, a.CodigosBarra, a.Stock }).ToListAsync(ct);
-        return Results.Ok(new { total, porPagina, exacto, articulos = lista });
+            .ToListAsync(ct);
+        // Lo del local se muestra como «Local: 4 (según Dux)»: se calcula con lo pagado sin retirar y lo ubicado.
+        var locales = await Stock.Existencias.De(db, lista.Where(a => a.EnLocal), ct);
+        return Results.Ok(new
+        {
+            total, porPagina, exacto,
+            articulos = lista.Select(a => new { a.Id, a.Codigo, a.Nombre, a.Talle, a.Color, a.CodigosBarra, a.Stock, a.EnLocal, local = locales.GetValueOrDefault(a.Id)?.DatosLocal() }),
+        });
     }
 }
