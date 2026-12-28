@@ -34,6 +34,8 @@ public sealed class Articulo
     /// lo pagado que falta sacar, menos lo ubicado). Puede estar a la vez en el depósito. No va junto con <see cref="NoSeGuarda"/>.
     /// </summary>
     public bool EnLocal { get; set; }
+    /// <summary>Desde cuándo está marcado Local (la última vez que se marcó). Vacío si no está marcado.</summary>
+    public DateTimeOffset? EnLocalDesde { get; set; }
 }
 
 /// <summary>Conexión con Dux: una sola fila.</summary>

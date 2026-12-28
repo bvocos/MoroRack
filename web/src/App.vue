@@ -16,6 +16,7 @@ const menu = computed(() => [
   { a: '/productos', texto: 'Productos', visible: sesion.puede('productos.ver') },
   { a: '/pedidos', texto: 'Pedidos', visible: sesion.puede('pedidos.ver') },
   { a: '/stock', texto: 'Stock', visible: sesion.puede('stock.ver') },
+  { a: '/local', texto: 'Local', visible: sesion.puede('stock.ver') },
   { a: '/deposito', texto: 'Depósito', visible: sesion.puede('deposito.ver') },
   { a: '/dux', texto: 'Dux', visible: sesion.esAdministrador() },
   { a: '/tienda-nube', texto: 'Tienda Nube', visible: sesion.esAdministrador() },

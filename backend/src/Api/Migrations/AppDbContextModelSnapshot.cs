@@ -54,6 +54,9 @@ namespace Api.Migrations
                     b.Property<bool>("EnLocal")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("EnLocalDesde")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long?>("IdDetalle")
                         .HasColumnType("bigint");
 

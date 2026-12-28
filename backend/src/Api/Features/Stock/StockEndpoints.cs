@@ -32,7 +32,7 @@ public static partial class StockEndpoints
     public const decimal CantidadMaxima = 1_000_000;
     public const int MinutosParaDeshacer = 10;
     public const int LargoNota = 200;
-    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    internal static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static void Mapear(RouteGroupBuilder grupo)
     {
@@ -48,6 +48,7 @@ public static partial class StockEndpoints
         AbcEndpoints.Mapear(grupo);
         MapearCiclicos(grupo);
         CargaInicial.Mapear(grupo);
+        LocalStock.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapGet("/recepciones", Recepciones).RequerirPermiso("stock.mover");
         grupo.MapGet("/recepciones/{id:guid}", VerRecepcion).RequerirPermiso("stock.mover");
@@ -399,7 +400,7 @@ public static partial class StockEndpoints
             repetido,
             desde = m.DesdeId is { } x ? new { ubicacion = fichas[x], saldo = await Saldos.De(db, x, m.ArticuloId, ct) } : null,
             hacia = m.HaciaId is { } y ? new { ubicacion = fichas[y], saldo = await Saldos.De(db, y, m.ArticuloId, ct) } : null,
-            existencia = existencia is null ? null : new { dux = existencia.Dux, existencia.Falta, existencia.Sobrante, existencia.EnLocal },
+            existencia = existencia is null ? null : new { dux = existencia.Dux, existencia.Falta, existencia.Sobrante, existencia.EnLocal, local = existencia.Local },
         };
     }
 
@@ -423,6 +424,7 @@ public static partial class StockEndpoints
         foreach (var a in articulos.Except(omitidos).Where(a => a.EnLocal != p.EnLocal))
         {
             a.EnLocal = p.EnLocal;
+            a.EnLocalDesde = p.EnLocal ? ahora : null;
             cambiados++;
             // El artículo no es una Entidad (lo escribe la sincronización): el cambio se registra a mano.
             db.RegistrosAuditoria.Add(new RegistroAuditoria

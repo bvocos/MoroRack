@@ -38,7 +38,8 @@ public static class CargaInicial
     /// color, sin importar acentos ni mayúsculas; un código de barras exacto también sirve. <paramref name="orden"/>: «falta» (de
     /// más a menos, el de entrada), «nombre» o «codigo».
     /// </summary>
-    private static async Task<IResult> Listar(string? buscar, string? lista, string? orden, int? pagina, int? porPagina, AppDbContext db, CancellationToken ct)
+    /// <param name="hasta">En «Falta ubicar»: sólo los que tienen hasta esa cantidad por ubicar (los pocos, para mandarlos al local).</param>
+    private static async Task<IResult> Listar(string? buscar, string? lista, string? orden, int? pagina, int? porPagina, decimal? hasta, AppDbContext db, CancellationToken ct)
     {
         var tamano = Math.Clamp(porPagina ?? 50, 1, PorPaginaMaximo);
         var numero = Math.Clamp(pagina ?? 1, 1, 100_000);
@@ -68,6 +69,7 @@ public static class CargaInicial
         var existencias = await Existencias.De(db, candidatos.Select(c => c.Articulo()), ct, todos: candidatos.Count > 2000);
         var filas = candidatos.Select(c => (c, e: existencias[c.Id]));
         if (faltan) filas = filas.Where(x => x.e.Falta > 0);
+        if (faltan && hasta is > 0) filas = filas.Where(x => x.e.Falta <= hasta);
         filas = orden switch
         {
             "nombre" => filas.OrderBy(x => x.c.Nombre).ThenBy(x => x.c.Codigo, StringComparer.Ordinal).ThenBy(x => x.c.Talle).ThenBy(x => x.c.Color),

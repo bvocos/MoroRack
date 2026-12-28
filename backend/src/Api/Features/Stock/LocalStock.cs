@@ -1,0 +1,191 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Api.Features.Productos.Dux;
+using Api.Shared.Database;
+using Api.Shared.Permisos;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Features.Stock;
+
+public sealed record PedidoMarcarLocal(Guid ArticuloId, Guid? IdLectura);
+public sealed record PedidoDeshacerLocal(Guid IdLectura);
+public sealed record PedidoPasarAlLocal(Guid ArticuloId, Guid UbicacionId, decimal Cantidad, Guid? IdLectura);
+
+/// <summary>
+/// El local hecho fácil. Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se calcula con Dux; acá sólo se
+/// marca. Guardar en el LOCAL (escanear muchos seguidos, con Deshacer), «Pasar al local» desde una ubicación (retira y marca
+/// en una sola operación) y la sección «Local» con lo que está ahí.
+/// </summary>
+public static class LocalStock
+{
+    public const string Marcado = "Guardado en el local";
+    public const string Desmarcado = "Deshecho: guardado en el local";
+    public const string Pasado = "Pasó al local";
+
+    public static void Mapear(RouteGroupBuilder grupo)
+    {
+        grupo.MapPost("/local/marcar", Marcar).RequerirPermiso("stock.mover");
+        grupo.MapPost("/local/deshacer", Deshacer).RequerirPermiso("stock.mover");
+        grupo.MapPost("/local/pasar", Pasar).RequerirPermiso("stock.mover");
+        grupo.MapGet("/local", Listar).RequerirPermiso("stock.ver");
+    }
+
+    private static IResult Invalido(string campo, string mensaje) => Results.ValidationProblem(new Dictionary<string, string[]> { [campo] = [mensaje] });
+
+    private static string Descripcion(Articulo a) => string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x)));
+
+    private static RegistroAuditoria Registro(ClaimsPrincipal persona, Articulo a, string accion, object detalle) => new()
+    {
+        FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
+        Accion = accion, Entidad = "Articulo", EntidadId = a.Id.ToString(), Descripcion = Descripcion(a),
+        DetalleJson = JsonSerializer.Serialize(detalle, StockEndpoints.Json),
+    };
+
+    /// <summary>La marca, con la fecha. Devuelve si ya estaba (Deshacer no la quita si ya estaba).</summary>
+    private static bool Poner(Articulo a)
+    {
+        if (a.EnLocal) return true;
+        (a.EnLocal, a.EnLocalDesde) = (true, DateTimeOffset.UtcNow);
+        return false;
+    }
+
+    private static async Task<object> Vista(AppDbContext db, Articulo a, CancellationToken ct)
+    {
+        var e = await Existencias.De(db, a, ct);
+        return new { articulo = StockEndpoints.Datos(a), local = e.DatosLocal(), ubicado = e.Ubicado };
+    }
+
+    private static Task<RegistroAuditoria?> PorLectura(AppDbContext db, string accion, Guid idLectura, CancellationToken ct)
+    {
+        var texto = $"\"idLectura\":\"{idLectura}\"";
+        return db.RegistrosAuditoria.AsNoTracking().Where(r => r.Entidad == "Articulo" && r.Accion == accion && r.DetalleJson!.Contains(texto))
+            .OrderBy(r => r.Id).FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>
+    /// Guardar en el LOCAL: el producto queda marcado «en el local», sin ubicación ni cantidad. Con el mismo identificador de
+    /// lectura (un reintento por un corte) contesta lo mismo y no se registra dos veces.
+    /// </summary>
+    private static async Task<IResult> Marcar(PedidoMarcarLocal p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db, ct);
+        if (p.IdLectura is { } l && await PorLectura(db, Marcado, l, ct) is { } anterior)
+        {
+            if (anterior.EntidadId != p.ArticuloId.ToString()) return StockEndpoints.Conflicto("lecturaRepetida", "Esa lectura ya se registró con otro producto.");
+            var ya = await db.Articulos.AsNoTracking().SingleAsync(a => a.Id == p.ArticuloId, ct);
+            var detalle = JsonDocument.Parse(anterior.DetalleJson!).RootElement;
+            return Results.Ok(new { repetido = true, yaEstaba = detalle.GetProperty("yaEstaba").GetBoolean(), idLectura = l, vista = await Vista(db, ya, ct) });
+        }
+        if (await db.Articulos.SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Results.NotFound();
+        if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado «no se guarda en el depósito»: no es un producto del local.");
+        var lectura = p.IdLectura ?? Guid.NewGuid();
+        var yaEstaba = Poner(articulo);
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, Marcado, new { idLectura = lectura, yaEstaba, EnLocal = new { antes = yaEstaba, ahora = true } }));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { repetido = false, yaEstaba, idLectura = lectura, vista = await Vista(db, articulo, ct) });
+    }
+
+    /// <summary>
+    /// Deshace una lectura de «Guardar en el LOCAL»: quita la marca sólo si la puso esa lectura y nadie la cambió después. Repetido,
+    /// contesta lo mismo.
+    /// </summary>
+    private static async Task<IResult> Deshacer(PedidoDeshacerLocal p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db, ct);
+        if (await PorLectura(db, Marcado, p.IdLectura, ct) is not { } marcado) return Results.NotFound();
+        var idArticulo = Guid.Parse(marcado.EntidadId);
+        var articulo = await db.Articulos.SingleAsync(a => a.Id == idArticulo, ct);
+        if (await PorLectura(db, Desmarcado, p.IdLectura, ct) is not null)
+            return Results.Ok(new { repetido = true, quitada = !articulo.EnLocal, vista = await Vista(db, articulo, ct) });
+        var yaEstaba = JsonDocument.Parse(marcado.DetalleJson!).RootElement.GetProperty("yaEstaba").GetBoolean();
+        // Después de esa lectura alguien cambió la marca (la quitó, la volvió a poner, pasó al local): no se toca.
+        var despues = await db.RegistrosAuditoria.AsNoTracking().AnyAsync(r => r.Entidad == "Articulo" && r.EntidadId == marcado.EntidadId && r.Id > marcado.Id
+            && (r.Accion == Marcado || r.Accion == Pasado || r.Accion == "Cambio" && r.DetalleJson!.Contains("\"EnLocal\"")), ct);
+        var quitar = !yaEstaba && articulo.EnLocal && !despues;
+        if (quitar) (articulo.EnLocal, articulo.EnLocalDesde) = (false, null);
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, Desmarcado, new { idLectura = p.IdLectura, quitada = quitar, EnLocal = new { antes = true, ahora = !quitar } }));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { repetido = false, quitada = quitar, vista = await Vista(db, articulo, ct) });
+    }
+
+    /// <summary>
+    /// «Pasar al local» desde una ubicación: en una sola operación retira esa cantidad del depósito y marca el producto Local.
+    /// Con el mismo identificador de lectura (un corte de wifi y el reintento) no retira dos veces.
+    /// </summary>
+    private static async Task<IResult> Pasar(PedidoPasarAlLocal p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
+    {
+        if (p.Cantidad <= 0 || p.Cantidad > StockEndpoints.CantidadMaxima || decimal.Round(p.Cantidad, 3) != p.Cantidad)
+            return Invalido("cantidad", "La cantidad tiene que ser mayor que cero, con hasta tres decimales.");
+        var lectura = p.IdLectura ?? Guid.NewGuid();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db, ct);
+        if (await db.Movimientos.AsNoTracking().SingleOrDefaultAsync(m => m.IdLectura == lectura, ct) is { } anterior)
+        {
+            if (anterior.ArticuloId != p.ArticuloId || anterior.Cantidad != p.Cantidad || anterior.DesdeId != p.UbicacionId || anterior.HaciaId != null)
+                return StockEndpoints.Conflicto("lecturaRepetida", "Esa lectura ya se registró con otro producto, cantidad o ubicación.");
+            var ya = await db.Articulos.AsNoTracking().SingleAsync(a => a.Id == p.ArticuloId, ct);
+            return Results.Ok(new { repetido = true, idLectura = lectura, quedan = await Saldos.De(db, p.UbicacionId, p.ArticuloId, ct), vista = await Vista(db, ya, ct) });
+        }
+        if (await db.Articulos.SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Results.NotFound();
+        if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado «no se guarda en el depósito»: no es un producto del local.");
+        var r = await StockEndpoints.Registrar(db, persona, articulo, p.Cantidad, p.UbicacionId, null, MotivoMovimiento.Retirar, "Pasó al local", null, lectura, ct);
+        if (r.Error is not null) return r.Error;
+        var yaEstaba = Poner(articulo);
+        var codigo = (await StockEndpoints.Fichas(db, [p.UbicacionId], ct))[p.UbicacionId].Codigo;
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, Pasado, new { idLectura = lectura, cantidad = p.Cantidad, desde = codigo, yaEstaba, EnLocal = new { antes = yaEstaba, ahora = true } }));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { repetido = false, idLectura = lectura, quedan = await Saldos.De(db, p.UbicacionId, p.ArticuloId, ct), vista = await Vista(db, articulo, ct) });
+    }
+
+    /// <summary>
+    /// La sección «Local»: los productos marcados, con lo que hay según Dux, si también hay en el depósito y dónde, y desde cuándo.
+    /// Filtra por texto (código, nombre, código de barras), marca, categoría y si hay o no en el depósito.
+    /// </summary>
+    private static async Task<IResult> Listar(string? buscar, string? marca, string? categoria, string? deposito, AppDbContext db, CancellationToken ct)
+    {
+        var consulta = db.Articulos.AsNoTracking().Where(a => a.EnLocal);
+        var texto = buscar?.Trim() ?? "";
+        if (texto.Length > 200) texto = texto[..200];
+        if (texto.Length > 0)
+        {
+            var porBarras = consulta.Where(a => a.CodigosBarra.Contains(texto));
+            if (await porBarras.AnyAsync(ct)) consulta = porBarras;
+            else
+                foreach (var palabra in SincronizadorDux.Normalizar(texto).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                    consulta = consulta.Where(a => a.Busqueda.Contains(palabra));
+        }
+        var todos = await db.Articulos.AsNoTracking().Where(a => a.EnLocal).Select(a => new { a.MarcaLocal, a.CategoriaLocal }).ToListAsync(ct);
+        if (!string.IsNullOrWhiteSpace(marca)) consulta = consulta.Where(a => a.MarcaLocal == marca);
+        if (!string.IsNullOrWhiteSpace(categoria)) consulta = consulta.Where(a => a.CategoriaLocal == categoria);
+        var articulos = await consulta.OrderBy(a => a.Codigo).ThenBy(a => a.Talle).ThenBy(a => a.Color).Take(5000).ToListAsync(ct);
+        var ids = articulos.Select(a => a.Id).ToArray();
+        var existencias = await Existencias.De(db, articulos, ct);
+        var saldos = (await Saldos.Calcular(db, articulos: ids, ct: ct)).Where(s => s.Cantidad > 0).ToList();
+        var fichas = await StockEndpoints.Fichas(db, saldos.Select(s => s.UbicacionId).Distinct(), ct);
+        var donde = saldos.ToLookup(s => s.ArticuloId);
+        var filas = articulos.Select(a => new
+        {
+            articulo = StockEndpoints.Datos(a),
+            local = existencias[a.Id].DatosLocal(),
+            ubicado = existencias[a.Id].Ubicado,
+            ubicaciones = donde[a.Id].OrderBy(s => fichas[s.UbicacionId].Codigo, StringComparer.Ordinal)
+                .Select(s => new { codigo = fichas[s.UbicacionId].Codigo, s.Cantidad }).ToList(),
+            desde = a.EnLocalDesde,
+        });
+        if (deposito == "con") filas = filas.Where(f => f.ubicado > 0);
+        if (deposito == "sin") filas = filas.Where(f => f.ubicado <= 0);
+        var lista = filas.ToList();
+        return Results.Ok(new
+        {
+            total = lista.Count,
+            filas = lista,
+            marcas = todos.Select(t => t.MarcaLocal).OfType<string>().Distinct().Order().ToList(),
+            categorias = todos.Select(t => t.CategoriaLocal).OfType<string>().Distinct().Order().ToList(),
+        });
+    }
+}

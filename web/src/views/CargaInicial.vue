@@ -27,6 +27,9 @@ const pestana = ref<'faltan' | 'buscar' | 'marcados'>('faltan')
 const marca = ref<'local' | 'noSeGuarda'>('local')
 const filtro = ref('')
 const orden = ref<'falta' | 'nombre' | 'codigo'>('falta')
+/** En «Falta ubicar»: sólo los que tienen hasta esa cantidad por ubicar, para mandar de a varios al local los que tienen pocas. */
+const hasta = ref('')
+const hastaNumero = computed(() => { const n = leerCantidad(hasta.value); return n !== null && n > 0 ? n : undefined })
 const pagina = ref(1)
 const porPagina = 20
 const filas = ref<Fila[]>([])
@@ -63,7 +66,7 @@ async function cargar() {
   cargando.value = true
   try {
     const { data } = await http.get('/stock/carga', {
-      params: { lista: pestana.value === 'buscar' ? 'todos' : pestana.value === 'marcados' ? marca.value : 'faltan', buscar: buscar || undefined, orden: orden.value, pagina: pagina.value, porPagina },
+      params: { lista: pestana.value === 'buscar' ? 'todos' : pestana.value === 'marcados' ? marca.value : 'faltan', buscar: buscar || undefined, hasta: pestana.value === 'faltan' ? hastaNumero.value : undefined, orden: orden.value, pagina: pagina.value, porPagina },
     })
     if (yo !== pedido) return
     filas.value = data.articulos
@@ -93,6 +96,14 @@ watch(filtro, () => { window.clearTimeout(tecleo); tecleo = window.setTimeout(()
 // Cambiar de pestaña, orden, filtro o página no suelta los elegidos: quedan en la revisión antes de marcar.
 watch([pestana, orden, marca], () => { pagina.value = 1; desmarcar.value = new Set(); void cargar() })
 watch(pagina, () => void cargar())
+watch(hastaNumero, () => { pagina.value = 1; void cargar() })
+
+/** Elige de una vez los de la página que se ve (por ejemplo, los que tienen pocas unidades), para revisarlos y marcarlos. */
+function elegirPagina() {
+  const m = new Map(elegidos.value)
+  for (const f of filas.value) m.set(f.articulo.id, { id: f.articulo.id, codigo: f.articulo.codigo, nombre: f.articulo.nombre, variante: variante(f.articulo) })
+  elegidos.value = m
+}
 
 function guardarTodo(f: Fila) {
   emit('guardar', f.articulo, f.falta, f.falta)
@@ -218,6 +229,8 @@ onMounted(() => { void cargar(); void cargarAvance() })
         <option value="nombre">Por nombre</option>
         <option value="codigo">Por SKU</option>
       </select>
+      <label v-if="pestana === 'faltan'" class="hasta">Hasta <InputText v-model="hasta" inputmode="decimal" autocomplete="off" class="cantidad" placeholder="todas" aria-label="Hasta cuántas unidades por ubicar" data-prueba="hasta" /> unidades</label>
+      <Button v-if="puedeMarcar && pestana === 'faltan' && hastaNumero && filas.length" :label="`Elegir los ${filas.length} de la página`" icon="pi pi-check-square" severity="secondary" text data-prueba="elegir-pagina" @click="elegirPagina" />
     </div>
 
     <Message v-if="error" severity="error" class="aviso">{{ error }}</Message>
@@ -328,6 +341,8 @@ h2 { font-size: 1.2rem; margin: 0; }
 .controles { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .filtro { flex: 1 1 14rem; }
 .orden { width: auto; }
+.hasta { display: inline-flex; align-items: center; gap: .4rem; }
+.hasta .cantidad { width: 5rem; }
 .aviso { margin: 0; }
 .nota { color: var(--suave); margin: 0; }
 .marcar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
