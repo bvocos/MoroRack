@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { recorrido } from '@/pedidos'
 import DespachoPedidos from './DespachoPedidos.vue'
 import ControlEmbalaje from './ControlEmbalaje.vue'
+import MinimapaPedido from './MinimapaPedido.vue'
 import { useRoute } from 'vue-router'
 import { AxiosError } from 'axios'
 import Button from 'primevue/button'
@@ -532,6 +533,10 @@ const estadoLinea = (l: LineaDetalle) =>
       </div>
     </section>
     <Message v-else-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
+
+    <!-- Dónde está cada producto: también antes de tomarlo. Va debajo del campo de lectura y no le saca el foco. -->
+    <MinimapaPedido v-if="!pedido.cancelado && (pedido.estado === 'PorPreparar' || pedido.estado === 'Armando' || pedido.salioSinRegistrar)"
+      :pedido="pedido" @reenfocar="escaneando && enfocar()" />
 
     <!-- Quién controló, y si era quien lo armó (sólo puede el administrador): queda registrado y se ve antes del despacho. -->
     <p v-if="pedido.controladoPor && (pedido.estado === 'Controlado' || pedido.estado === 'Despachado')" class="ayuda" data-prueba="controlado-por">

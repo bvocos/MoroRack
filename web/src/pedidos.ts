@@ -138,6 +138,58 @@ export interface LineaDetalle {
   ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; disponible?:number; reservado?:number; x?:number|null; y?:number|null }[]
 }
 
+/** Una ubicación con saldo de un producto del pedido. */
+export type UbicacionLinea = LineaDetalle['ubicaciones'][number]
+
+/** Dónde buscar un producto del pedido: en el depósito (numerado en el orden sugerido), en el local o sin ubicar. */
+export interface Parada {
+  linea: LineaDetalle
+  /** El número en el mapa, en el orden sugerido. Sólo las del depósito. */
+  numero: number | null
+  tipo: 'deposito' | 'local' | 'sinUbicar'
+  /** Dónde ir primero: lo reservado para esta línea, si no lo que más tiene disponible. */
+  principal: UbicacionLinea | null
+  /** Los otros lugares donde también hay. */
+  otras: UbicacionLinea[]
+  /** Cuántas sacar. */
+  sacar: number
+  /** Además del depósito, está marcado Local. */
+  tambienLocal: boolean
+}
+
+/**
+ * Lo que falta sacar del pedido, en el orden sugerido: el vecino más cercano desde la entrada, como el recorrido de varios
+ * pedidos. Si un producto está en varios lugares, primero el reservado o sugerido. Después, lo del local y lo sin ubicar.
+ */
+export function paradasDelPedido(p: DetallePedido): Parada[] {
+  const deposito: Parada[] = []
+  const resto: Parada[] = []
+  for (const l of p.lineas) {
+    if (!l.vigente || l.estado !== 'Emparejada' || l.falta <= 0) continue
+    const us = [...l.ubicaciones].sort((a, b) => (b.reservado ?? 0) - (a.reservado ?? 0)
+      || (b.disponible ?? b.cantidad) - (a.disponible ?? a.cantidad) || a.ubicacion.codigo.localeCompare(b.ubicacion.codigo))
+    const base = { linea: l, numero: null, sacar: l.falta, tambienLocal: !!l.local }
+    if (us.length) deposito.push({ ...base, tipo: 'deposito', principal: us[0]!, otras: us.slice(1) })
+    else resto.push({ ...base, tipo: l.local ? 'local' : 'sinUbicar', principal: null, otras: [] })
+  }
+  const orden: Parada[] = []
+  let x = 0, y = 0
+  while (deposito.length) {
+    let mejor = 0, distancia = Infinity
+    for (const [i, d] of deposito.entries()) {
+      const u = d.principal!
+      if (u.x == null || u.y == null) continue
+      const dd = (u.x - x) ** 2 + (u.y - y) ** 2
+      if (dd < distancia) { mejor = i; distancia = dd }
+    }
+    const parada = deposito.splice(mejor, 1)[0]!
+    orden.push({ ...parada, numero: orden.length + 1 })
+    x = parada.principal!.x ?? x
+    y = parada.principal!.y ?? y
+  }
+  return [...orden, ...resto.sort((a, b) => (a.tipo === b.tipo ? 0 : a.tipo === 'local' ? -1 : 1))]
+}
+
 export function recorrido(pedidos:DetallePedido[]) {
   const paradas=pedidos.flatMap(p=>p.lineas.flatMap(l=>l.ubicaciones
     .filter(u=>l.falta>0 && (u.reservado??0)>0)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accion, accionesLocal, antiguedad, hace, textoEnvioTienda, ultimaRevision, motivoSinPedidos, sobraDelDeposito, textoEntrega, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
+import { accion, accionesLocal, antiguedad, paradasDelPedido, hace, textoEnvioTienda, ultimaRevision, motivoSinPedidos, sobraDelDeposito, textoEntrega, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
 
 const fila = (cambios: Partial<FilaPedido> = {}): FilaPedido => ({
   id: '1', numero: 100, comprador: 'Ana', pagadoEn: null, creadoEnTienda: '2026-12-01T10:00:00Z', retiro: false, estado: 'PorPreparar',
@@ -155,5 +155,28 @@ describe('el estado sigue a Tienda Nube', () => {
     expect(ultimaRevision({ ...t, ultimaRevision: null }, ahora)).toBe('Última revisión hace 10 min')
     expect(ultimaRevision({ ...t, estado: 'sinActivar' }, ahora)).toBeNull()
     expect(ultimaRevision({ ...t, estado: 'sinRevisar', ultimaRevision: null, ultimaExitosa: null }, ahora)).toBe('Todavía no se revisó Tienda Nube')
+  })
+})
+
+describe('paradas del minimapa', () => {
+  const u = (codigo: string, x: number, cantidad = 3, reservado = 0) => ({
+    ubicacion: { id: codigo, codigo, tipo: 'rack', descripcion: codigo, activa: true, estanteriaId: codigo, zonaId: null }, cantidad, disponible: cantidad, reservado, x, y: 0,
+  }) as LineaDetalle['ubicaciones'][number]
+  it('numera lo del depósito en el orden sugerido y deja al final lo del local y lo sin ubicar', () => {
+    const p = detalle({ lineas: [
+      linea({ id: 'lejos', sku: 'L', ubicaciones: [u('P09', 9)] }),
+      linea({ id: 'cerca', sku: 'C', falta: 2, ubicaciones: [u('P01', 1)] }),
+      linea({ id: 'local', sku: 'X', local: { cantidad: 2, sobrante: 0, sinDato: false } }),
+      linea({ id: 'sin', sku: 'S' }),
+      linea({ id: 'hecha', sku: 'H', falta: 0, ubicaciones: [u('P02', 2)] }),
+    ] })
+    const r = paradasDelPedido(p)
+    expect(r.map(x => [x.linea.id, x.numero, x.tipo])).toEqual([['cerca', 1, 'deposito'], ['lejos', 2, 'deposito'], ['local', null, 'local'], ['sin', null, 'sinUbicar']])
+    expect(r[0]!.sacar).toBe(2)
+  })
+  it('si está en varios lugares, primero el reservado', () => {
+    const r = paradasDelPedido(detalle({ lineas: [linea({ ubicaciones: [u('P01', 1, 9), u('P05', 5, 1, 1)] })] }))
+    expect(r[0]!.principal!.ubicacion.codigo).toBe('P05')
+    expect(r[0]!.otras.map(o => o.ubicacion.codigo)).toEqual(['P01'])
   })
 })
