@@ -4,12 +4,14 @@ import { useRoute, useRouter } from 'vue-router'
 import Message from 'primevue/message'
 import Tag from 'primevue/tag'
 import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
+import InputText from 'primevue/inputtext'
 import { recorrido, type DetallePedido } from '@/pedidos'
 import { verCantidad } from '@/stock'
 import PedidoView from './PedidoView.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
-import { antiguedad, ESTADOS, marcas, type EstadoPedido, type ListaPedidos } from '@/pedidos'
+import { antiguedad, ESTADOS, marcas, motivoSinPedidos, textoEntrega, type EstadoPedido, type ListaPedidos } from '@/pedidos'
 
 const ruta = useRoute()
 const router = useRouter()
@@ -80,6 +82,35 @@ onMounted(cargar)
 onBeforeUnmount(() => window.clearTimeout(sondeo))
 watch(estado, () => window.scrollTo({ top: 0 }))
 
+// ——— Traer un pedido por número (sólo el administrador) ———
+
+interface VistaTraer { numero: number; envio: string; formaEntrega: string | null; retiro: boolean; productos: number; yaEsta: boolean; aviso: string | null }
+const traer = ref<{ numero: string; vista: VistaTraer | null; error: string; ocupado: boolean } | null>(null)
+const sinPedidos = computed(() => (lista.value?.pedidos.length ?? 1) === 0 ? motivoSinPedidos(lista.value?.tiendaNube) : null)
+
+async function buscarParaTraer() {
+  const t = traer.value
+  if (!t) return
+  const numero = Number(t.numero.trim().replace(/^#/, ''))
+  if (!Number.isInteger(numero) || numero <= 0) { t.error = 'Escribí el número del pedido.'; return }
+  t.ocupado = true
+  t.error = ''
+  try {
+    // Primero muestra qué se va a traer; con «confirmar», lo trae (y queda en la auditoría).
+    if (!t.vista || t.vista.numero !== numero) t.vista = (await http.post<VistaTraer>('/tiendanube/pedidos/traer', { numero })).data
+    else {
+      const { data } = await http.post<{ id: string; numero: number; aviso: string | null }>('/tiendanube/pedidos/traer', { numero, confirmar: true })
+      traer.value = null
+      aviso.value = `Se trajo el pedido #${data.numero}.${data.aviso ? ` ${data.aviso}` : ''}`
+      await cargar()
+    }
+  } catch (e) {
+    t.error = mensajeError(e)
+  } finally {
+    if (traer.value) traer.value.ocupado = false
+  }
+}
+
 const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' ? {} : { estado: e } })
 </script>
 
@@ -106,8 +137,25 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
       <h1>Pedidos</h1>
       <p class="nota">Los pagados de Tienda Nube, del más viejo al más nuevo.</p>
     </div>
-    <RouterLink v-if="sesion.puede('stock.ver')" to="/stock/comparacion" class="enlace">Comparar con Dux</RouterLink>
+    <div class="acciones-encabezado">
+      <Button v-if="sesion.esAdministrador()" label="Traer un pedido" size="small" outlined data-prueba="traer" @click="traer = { numero: '', vista: null, error: '', ocupado: false }" />
+      <RouterLink v-if="sesion.puede('stock.ver')" to="/stock/comparacion" class="enlace">Comparar con Dux</RouterLink>
+    </div>
   </div>
+  <Message v-if="sinPedidos" :severity="lista?.tiendaNube?.estado === 'alDia' ? 'success' : lista?.tiendaNube?.estado === 'conError' ? 'error' : 'warn'" data-prueba="sin-pedidos">{{ sinPedidos }}</Message>
+  <Dialog :visible="!!traer" modal header="Traer un pedido de Tienda Nube" :style="{ width: '28rem', maxWidth: '96vw' }" @update:visible="traer = null">
+    <form v-if="traer" class="formulario" data-prueba="dialogo-traer" @submit.prevent="buscarParaTraer">
+      <p class="nota">Un pedido pagado que no entró solo, por ejemplo porque en Tienda Nube ya figura embalado. Queda en la auditoría.</p>
+      <label for="t-numero">Número del pedido</label>
+      <InputText id="t-numero" v-model="traer.numero" inputmode="numeric" autocomplete="off" required fluid autofocus @input="traer.vista = null" />
+      <div v-if="traer.vista" class="vista" data-prueba="vista-traer">
+        <p>#{{ traer.vista.numero }} · {{ traer.vista.productos }} productos · en Tienda Nube {{ traer.vista.envio }} · {{ textoEntrega(traer.vista) }}</p>
+        <p v-if="traer.vista.aviso" class="nota">{{ traer.vista.aviso }}</p>
+      </div>
+      <Message v-if="traer.error" severity="error">{{ traer.error }}</Message>
+      <Button type="submit" :label="traer.vista ? `Traer el pedido #${traer.vista.numero}` : 'Buscar'" :loading="traer.ocupado" />
+    </form>
+  </Dialog>
   <nav class="estados" aria-label="Estados">
     <button v-for="e in ESTADOS" :key="e.valor" type="button" :class="{ elegido: e.valor === estado }" :aria-pressed="e.valor === estado" @click="elegir(e.valor)">
       {{ e.texto }} <span class="cuenta">{{ lista?.cuantos[e.valor] ?? '·' }}</span>
@@ -131,7 +179,7 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
         <span class="numero">#{{ p.numero }}</span>
         <span class="dato ant"><small>Antigüedad</small>{{ antiguedad(p, ahora) }}</span>
         <span class="dato prod"><small>Productos</small>{{ p.productos }}</span>
-        <span class="dato ent"><small>Entrega</small>{{ p.retiro ? 'Retira' : 'Envío' }}</span>
+        <span class="dato ent"><small>Entrega</small>{{ p.retiro ? 'Retira' : 'Envío' }}<template v-if="p.formaEntrega"> · {{ p.formaEntrega }}</template></span>
         <span class="comprador">{{ p.comprador ?? '' }}</span>
         <span class="marcas"><Tag v-for="m in marcas(p)" :key="m.texto" :severity="m.tipo" :value="m.texto" /></span>
       </RouterLink>
@@ -142,6 +190,10 @@ const elegir = (e: EstadoPedido) => router.replace({ query: e === 'PorPreparar' 
 
 <style scoped>
 .enlace { color: var(--acento); }
+.acciones-encabezado { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.formulario { display: grid; gap: .6rem; }
+.vista { border: 1px solid var(--linea); border-radius: 6px; padding: .5rem .75rem; }
+.vista p { margin: .2rem 0; }
 .lote {position:sticky;top:0;display:flex;gap:.5rem;background:white;padding:.5rem;flex-wrap:wrap;z-index:2}
 .lote select,.paradas button {font:inherit;min-height:44px;border:1px solid var(--linea);background:white;border-radius:6px;padding:.5rem;cursor:pointer}
 .paradas {display:flex;gap:.4rem;overflow:auto;margin:.5rem 0}

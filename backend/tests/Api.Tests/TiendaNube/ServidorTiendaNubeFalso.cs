@@ -73,9 +73,21 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
     };
 
     /// <summary>Un pedido como lo manda Tienda Nube: con datos del comprador que MoroRack no tiene que guardar.</summary>
+    /// <param name="entrega">
+    /// <c>local</c> (retiro en el local «Empire Padel», transportista <c>locale</c>), <c>sucursal</c> (el «Punto de retiro» del
+    /// correo: también <c>pickup</c>, pero de un transportista) o <c>domicilio</c>. Sin dato, según <paramref name="retiro"/>.
+    /// </param>
+    /// <param name="conDespachos">Sin órdenes de despacho, sólo con los campos del pedido.</param>
     public JsonObject Pedido(long id, DateTimeOffset modificado, string pago = "paid", string envio = "unpacked", string estado = "open", bool retiro = false,
-        params JsonObject[] productos)
+        string? entrega = null, bool conDespachos = true, params JsonObject[] productos)
     {
+        entrega ??= retiro ? "local" : "domicilio";
+        var (tipo, transportista, opcion) = entrega switch
+        {
+            "local" => ("pickup", "locale", "Empire Padel"),
+            "sucursal" => ("pickup", "api", "Punto de retiro"),
+            _ => ("ship", "api", "Correo Argentino a domicilio"),
+        };
         var p = new JsonObject
         {
             ["id"] = id, ["number"] = id - 1000, ["token"] = "tok", ["store_id"] = Tienda,
@@ -84,7 +96,18 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
             ["customer"] = new JsonObject { ["id"] = 55, ["name"] = "Ana Compradora", ["email"] = "ana@ejemplo.com", ["phone"] = "+54 11 5555-0000" },
             ["shipping_address"] = new JsonObject { ["name"] = "Ana Compradora", ["address"] = "Calle Falsa", ["number"] = "123", ["city"] = "Rosario" },
             ["status"] = estado, ["payment_status"] = pago, ["shipping_status"] = envio,
-            ["shipping_pickup_type"] = retiro ? "pickup" : "ship",
+            ["shipping_pickup_type"] = tipo, ["shipping"] = transportista == "locale" ? "branch" : "api", ["shipping_option"] = opcion,
+            ["shipping_store_branch_name"] = transportista == "locale" ? opcion : null,
+            ["fulfillments"] = conDespachos ? new JsonArray(new JsonObject
+            {
+                ["id"] = $"01FO{id}", ["status"] = envio == "unpacked" ? "UNPACKED" : "PACKED",
+                ["shipping"] = new JsonObject
+                {
+                    ["type"] = tipo, ["carrier"] = new JsonObject { ["code"] = transportista, ["name"] = transportista == "locale" ? opcion : "Correo Argentino" },
+                    ["option"] = new JsonObject { ["name"] = opcion, ["code"] = entrega },
+                    ["pickup_details"] = tipo == "pickup" ? new JsonObject { ["name"] = opcion } : null,
+                },
+            }) : new JsonArray(),
             ["created_at"] = Fecha(modificado.AddHours(-2)), ["updated_at"] = Fecha(modificado),
             ["paid_at"] = pago == "paid" ? Fecha(modificado.AddHours(-1)) : null,
             ["products"] = new JsonArray(productos.Select(x => (JsonNode)x).ToArray()),
@@ -151,7 +174,7 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
                 }),
                 ("products", 3) => Json(HttpStatusCode.OK, new JsonArray()),
                 ("orders", 3) => Lista(consulta),
-                ("orders", 4) when long.TryParse(partes[3], out var id) => Pedidos.TryGetValue(id, out var p) ? Json(HttpStatusCode.OK, p) : Json(HttpStatusCode.NotFound, new { code = 404 }),
+                ("orders", 4) when long.TryParse(partes[3], out var id) => Pedidos.TryGetValue(id, out var p) ? Json(HttpStatusCode.OK, ConDespachos(p, consulta)) : Json(HttpStatusCode.NotFound, new { code = 404 }),
                 ("webhooks", 3) when pedido.Method == HttpMethod.Post => CrearWebhook(cuerpo),
                 ("webhooks", 3) => Json(HttpStatusCode.OK, new JsonArray(Webhooks.Select(w => (JsonNode)w.DeepClone()).ToArray())),
                 _ => Json(HttpStatusCode.NotFound, new { code = 404 }),
@@ -172,6 +195,15 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
         return Json(HttpStatusCode.OK, new { access_token = TokenDePrueba, token_type = "bearer", scope = Alcances, user_id = Tienda });
     }
 
+    /// <summary>Sin <c>aggregates=fulfillment_orders</c>, Tienda Nube manda sólo los Id de las órdenes de despacho.</summary>
+    private static JsonObject ConDespachos(JsonObject p, Dictionary<string, string> c)
+    {
+        var copia = p.DeepClone().AsObject();
+        if (c.GetValueOrDefault("aggregates") != "fulfillment_orders" && copia["fulfillments"] is JsonArray fo)
+            copia["fulfillments"] = new JsonArray(fo.Select(x => (JsonNode?)JsonValue.Create(x!["id"]!.GetValue<string>())).ToArray());
+        return copia;
+    }
+
     private HttpResponseMessage Lista(Dictionary<string, string> c)
     {
         IEnumerable<JsonObject> lista = Pedidos.Values;
@@ -179,6 +211,8 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
         if (c.TryGetValue("payment_status", out var pago) && pago != "any") lista = lista.Where(p => Valor(p, "payment_status") == pago);
         if (c.TryGetValue("status", out var estado) && estado != "any") lista = lista.Where(p => Valor(p, "status") == estado);
         if (c.TryGetValue("shipping_status", out var envio) && envio != "any") lista = lista.Where(p => Valor(p, "shipping_status") == envio);
+        // Como la tienda: el número, o un texto en el nombre del comprador.
+        if (c.TryGetValue("q", out var q)) lista = lista.Where(p => p["number"]!.ToString() == q || (Valor(p, "contact_name") ?? "").Contains(q, StringComparison.OrdinalIgnoreCase));
         if (c.TryGetValue("updated_at_min", out var desde))
         {
             var minimo = DateTimeOffset.Parse(desde, CultureInfo.InvariantCulture);
@@ -190,7 +224,7 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
         var pagina = int.Parse(c.GetValueOrDefault("page", "1"), CultureInfo.InvariantCulture);
         var lote = todos.Skip((pagina - 1) * porPagina).Take(porPagina).ToList();
         if (lote.Count == 0 && pagina > 1) return Json(HttpStatusCode.NotFound, new { code = 404, description = "Last page is " + (pagina - 1) });
-        var r = Json(HttpStatusCode.OK, new JsonArray(lote.Select(p => (JsonNode)p.DeepClone()).ToArray()));
+        var r = Json(HttpStatusCode.OK, new JsonArray(lote.Select(p => (JsonNode)ConDespachos(p, c)).ToArray()));
         r.Headers.Add("x-total-count", todos.Count.ToString(CultureInfo.InvariantCulture));
         r.Headers.Add("x-rate-limit-limit", "40");
         r.Headers.Add("x-rate-limit-remaining", "39");

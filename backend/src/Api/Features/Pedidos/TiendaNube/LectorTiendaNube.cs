@@ -8,18 +8,26 @@ namespace Api.Features.Pedidos.TiendaNube;
 /// <summary>Un producto de un pedido, como lo manda Tienda Nube.</summary>
 public sealed record LineaLeida(long Id, long? IdProducto, long? IdVariante, string? Sku, string Nombre, IReadOnlyList<string> Valores, decimal Cantidad, bool Kit);
 
+/// <summary>
+/// Cómo se entrega: el nombre que ve el comprador («Empire Padel», «Correo Argentino a sucursal»), si es retiro en un local
+/// de la tienda y con qué datos se decidió (para revisarlo en el diagnóstico).
+/// </summary>
+public sealed record EntregaLeida(string? Nombre, bool Retiro, string Criterio);
+
 /// <summary>Un pedido, sólo con lo que hace falta para prepararlo. Del comprador, sólo el nombre.</summary>
 public sealed record PedidoLeido(long Id, long Numero, string? Comprador, DateTimeOffset CreadoEn, DateTimeOffset? PagadoEn, DateTimeOffset ModificadoEn,
-    string Estado, string Pago, string? Envio, bool Retiro, IReadOnlyList<LineaLeida> Lineas)
+    string Estado, string Pago, string? Envio, EntregaLeida Entrega, IReadOnlyList<LineaLeida> Lineas)
 {
+    public bool Retiro => Entrega.Retiro;
     public bool Pagado => Pago == "paid";
     /// <summary>Cancelado, o con el pago devuelto o anulado: no hay que mandar nada.</summary>
     public bool Anulado => Estado == "cancelled" || Pago is "refunded" or "voided";
     /// <summary>
-    /// Tienda Nube ya lo tiene embalado o despachado. <c>unpacked</c> es «sin embalar»; <c>unshipped</c>, embalado sin
-    /// despachar; <c>shipped</c> y <c>delivered</c>, despachado. Sin dato, se toma como sin embalar.
+    /// Tienda Nube ya lo tiene embalado o despachado: <c>unshipped</c> es embalado sin despachar; <c>shipped</c> y
+    /// <c>delivered</c>, despachado. <c>unpacked</c> es «sin embalar», y <c>partially_packed</c> y <c>partially_fulfilled</c>
+    /// (al menos una parte embalada o despachada) tampoco son «ya embalado»: falta preparar el resto. Sin dato, sin embalar.
     /// </summary>
-    public bool EmbaladoEnTienda => Envio is { Length: > 0 } e && e != "unpacked";
+    public bool EmbaladoEnTienda => Envio is "unshipped" or "shipped" or "delivered";
     public bool DespachadoEnTienda => Envio is "shipped" or "delivered";
 }
 
@@ -40,8 +48,44 @@ public static class LectorTiendaNube
         comprador = comprador?.Trim() is { Length: > 0 } n ? (n.Length > LargoComprador ? n[..LargoComprador] : n) : null;
         var creado = Fecha(p, "created_at") ?? DateTimeOffset.UtcNow;
         return new PedidoLeido(id, Numero(p, "number") ?? id, comprador, creado, Fecha(p, "paid_at"), Fecha(p, "updated_at") ?? creado,
-            Texto(p, "status") ?? "", Texto(p, "payment_status") ?? "", Texto(p, "shipping_status"),
-            Texto(p, "shipping_pickup_type") == "pickup", lineas);
+            Texto(p, "status") ?? "", Texto(p, "payment_status") ?? "", Texto(p, "shipping_status"), Entrega(p), lineas);
+    }
+
+    public const int LargoEntrega = 200;
+
+    /// <summary>
+    /// Retiro en un local de la tienda, según la documentación de la versión 2025-03: en la orden de despacho, tipo
+    /// <c>pickup</c> con el transportista <c>locale</c> («locales configurados por la tienda»). Una sucursal del correo también
+    /// es <c>pickup</c>, pero con otro transportista (<c>api</c>, <c>native</c>, <c>custom</c>): es un envío. Sin órdenes de
+    /// despacho, los campos del pedido: <c>shipping_pickup_type</c> <c>pickup</c> con <c>shipping</c> <c>branch</c> («Store
+    /// branches») o con el nombre del local en <c>shipping_store_branch_name</c>.
+    /// </summary>
+    public static EntregaLeida Entrega(JsonElement p)
+    {
+        string? Corto(string? t) => t?.Trim() is { Length: > 0 } x ? (x.Length > LargoEntrega ? x[..LargoEntrega] : x) : null;
+        foreach (var clave in new[] { "fulfillments", "fulfillment_orders" })
+        {
+            if (!p.TryGetProperty(clave, out var lista) || lista.ValueKind != JsonValueKind.Array) continue;
+            foreach (var fo in lista.EnumerateArray())
+            {
+                if (fo.ValueKind != JsonValueKind.Object || !fo.TryGetProperty("shipping", out var s) || s.ValueKind != JsonValueKind.Object) continue;
+                var tipo = Texto(s, "type");
+                var transportista = s.TryGetProperty("carrier", out var c) && c.ValueKind == JsonValueKind.Object ? Texto(c, "code") : null;
+                var opcion = s.TryGetProperty("option", out var o) && o.ValueKind == JsonValueKind.Object ? Texto(o, "name") : Texto(s, "option_name");
+                var lugar = s.TryGetProperty("pickup_details", out var d) && d.ValueKind == JsonValueKind.Object ? Texto(d, "name") : null;
+                var nombre = Corto(opcion) ?? Corto(lugar) ?? Corto(Texto(p, "shipping_option"));
+                return new(nombre, tipo == "pickup" && transportista == "locale",
+                    $"orden de despacho: tipo {tipo ?? "sin dato"}, transportista {transportista ?? "sin dato"}");
+            }
+        }
+        var forma = Texto(p, "shipping_pickup_type");
+        var metodo = Texto(p, "shipping");
+        var local = Corto(Texto(p, "shipping_store_branch_name"));
+        var nombreDelPedido = Corto(Texto(p, "shipping_option")) ?? local;
+        if (forma is null && metodo is null)
+            return new(nombreDelPedido, false, "Tienda Nube no dice la forma de entrega: se toma como envío");
+        return new(nombreDelPedido, forma == "pickup" && (metodo == "branch" || local is not null),
+            $"pedido: shipping_pickup_type {forma ?? "sin dato"}, shipping {metodo ?? "sin dato"}{(local is null ? "" : ", con local")}");
     }
 
     private static LineaLeida? Linea(JsonElement l)
