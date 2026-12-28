@@ -35,7 +35,7 @@ test('el minimapa muestra dónde está cada producto, antes y después de tomar 
   await expect(mapa.locator('[data-prueba="mapa"]')).toBeVisible()
   await expect(mapa.locator('[data-prueba="punto"]')).toHaveCount(2)
   const paradas = mapa.locator('[data-prueba="parada"]')
-  await expect(paradas).toHaveText([/^1\s*MAPA-1.*P01-E01-N03-C02 · sacá 2/, /^2\s*MAPA-2.*P01-E03-N02-C01 · sacá 1/, /^L\s*MAPA-LOC.*En el local/, /^\?\s*MAPA-SIN.*Sin ubicar/])
+  await expect(paradas).toHaveText([/^1\s*Minimapa Uno.*P01-E01-N03-C02 · sacá 2/, /^2\s*Minimapa Dos.*P01-E03-N02-C01 · sacá 1/, /^L\s*Minimapa del Local.*En el local/, /^\?\s*Minimapa Sin Ubicar.*Sin ubicar/])
   await expect(mapa.locator('[data-prueba="donde-codigo"]')).toHaveText('P01-E01-N03-C02')
   await expect(mapa.locator('[data-prueba="donde-palabras"]')).toContainText('Pasillo 1')
   await expect(mapa.locator('[data-prueba="donde-palabras"]')).toContainText('Nivel 3')

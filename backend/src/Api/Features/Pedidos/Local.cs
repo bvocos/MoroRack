@@ -64,7 +64,7 @@ public static partial class PedidosEndpoints
             }
             var falta = avance[l.Id].Falta;
             if (d.Cantidad > falta)
-                return Conflicto("deMas", falta == 0 ? $"De {l.Sku} ya se retiró todo lo del pedido." : $"Del pedido falta sacar {falta:0.###} de {l.Sku}, no {d.Cantidad:0.###}.");
+                return Conflicto("deMas", falta == 0 ? $"De {l.Nombre} ya se retiró todo lo del pedido." : $"Del pedido falta sacar {falta:0.###} de {l.Nombre}, no {d.Cantidad:0.###}.");
             // Según Dux: es un cálculo, no un conteo. Avisa sin frenar, porque Dux también puede estar mal.
             var local = (await Existencias.De(db, articulo, ct)).Local;
             aviso = local is null ? "Dux no informa stock de este producto: no se sabe cuánto hay en el local."
@@ -124,7 +124,7 @@ public static partial class PedidosEndpoints
         db.RegistrosAuditoria.Add(new RegistroAuditoria
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = yo.IdUsuario(), Usuario = Nombre(yo), Accion = accion,
-            Entidad = "LineaPedido", EntidadId = l.Id.ToString(), Descripcion = $"Pedido {p.Numero}: {l.Sku ?? l.Nombre}",
+            Entidad = "LineaPedido", EntidadId = l.Id.ToString(), Descripcion = $"Pedido {p.Numero}: {l.Nombre}",
             DetalleJson = JsonSerializer.Serialize(detalle, Json),
         });
 }

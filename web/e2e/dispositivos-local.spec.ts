@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { apiDe, aviso, cambiarModo, enUbicacion, escanear, guardarPorApi, idArticulo, irAStock, saldo } from './ayudas'
+import { visible } from './nombres'
 
 test.use({ storageState: sesionDe('armador') })
 
@@ -63,7 +64,7 @@ test('Guardar en el LOCAL de corrido con Deshacer, pasar al local con un corte d
   expect(await enLocal(n, 'B')).toBe(true)
   sinRed = false
   await escanear(page, barras(n, 'B'))
-  await expect(aviso(page)).toContainText(`LOC${n}-B: quedó en el local.`)
+  await expect(aviso(page)).toContainText(`${visible(`LOC${n}-B`)}: quedó en el local.`)
   const otraVez = page.locator(`[data-prueba="guardados-local"] li[data-codigo="LOC${n}-B"]`).first()
   await expect(otraVez).toContainText('en el local')
   await expect(otraVez).not.toContainText('ya estaba')
@@ -97,7 +98,7 @@ test('Guardar en el LOCAL de corrido con Deshacer, pasar al local con un corte d
   cortado = false
   await dialogo.getByRole('button', { name: 'Reintentar' }).click()
   await expect(dialogo).toHaveCount(0)
-  await expect(aviso(page)).toContainText(`Pasaste 1 × LOC${n}-P de ${ZONA} al local. En ${ZONA} quedan 3.`)
+  await expect(aviso(page)).toContainText(`Pasaste 1 × ${visible(`LOC${n}-P`)} de ${ZONA} al local. En ${ZONA} quedan 3.`)
   expect(await saldo(api, ZONA, barras(n, 'P'))).toBe(3)
   expect(await enLocal(n, 'P')).toBe(true)
   await expect(page.locator('[data-prueba="local"]')).toContainText('Local: 7 (según Dux)')

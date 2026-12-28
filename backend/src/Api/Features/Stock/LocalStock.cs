@@ -33,7 +33,7 @@ public static class LocalStock
 
     private static IResult Invalido(string campo, string mensaje) => Results.ValidationProblem(new Dictionary<string, string[]> { [campo] = [mensaje] });
 
-    private static string Descripcion(Articulo a) => string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x)));
+    private static string Descripcion(Articulo a) => a.Visible();
 
     private static RegistroAuditoria Registro(ClaimsPrincipal persona, Articulo a, string accion, object detalle, DateTimeOffset? fecha = null) => new()
     {
@@ -84,7 +84,7 @@ public static class LocalStock
             return Results.Ok(new { repetido = true, yaEstaba = detalle.GetProperty("yaEstaba").GetBoolean(), idLectura = l, vista = await Vista(db, ya, ct) });
         }
         if (await db.Articulos.SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Results.NotFound();
-        if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado «no se guarda en el depósito»: no es un producto del local.");
+        if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Visible()} está marcado «no se guarda en el depósito»: no es un producto del local.");
         var lectura = p.IdLectura ?? Guid.NewGuid();
         var (primeraAntes, ultimaAntes) = (articulo.PrimeraVezLocal, articulo.UltimaVezLocal);
         var ahora = DateTimeOffset.UtcNow;
@@ -201,7 +201,7 @@ public static class LocalStock
             return Results.Ok(new { repetido = true, idLectura = lectura, quedan = await Saldos.De(db, p.UbicacionId, p.ArticuloId, ct), vista = await Vista(db, ya, ct) });
         }
         if (await db.Articulos.SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Results.NotFound();
-        if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado «no se guarda en el depósito»: no es un producto del local.");
+        if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Visible()} está marcado «no se guarda en el depósito»: no es un producto del local.");
         var r = await StockEndpoints.Registrar(db, persona, articulo, p.Cantidad, p.UbicacionId, null, MotivoMovimiento.Retirar, "Pasó al local", null, lectura, ct);
         if (r.Error is not null) return r.Error;
         var (primeraAntes, ultimaAntes) = (articulo.PrimeraVezLocal, articulo.UltimaVezLocal);

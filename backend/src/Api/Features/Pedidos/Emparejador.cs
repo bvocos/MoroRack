@@ -19,12 +19,12 @@ public static class Emparejador
     {
         if (elegido is { } e) return new(EstadoLinea.Emparejada, e, ComoSeEmparejo.Elegido, null);
         if (linea.Kit) return new(EstadoLinea.Kit, null, null, "Es un kit: revisalo a mano.");
-        if (linea.Sku is null) return new(EstadoLinea.SinEmparejar, null, null, "No tiene SKU en Tienda Nube.");
+        if (linea.Sku is null) return new(EstadoLinea.SinEmparejar, null, null, "Tienda Nube no dice qué producto de Dux es.");
         var activos = conEseCodigo.Where(a => a.Activo).ToList();
         if (activos.Count == 0)
             return new(EstadoLinea.SinEmparejar, null, null, conEseCodigo.Count > 0
-                ? $"El código {linea.Sku} está deshabilitado en Dux."
-                : $"No hay ningún artículo de Dux con el código {linea.Sku}.");
+                ? "Ese producto está deshabilitado en Dux."
+                : "No se encontró ese producto en Dux.");
         if (activos.Count == 1) return new(EstadoLinea.Emparejada, activos[0].Id, ComoSeEmparejo.Codigo, null);
 
         var valores = linea.Valores.Select(Normalizar).Where(v => v.Length > 0).ToHashSet();
@@ -34,7 +34,7 @@ public static class Emparejador
         if (elegidos.Count != 1) elegidos = activos.Where(a => Tiene(a.Talle)).ToList() is { Count: 1 } t ? t : activos.Where(a => Tiene(a.Color)).ToList();
         if (elegidos.Count == 1) return new(EstadoLinea.Emparejada, elegidos[0].Id, ComoSeEmparejo.Variante, null);
         var cuales = valores.Count == 0 ? "y Tienda Nube no dice la variante" : $"y ninguno es justo «{string.Join(" / ", linea.Valores)}»";
-        return new(EstadoLinea.SinEmparejar, null, null, $"Hay {activos.Count} artículos con el código {linea.Sku} {cuales}.");
+        return new(EstadoLinea.SinEmparejar, null, null, $"Hay {activos.Count} variantes de ese producto en Dux {cuales}.");
     }
 
     /// <summary>Algunos colores que Tienda Nube escribe en inglés y Dux en español.</summary>

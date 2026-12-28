@@ -358,7 +358,7 @@ public static class PlanoEndpoints
                     ["motivo"] = "reimprimir",
                     ["etiquetas"] = cambios.Afectadas.OrderBy(a => a.Anterior, StringComparer.Ordinal).ToList(),
                     ["stock"] = conStock,
-                    ["fijas"] = sinFija.Select(a => new { a.Codigo, a.Talle, a.Color, ubicacion = tocadas.First(m => m.Ubicacion.Id == a.UbicacionFijaId).Ubicacion.Codigo }),
+                    ["fijas"] = sinFija.Select(a => new { a.Codigo, a.Nombre, a.Talle, a.Color, ubicacion = tocadas.First(m => m.Ubicacion.Id == a.UbicacionFijaId).Ubicacion.Codigo }),
                 });
         // Una ubicación que deja de existir no puede seguir siendo la fija de nadie.
         foreach (var a in sinFija) a.UbicacionFijaId = null;

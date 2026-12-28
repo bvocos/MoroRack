@@ -64,7 +64,7 @@ defineExpose({actualizar})
     <details>
       <summary>Buscar por producto, marca o categoría</summary>
       <form @submit.prevent="actualizar(0)">
-        <input v-model="producto" aria-label="Producto" placeholder="Código, barras o nombre">
+        <input v-model="producto" aria-label="Producto" placeholder="Nombre o código de barras">
         <select v-model="marca" aria-label="Marca" @change="actualizar(0)">
           <option value="">Todas las marcas</option>
           <option v-for="m in datos?.marcas" :key="m">{{m}}</option>
@@ -77,7 +77,7 @@ defineExpose({actualizar})
       </form>
       <div class="resultados">
         <button v-for="f in datos?.filas" :key="f.articulo.id" type="button" :disabled="bloqueado" @click="emitir('elegir',f.articulo); ($event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open')">
-          {{f.articulo.codigo}} · {{nombreCompleto(f.articulo)}}<br>
+          {{nombreCompleto(f.articulo)}}<br>
           <small>Ubicado {{verCantidad(f.ubicado)}} · Dux {{f.articulo.stockDux===null?'sin dato':verCantidad(f.articulo.stockDux)}}</small>
         </button>
       </div>
@@ -86,7 +86,7 @@ defineExpose({actualizar})
       <Button v-if="datos?.mas" text size="small" label="Siguiente" @click="actualizar(pagina+1)"/>
     </details>
     <details v-if="articulo && configurar">
-      <summary>Clasificar {{articulo.codigo}} en MoroRack</summary>
+      <summary>Clasificar {{nombreCompleto(articulo)}} en MoroRack</summary>
       <form @submit.prevent="guardar">
         <input v-model="fichaMarca" aria-label="Marca local" placeholder="Marca local" maxlength="100">
         <input v-model="fichaCategoria" aria-label="Categoría local" placeholder="Categoría local" maxlength="100">

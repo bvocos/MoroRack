@@ -15,10 +15,10 @@ import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import type { Documento } from '@/deposito/modelo'
 import {
-  cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, textoLocal, verCantidad,
+  cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nombreCompleto, nuevoIdLectura, textoLocal, verCantidad,
   type FichaUbicacion, type Lectura, type ResultadoLectura,
 } from '@/stock'
-import { accion, accionesLocal, hace, lineasVisibles, marcas, porResolver, sobraDelDeposito, textoEntrega, textoEnvioTienda, textoEstado, ubicacionesPendientes, type AccionLocal, type DetallePedido, type LineaDetalle } from '@/pedidos'
+import { accion, accionesLocal, hace, lineasVisibles, marcas, nombreLinea, porResolver, sobraDelDeposito, textoEntrega, textoEnvioTienda, textoEstado, ubicacionesPendientes, type AccionLocal, type DetallePedido, type LineaDetalle } from '@/pedidos'
 
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 
@@ -237,11 +237,11 @@ async function enviar(texto: string, rutaApi: string, cuerpo: Record<string, unk
   }
 }
 
-/** Qué cambió con la lectura, con el SKU y la variante del pedido (no el código de barras escaneado). */
+/** Qué cambió con la lectura, con el nombre y la variante del pedido (no el código de barras escaneado). */
 function resumenLectura(texto: string, cuerpo: Record<string, unknown>, antes: DetallePedido | null): string {
   const p = pedido.value!
   const previa = (id: string) => antes?.lineas.find(x => x.id === id)
-  const nombre = (l: LineaDetalle) => `${l.sku ?? l.nombre}${l.variante ? ` (${l.variante})` : ''}`
+  const nombre = (l: LineaDetalle) => nombreLinea(l)
   if (!('ubicacionId' in cuerpo)) {
     if (p.estado === 'Controlado') return 'Embalado y pendiente de despacho.'
     if(cuerpo.accion!=='leer' && cuerpo.accion!=='elegir') return 'Embalaje actualizado.'
@@ -293,7 +293,7 @@ async function devolver() {
     if (data.tipo !== 'ubicacion') { errorDevolucion.value = 'mensaje' in data ? data.mensaje : 'Eso no es una ubicación.'; return }
     const r = await conReintentos(() => http.post(`/pedidos/${id.value}/devoluciones`, { lineaId: l.id, ubicacionId: data.ubicacion.id, cantidad: n, idLectura: devolucion.value.idLectura }), esDeRed)
     pedido.value = r.data.pedido
-    aviso.value = { tipo: 'success', texto: `Devolviste ${verCantidad(n)} × ${l.sku ?? l.nombre} a ${data.ubicacion.codigo}.` }
+    aviso.value = { tipo: 'success', texto: `Devolviste ${verCantidad(n)} × ${nombreLinea(l)} a ${data.ubicacion.codigo}.` }
     devolviendo.value = null
   } catch (e) {
     errorDevolucion.value = mensajeError(e)
@@ -337,7 +337,7 @@ async function confirmarLocal() {
     const r = await conReintentos(() => http.post(`/pedidos/${id.value}/lineas/${d.linea.id}/local`,
       { cantidad: n, idLectura: d.idLectura, volver: d.modo !== 'sale' }), esDeRed)
     pedido.value = r.data.pedido
-    const nombre = d.linea.sku ?? d.linea.nombre
+    const nombre = nombreLinea(d.linea)
     const texto = d.modo === 'sale' ? `Salió del local ${verCantidad(n)} × ${nombre}.`
       : d.modo === 'volver' ? `Volvió al local ${verCantidad(n)} × ${nombre}.` : `Se deshizo la salida del local de ${verCantidad(n)} × ${nombre}.`
     aviso.value = r.data.aviso ? { tipo: 'warn', texto: `${texto} ${r.data.aviso}` } : { tipo: 'success', texto }
@@ -425,8 +425,8 @@ const estadoLinea = (l: LineaDetalle) =>
   <p v-if="!pedidoId" class="volver"><RouterLink to="/pedidos">← Pedidos</RouterLink></p>
   <Dialog :visible="!!manual" modal header="Confirmar retiro manual" @update:visible="manual=null" :style="{width:'26rem',maxWidth:'95vw'}">
     <form v-if="manual?.articulo" class="manual" @submit.prevent="confirmarManual">
-      <strong>#{{pedido?.numero}} · {{manual.articulo.codigo}} · {{manual.articulo.nombre}}</strong>
-      <span>{{[manual.articulo.talle,manual.articulo.color,manual.variante].filter(Boolean).join(' · ')}}</span>
+      <strong>#{{pedido?.numero}} · {{nombreCompleto(manual.articulo)}}</strong>
+      <span v-if="manual.variante">{{manual.variante}}</span>
       <select v-model="origenManual" required aria-label="Ubicación de retiro">
         <option value="">Elegí ubicación</option>
         <option v-for="u in manual.ubicaciones" :key="u.ubicacion.id" :value="u.ubicacion.id" :disabled="!u.disponible">{{u.ubicacion.codigo}} · {{verCantidad(u.disponible??0)}} disponibles</option>
@@ -437,7 +437,7 @@ const estadoLinea = (l: LineaDetalle) =>
   </Dialog>
   <Dialog :visible="!!incidencia" modal header="Informar faltante" @update:visible="incidencia=null" :style="{width:'26rem',maxWidth:'95vw'}">
     <form v-if="incidencia" class="manual" @submit.prevent="informarFaltante">
-      <strong>#{{pedido?.numero}} · {{incidencia.sku}} · {{incidencia.variante}} · Pendiente {{verCantidad(incidencia.falta)}}</strong>
+      <strong>#{{pedido?.numero}} · {{nombreLinea(incidencia)}} · Pendiente {{verCantidad(incidencia.falta)}}</strong>
       <textarea v-model="notaFalta" maxlength="300" placeholder="Ubicación, cantidad faltante y motivo" required/>
       <Button type="submit" label="Registrar sin descontar stock" :disabled="!notaFalta.trim()"/>
     </form>
@@ -521,7 +521,7 @@ const estadoLinea = (l: LineaDetalle) =>
       <Message v-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
       <div v-if="variantes" class="variantes" data-prueba="elegir-variante">
         <Button v-for="o in variantes.opciones" :key="o.lineaId" severity="secondary" :data-linea="o.lineaId" :disabled="enControl"
-          :label="[o.sku, o.talle && `Talle ${o.talle}`, o.color].filter(Boolean).join(' · ') + ` (faltan ${verCantidad(o.falta)})`" @click="elegirVariante(o)" />
+          :label="([o.talle && `Talle ${o.talle}`, o.color].filter(Boolean).join(' · ') || o.variante || o.nombre) + ` (faltan ${verCantidad(o.falta)})`" @click="elegirVariante(o)" />
         <Button label="No es ninguna" severity="secondary" text @click="noEsNinguna" />
       </div>
       <div v-if="sinRespuesta" class="acciones">
@@ -548,12 +548,11 @@ const estadoLinea = (l: LineaDetalle) =>
     <ul class="lineas">
       <li v-for="l in lineas" :key="l.id" :class="{ completa: l.falta === 0 && l.requerido > 0, fuera: !l.vigente }" :data-sku="l.sku ?? ''">
         <div class="producto">
-          <strong>{{ l.sku ?? 'Sin SKU' }}</strong>
-          <span>{{ l.nombre }}</span>
+          <strong>{{ l.nombre }}</strong>
           <small v-if="l.variante">{{ l.variante }}</small>
           <small v-if="!l.vigente">Ya no está en el pedido.</small>
           <span v-if="estadoLinea(l)" class="estado"><Tag :severity="estadoLinea(l)!.tipo" :value="estadoLinea(l)!.texto" /> <small v-if="l.motivo">{{ l.motivo }}</small></span>
-          <span v-if="l.articulo" class="ayuda">Dux: {{ l.articulo.codigo }} {{ [l.articulo.talle, l.articulo.color].filter(Boolean).join(' ') }}</span>
+          <span v-if="l.articulo" class="ayuda">Dux: {{ nombreCompleto(l.articulo) }}</span>
           <small v-if="l.faltante">Faltante informado · {{l.faltante}}</small>
           <small v-if="l.requerido>0 && !pedido.cancelado && !pedido.salioSinRegistrar && pedido.estado!=='Despachado'">
             Reservado {{verCantidad(reservado(l))}} · Por extraer {{verCantidad(l.falta)}} · Extraído pendiente de despacho {{verCantidad(Math.min(l.requerido,l.retirado))}}
@@ -594,7 +593,7 @@ const estadoLinea = (l: LineaDetalle) =>
   <Dialog :visible="!!delLocal" modal :header="delLocal ? titulosLocal[delLocal.modo] : ''" :style="{ width: '26rem', maxWidth: '96vw' }" @update:visible="delLocal = null">
     <form v-if="delLocal && lineaLocal" class="formulario" data-prueba="dialogo-local" @submit.prevent="confirmarLocal">
       <p class="ayuda">
-        {{ [lineaLocal.sku, lineaLocal.variante].filter(Boolean).join(' ') }}:
+        {{ nombreLinea(lineaLocal) }}:
         <template v-if="delLocal.modo === 'sale'">faltan {{ verCantidad(lineaLocal.falta) }}. {{ textoLocal(lineaLocal.local) }}. No se descuenta de ninguna ubicación del depósito.</template>
         <template v-else-if="delLocal.modo === 'volver'">sobran {{ verCantidad(lineaLocal.sobra) }}. Confirmá que volvió al local.</template>
         <template v-else>salieron {{ verCantidad(lineaLocal.delLocal ?? 0) }} del local. Se puede deshacer porque todavía no se controló.</template>
@@ -610,7 +609,7 @@ const estadoLinea = (l: LineaDetalle) =>
 
   <Dialog :visible="!!devolviendo" modal header="Devolver a una ubicación" :style="{ width: '26rem', maxWidth: '96vw' }" @update:visible="devolviendo = null">
     <form v-if="devolviendo" class="formulario" @submit.prevent="devolver">
-      <p class="ayuda">{{ devolviendo.sku }} {{ devolviendo.variante }}: sobran {{ verCantidad(sobraDelDeposito(devolviendo)) }} del depósito.</p>
+      <p class="ayuda">{{ nombreLinea(devolviendo) }}: sobran {{ verCantidad(sobraDelDeposito(devolviendo)) }} del depósito.</p>
       <div class="campo">
         <label for="d-ubicacion">Ubicación</label>
         <InputText id="d-ubicacion" v-model="devolucion.ubicacion" autocomplete="off" autocapitalize="characters" required fluid autofocus />

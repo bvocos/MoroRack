@@ -24,6 +24,9 @@ interface Articulo {
 
 const buscar = ref('')
 const conStock = ref(true)
+const sinBarras = ref(false)
+/** Los que tienen stock y no tienen código de barras: hay que completarlos en Dux. */
+const sinBarrasConStock = ref<number | null>(null)
 const articulos = ref<Articulo[]>([])
 const total = ref(0)
 const porPagina = ref(50)
@@ -44,11 +47,12 @@ async function cargar(desde = 0) {
   const mio = ++pedido
   try {
     const { data } = await http.get('/productos', {
-      params: { buscar: buscar.value.trim() || undefined, conStock: conStock.value, pagina: desde / porPagina.value + 1 },
+      params: { buscar: buscar.value.trim() || undefined, conStock: conStock.value, sinBarras: sinBarras.value || undefined, pagina: desde / porPagina.value + 1 },
     })
     if (mio !== pedido) return
     articulos.value = data.articulos
     total.value = data.total
+    sinBarrasConStock.value = data.sinBarrasConStock
     porPagina.value = data.porPagina
     primero.value = desde
     error.value = ''
@@ -74,7 +78,7 @@ watch(buscar, () => {
   window.clearTimeout(espera)
   espera = window.setTimeout(() => cargar(), 350)
 })
-watch(conStock, () => cargar())
+watch([conStock, sinBarras], () => cargar())
 
 async function buscarYa() {
   await cargar()
@@ -105,10 +109,12 @@ onBeforeUnmount(() => { window.clearTimeout(espera); window.clearTimeout(sondeo)
   <form class="buscador" role="search" @submit.prevent="buscarYa">
     <div class="campo">
       <label for="p-buscar">Buscar o escanear</label>
-      <InputText id="p-buscar" ref="campo" v-model="buscar" type="search" placeholder="Nombre, SKU o código de barras" autocomplete="off" autocapitalize="none" enterkeyhint="search" autofocus fluid />
+      <InputText id="p-buscar" ref="campo" v-model="buscar" type="search" placeholder="Nombre o código de barras" autocomplete="off" autocapitalize="none" enterkeyhint="search" autofocus fluid />
     </div>
     <label class="tilde"><Checkbox v-model="conStock" binary /> Sólo con stock</label>
+    <label class="tilde" data-prueba="sin-barras"><Checkbox v-model="sinBarras" binary /> Sin código de barras<template v-if="sinBarrasConStock !== null"> ({{ cantidad(sinBarrasConStock) }} con stock)</template></label>
   </form>
+  <p v-if="sinBarras" class="nota">Completales el código de barras en Dux: así se encuentran con la pistola.</p>
 
   <Message v-if="error" severity="error">{{ error }}</Message>
   <p v-else-if="cargando" class="nota">Cargando…</p>
@@ -124,7 +130,7 @@ onBeforeUnmount(() => { window.clearTimeout(espera); window.clearTimeout(sondeo)
           <strong>{{ a.nombre }}</strong>
           <span v-if="a.talle || a.color" class="variante">{{ [a.talle && `Talle ${a.talle}`, a.color].filter(Boolean).join(', ') }}</span>
           <RouterLink v-if="sesion.puede('stock.ver')" :to="{ path: '/stock', query: { articulo: a.id } }" class="donde">Dónde está</RouterLink>
-          <small>SKU {{ a.codigo }}<template v-if="a.codigosBarra.length">, barras {{ a.codigosBarra.join(' / ') }}</template><template v-else>, sin código de barras</template></small>
+          <small><template v-if="a.codigosBarra.length">Código de barras {{ a.codigosBarra.join(' / ') }}</template><template v-else>Sin código de barras</template></small>
         </div>
         <div class="stock" :class="{ cero: (a.stock ?? 0) <= 0 }">
           <b>{{ a.stock === null ? 'Sin dato' : cantidad(a.stock) }}</b>

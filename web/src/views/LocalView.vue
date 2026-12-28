@@ -4,7 +4,7 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
 import { http, mensajeError } from '@/shared/api/httpClient'
-import { textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal } from '@/stock'
+import { barrasMasChico, textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal } from '@/stock'
 
 /**
  * La sección «Local»: los productos marcados «en el local». LOCAL no es una ubicación del plano: lo que hay ahí se calcula con
@@ -65,7 +65,7 @@ const fecha = (valor: string | null) => valor ? new Date(valor).toLocaleDateStri
   </dl>
 
   <div class="filtros">
-    <InputText v-model="buscar" placeholder="Buscar por nombre, SKU o código de barras" autocomplete="off" aria-label="Buscar en el local" data-prueba="buscar-local" />
+    <InputText v-model="buscar" placeholder="Buscar por nombre o código de barras" autocomplete="off" aria-label="Buscar en el local" data-prueba="buscar-local" />
     <select v-model="marca" aria-label="Marca" data-prueba="marca-local">
       <option value="">Todas las marcas</option>
       <option v-for="m in datos?.marcas ?? []" :key="m" :value="m">{{ m }}</option>
@@ -84,7 +84,7 @@ const fecha = (valor: string | null) => valor ? new Date(valor).toLocaleDateStri
     <li v-for="f in datos.filas" :key="f.articulo.id" data-prueba="fila-local" :data-codigo="f.articulo.codigo">
       <div class="producto">
         <RouterLink :to="{ path: '/stock', query: { articulo: f.articulo.id } }"><strong>{{ f.articulo.nombre }}</strong></RouterLink>
-        <small>{{ [f.articulo.codigo, variante(f.articulo), f.articulo.marcaLocal, f.articulo.categoriaLocal].filter(Boolean).join(' · ') }}</small>
+        <small>{{ [variante(f.articulo), barrasMasChico(f.articulo.codigosBarra), f.articulo.marcaLocal, f.articulo.categoriaLocal].filter(Boolean).join(' · ') }}</small>
         <small>En el local desde {{ fecha(f.desde) }}</small>
       </div>
       <div class="cantidad" data-prueba="cantidad-local">{{ textoLocal(f.local) }}</div>

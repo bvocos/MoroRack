@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { abrirPlano, apiDe, aviso, carga, destino, escanear, filaDe, frente, irAStock, lugarDelFrente, saldo, selector, tocarEn3D, vistaDelPlano } from './ayudas'
 import { LUGARES } from './plano'
+import { visible } from './nombres'
 
 /**
  * La carga inicial en computadora, tablet y celular: elegir tocando el 3D y guardar desde la lista. Cada pantalla guarda su
@@ -26,12 +27,12 @@ test('elegir en el 3D y guardar desde «Falta ubicar», sin que la pantalla se d
   await expect(destino(page)).toHaveText(LUGAR[pantalla]!)
 
   await escanear(page, BARRAS[pantalla]!)
-  await expect(aviso(page)).toContainText(`Guardaste 1 × TOALLA ${pantalla}.`)
+  await expect(aviso(page)).toContainText(`Guardaste 1 × ${visible('TOALLA', { color: pantalla })}.`)
 
   await carga(page).locator('#c-filtro').fill(`toalla ${pantalla}`)
   const fila = filaDe(page, 'TOALLA')
   await fila.getByRole('button', { name: 'Guardar 4' }).click()
-  await expect(aviso(page)).toContainText(`Guardaste 4 × TOALLA ${pantalla}. En ${LUGAR[pantalla]} quedan`)
+  await expect(aviso(page)).toContainText(`Guardaste 4 × ${visible('TOALLA', { color: pantalla })}. En ${LUGAR[pantalla]} quedan`)
   await expect(fila).toHaveCount(0)
   expect(await saldo(await apiDe('armador'), LUGAR[pantalla]!, BARRAS[pantalla]!)).toBe(5)
 

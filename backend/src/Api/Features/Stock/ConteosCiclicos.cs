@@ -8,7 +8,7 @@ namespace Api.Features.Stock;
 
 public static partial class StockEndpoints
 {
-    private static string Rotulo(Articulo a) => $"{a.Codigo} {a.Talle} {a.Color} · {a.Nombre}".Trim();
+    private static string Rotulo(Articulo a) => a.Visible();
 
     private static void NuevoConteo(AppDbContext db,JornadaCiclica j,Guid ubicacion,string lugar,Articulo? a,decimal saldo,bool revisar)
     {

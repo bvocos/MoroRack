@@ -6,7 +6,7 @@ import { tipoDe } from '@/deposito/mobiliario'
 import { armarFrente, type Lugar } from '@/frente'
 import { http } from '@/shared/api/httpClient'
 import { verCantidad } from '@/stock'
-import { paradasDelPedido, type DetallePedido, type Parada } from '@/pedidos'
+import { nombreLinea, paradasDelPedido, type DetallePedido, type Parada } from '@/pedidos'
 
 /**
  * Dónde está cada producto del pedido, antes de tomarlo y mientras se arma: el depósito visto desde arriba con los muebles
@@ -126,7 +126,7 @@ function tocarPieza(id: string | null) {
   else emit('reenfocar')
 }
 
-const nombre = (p: Parada) => [p.linea.sku ?? p.linea.nombre, p.linea.variante].filter(Boolean).join(' · ')
+const nombre = (p: Parada) => nombreLinea(p.linea)
 </script>
 
 <template>
