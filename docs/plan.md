@@ -199,7 +199,7 @@ Pedidos que quedaban trabados en «Por preparar» porque en Tienda Nube ya figur
 - **Base:** una migración que sólo agrega (`EstadosTiendaNube`): `Pedidos.EstadoDesde`, `Pedidos.EnvioTiendaDesde` (se completa para los que ya estaban) y `RevisionesTiendaNube.RelecturaEn`.
 - **Pruebas:** xUnit (embalado se arma, despachado sin stock se cierra solo, con stock falta registrar y se cierra sin descontar con la comparación antes y después, registrar la ubicación, trabado de antes que se destraba con la relectura y no se relee dentro de la hora, revisión cada 2 minutos y mínimo, «Actualizar ahora» con permisos y sin consultar dos veces) y Playwright (`tiendanube-estados.spec.ts` en computadora y `dispositivos-estados.spec.ts` en computadora, tablet y celular).
 
-### Minimapa al preparar un pedido (rama `pedidos-minimapa`; en revisión)
+### Minimapa al preparar un pedido (rama `pedidos-minimapa`; unido a develop el 28/12, PR #21)
 
 Al abrir un pedido, incluso antes de tomarlo, se ve dónde está cada producto (`MinimapaPedido.vue`).
 
@@ -209,6 +209,17 @@ Al abrir un pedido, incluso antes de tomarlo, se ve dónde está cada producto (
 - **La pistola manda:** los botones del mapa no toman el foco y el campo de lectura sigue arriba; en el celular el mapa va debajo y no lo tapa. El 3D sigue en su botón.
 - **Permiso:** `GET /api/stock/lugares` (el frente de cada mueble) pasa de `stock.mover` a `stock.ver`, porque quien arma o consulta también lo necesita. No cambia nada más.
 - **Pruebas:** vitest (orden de las paradas) y Playwright (`dispositivos-minimapa.spec.ts` en computadora, tablet y celular: orden, frente marcado, foco y campo sin tapar).
+
+### El local, fácil de usar (rama `stock-local`; en revisión)
+
+Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se calcula con Dux. Esto lo hace fácil de usar (`LocalStock.cs`, `LocalView.vue`).
+
+- **Guardar en el LOCAL:** en Stock > Guardar, un botón grande «LOCAL» como destino. Se elige una vez y cada producto escaneado queda marcado «en el local», sin pedir ubicación ni cantidad (`POST /api/stock/local/marcar`). Va por la misma cola de lecturas; un reintento con el mismo identificador no se registra dos veces. «Guardados en el local» tiene Deshacer (`POST /api/stock/local/deshacer`): quita la marca sólo si la puso esa lectura y nadie la cambió después. Escanear una ubicación vuelve a guardar en el depósito.
+- **Pasar al local** desde una ubicación (en la consulta del producto o de la ubicación), con cantidad: en una sola operación retira del depósito (un movimiento «Retirar», nota «Pasó al local») y marca Local (`POST /api/stock/local/pasar`). Si se corta el wifi, se reintenta con el mismo identificador y no se retira dos veces. Lo contrario es guardar en el depósito: si después de guardar ya no queda ninguno en el local según Dux, se ofrece quitar la marca.
+- **Sección «Local»** en el menú (`/local`, `stock.ver`; `GET /api/stock/local`): los productos marcados, la cantidad según Dux, si también hay en el depósito y dónde, y desde cuándo. Con búsqueda (texto o código de barras), marca, categoría y «también en el depósito» / «sólo en el local».
+- **«Falta ubicar» hasta N unidades:** filtro `hasta` en la carga inicial y «Elegir los de la página», para revisar y mandar al local de a varios los que tienen pocas.
+- **Base:** una migración que sólo agrega (`LocalDesde`): `Articulos.EnLocalDesde`, completada desde la auditoría para los que ya estaban marcados.
+- **Pruebas:** xUnit (marcar de corrido con reintentos y Deshacer, pasar al local con dos reintentos a la vez, la sección con filtros, «hasta N») y Playwright (`dispositivos-local.spec.ts` en computadora, tablet y celular, con un corte de wifi en «Pasar al local»).
 
 ### Fase 6. Recepción y cuarentena
 

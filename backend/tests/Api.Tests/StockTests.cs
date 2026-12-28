@@ -1295,4 +1295,157 @@ public sealed class StockTests : IAsyncLifetime
             .Where(a => a.Entidad == "Articulo" && a.EntidadId == articulos["PELOTAS"].ToString()).ToListAsync();
         Assert.Contains(auditoria, a => a.DetalleJson!.Contains("NoSeGuarda") && a.Usuario == "encargado-nsg");
     }
+
+    // ——— Local hecho fácil ———
+
+    private Task<HttpResponseMessage> AlLocal(HttpClient c, string articulo, Guid lectura) =>
+        c.PostAsJsonAsync("/api/stock/local/marcar", new { articuloId = articulos[articulo], idLectura = lectura });
+
+    private Task<HttpResponseMessage> PasarAlLocal(HttpClient c, string articulo, string desde, decimal cantidad, Guid lectura) =>
+        c.PostAsJsonAsync("/api/stock/local/pasar", new { articuloId = articulos[articulo], ubicacionId = lugares[desde], cantidad, idLectura = lectura });
+
+    private async Task<Articulo> EnLaBase(string articulo)
+    {
+        await using var alcance = api.Services.CreateAsyncScope();
+        return await alcance.ServiceProvider.GetRequiredService<AppDbContext>().Articulos.AsNoTracking().SingleAsync(a => a.Id == articulos[articulo]);
+    }
+
+    [Fact]
+    public async Task Guardar_en_el_LOCAL_marca_muchos_seguidos_sin_cantidad_con_Deshacer_y_reintentos()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador-al-local", "armador");
+        var consulta = await Persona("consulta-al-local", "consulta");
+        Assert.Equal(HttpStatusCode.Forbidden, (await AlLocal(consulta, "PELOTAS", Guid.NewGuid())).StatusCode);
+
+        // Se escanean varios seguidos: quedan marcados, sin ubicación ni cantidad, y con la fecha.
+        var lecturas = new Dictionary<string, Guid> { ["PELOTAS"] = Guid.NewGuid(), ["ULTRA102"] = Guid.NewGuid(), ["JO002-42"] = Guid.NewGuid() };
+        foreach (var (clave, lectura) in lecturas)
+        {
+            var r = await Cuerpo(await AlLocal(armador, clave, lectura));
+            Assert.False(r.GetProperty("repetido").GetBoolean());
+            Assert.False(r.GetProperty("yaEstaba").GetBoolean());
+            Assert.True(r.GetProperty("vista").GetProperty("articulo").GetProperty("enLocal").GetBoolean());
+        }
+        Assert.NotNull((await EnLaBase("PELOTAS")).EnLocalDesde);
+        await using (var alcance = api.Services.CreateAsyncScope())
+            Assert.Equal(0, await alcance.ServiceProvider.GetRequiredService<AppDbContext>().Movimientos.CountAsync());
+
+        // Un corte: el reintento con la misma lectura contesta lo mismo y no se registra dos veces.
+        var otra = await Cuerpo(await AlLocal(armador, "PELOTAS", lecturas["PELOTAS"]));
+        Assert.True(otra.GetProperty("repetido").GetBoolean());
+        Assert.Equal("lecturaRepetida", await Motivo(await AlLocal(armador, "ULTRA102", lecturas["PELOTAS"])));
+        // Volver a escanear uno marcado no cambia nada, y su Deshacer no le quita la marca.
+        var yaEstaba = Guid.NewGuid();
+        Assert.True((await Cuerpo(await AlLocal(armador, "PELOTAS", yaEstaba))).GetProperty("yaEstaba").GetBoolean());
+        Assert.False((await Cuerpo(await armador.PostAsJsonAsync("/api/stock/local/deshacer", new { idLectura = yaEstaba }))).GetProperty("quitada").GetBoolean());
+        Assert.True((await EnLaBase("PELOTAS")).EnLocal);
+
+        // Deshacer quita la marca que puso esa lectura, una sola vez.
+        var deshacer = new { idLectura = lecturas["ULTRA102"] };
+        Assert.True((await Cuerpo(await armador.PostAsJsonAsync("/api/stock/local/deshacer", deshacer))).GetProperty("quitada").GetBoolean());
+        Assert.True((await Cuerpo(await armador.PostAsJsonAsync("/api/stock/local/deshacer", deshacer))).GetProperty("repetido").GetBoolean());
+        var ultra = await EnLaBase("ULTRA102");
+        Assert.False(ultra.EnLocal);
+        Assert.Null(ultra.EnLocalDesde);
+
+        // Si alguien cambió la marca después, Deshacer no la toca.
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["JO002-42"] }, enLocal = false });
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["JO002-42"] }, enLocal = true });
+        Assert.False((await Cuerpo(await armador.PostAsJsonAsync("/api/stock/local/deshacer", new { idLectura = lecturas["JO002-42"] }))).GetProperty("quitada").GetBoolean());
+        Assert.True((await EnLaBase("JO002-42")).EnLocal);
+
+        // Lo que no se guarda no es del local.
+        await admin.PutAsJsonAsync($"/api/stock/articulos/{articulos["JO002-41.5"]}/configuracion", new { ubicacionFijaId = (Guid?)null, noSeGuarda = true });
+        Assert.Equal("noSeGuarda", await Motivo(await AlLocal(armador, "JO002-41.5", Guid.NewGuid())));
+        Assert.Equal(HttpStatusCode.NotFound, (await armador.PostAsJsonAsync("/api/stock/local/deshacer", new { idLectura = Guid.NewGuid() })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Pasar_al_local_retira_y_marca_en_una_operacion_y_un_corte_de_wifi_no_retira_dos_veces()
+    {
+        if (!datos.Disponible) return;
+        var armador = await Persona("armador-pasar", "armador");
+        await MoverBien(admin, "PELOTAS", 5, null, "P01-E01-N01");
+        Assert.Equal(5m, (await Producto("PELOTAS")).GetProperty("falta").GetDecimal());
+
+        var lectura = Guid.NewGuid();
+        var primera = await PasarAlLocal(armador, "PELOTAS", "P01-E01-N01", 2, lectura);
+        Assert.True(primera.IsSuccessStatusCode, await primera.Content.ReadAsStringAsync());
+        var cuerpo = await Cuerpo(primera);
+        Assert.Equal(3m, cuerpo.GetProperty("quedan").GetDecimal());
+        // Dux 10, ubicado 3: en el local hay 7 y no falta ubicar nada.
+        Assert.Equal(7m, cuerpo.GetProperty("vista").GetProperty("local").GetProperty("cantidad").GetDecimal());
+        Assert.Equal(3m, await Saldo("P01-E01-N01", "PELOTAS"));
+        Assert.Equal(0m, (await Producto("PELOTAS")).GetProperty("falta").GetDecimal());
+
+        // La respuesta se perdió por el wifi: dos reintentos a la vez con la misma lectura no retiran de nuevo.
+        var reintentos = await Task.WhenAll(PasarAlLocal(armador, "PELOTAS", "P01-E01-N01", 2, lectura), PasarAlLocal(armador, "PELOTAS", "P01-E01-N01", 2, lectura));
+        foreach (var r in reintentos)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            Assert.True((await Cuerpo(r)).GetProperty("repetido").GetBoolean());
+        }
+        Assert.Equal(3m, await Saldo("P01-E01-N01", "PELOTAS"));
+        Assert.Equal("lecturaRepetida", await Motivo(await PasarAlLocal(armador, "PELOTAS", "P01-E01-N01", 1, lectura)));
+
+        // No se pasa más de lo que hay, ni nada si no hay; el saldo sigue siendo la suma de los movimientos.
+        Assert.Equal(HttpStatusCode.Conflict, (await PasarAlLocal(armador, "PELOTAS", "P01-E01-N01", 4, Guid.NewGuid())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await PasarAlLocal(armador, "ULTRA102", "P01-E01-N01", 1, Guid.NewGuid())).StatusCode);
+        Assert.False((await EnLaBase("ULTRA102")).EnLocal);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PasarAlLocal(armador, "PELOTAS", "P01-E01-N01", 0, Guid.NewGuid())).StatusCode);
+        await using var alcance = api.Services.CreateAsyncScope();
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        var movimiento = await db.Movimientos.AsNoTracking().SingleAsync(m => m.IdLectura == lectura);
+        Assert.Equal((2m, (Guid?)null, "Pasó al local"), (movimiento.Cantidad, movimiento.HaciaId, movimiento.Nota));
+        Assert.Equal(1, await db.RegistrosAuditoria.CountAsync(r => r.Accion == Api.Features.Stock.LocalStock.Pasado && r.DetalleJson.Contains(lectura.ToString())));
+    }
+
+    [Fact]
+    public async Task La_seccion_Local_muestra_lo_de_Dux_lo_del_deposito_y_desde_cuando_con_filtros()
+    {
+        if (!datos.Disponible) return;
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Articulos.Where(a => a.Id == articulos["PELOTAS"]).ExecuteUpdateAsync(s => s.SetProperty(a => a.MarcaLocal, "Head").SetProperty(a => a.CategoriaLocal, "Pelotas"));
+            await db.Articulos.Where(a => a.Id == articulos["ULTRA102"]).ExecuteUpdateAsync(s => s.SetProperty(a => a.MarcaLocal, "Bullpadel").SetProperty(a => a.CategoriaLocal, "Paletas"));
+        }
+        await MoverBien(admin, "PELOTAS", 4, null, "P01-E01-N01");
+        await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 1, Guid.NewGuid());
+        await AlLocal(admin, "ULTRA102", Guid.NewGuid());
+        var consulta = await Persona("consulta-seccion", "consulta");
+
+        var todo = await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local");
+        Assert.Equal(2, todo.GetProperty("total").GetInt32());
+        Assert.Equal(["Bullpadel", "Head"], todo.GetProperty("marcas").EnumerateArray().Select(m => m.GetString()!));
+        var pelotas = todo.GetProperty("filas").EnumerateArray().Single(f => f.GetProperty("articulo").GetProperty("codigo").GetString() == "PEL-3");
+        Assert.Equal(7m, pelotas.GetProperty("local").GetProperty("cantidad").GetDecimal());
+        Assert.Equal(3m, pelotas.GetProperty("ubicado").GetDecimal());
+        Assert.Equal(("P01-E01-N01", 3m), (pelotas.GetProperty("ubicaciones")[0].GetProperty("codigo").GetString(), pelotas.GetProperty("ubicaciones")[0].GetProperty("cantidad").GetDecimal()));
+        Assert.True(pelotas.GetProperty("desde").GetDateTimeOffset() > DateTimeOffset.UtcNow.AddMinutes(-5));
+
+        Assert.Equal("PEL-3", (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local?deposito=con")).GetProperty("filas")[0].GetProperty("articulo").GetProperty("codigo").GetString());
+        Assert.Equal("ULTRA102", (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local?deposito=sin")).GetProperty("filas")[0].GetProperty("articulo").GetProperty("codigo").GetString());
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local?marca=Bullpadel")).GetProperty("total").GetInt32());
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local?categoria=Pelotas")).GetProperty("total").GetInt32());
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local?buscar=779000001021")).GetProperty("total").GetInt32());
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/local?buscar=ultra")).GetProperty("total").GetInt32());
+    }
+
+    [Fact]
+    public async Task Falta_ubicar_filtra_los_que_tienen_hasta_N_unidades()
+    {
+        if (!datos.Disponible) return;
+        await Dux("PELOTAS", 2);
+        await Dux("ULTRA102", 3);
+        // JO002-41.5 y JO002-42 tienen 10.
+        var pocos = await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?hasta=3&porPagina=100");
+        Assert.Equal(["PEL-3", "ULTRA102"], pocos.GetProperty("articulos").EnumerateArray().Select(a => a.GetProperty("articulo").GetProperty("codigo").GetString()!).Order());
+        Assert.Equal(1, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?hasta=2")).GetProperty("total").GetInt32());
+        Assert.Equal(4, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga")).GetProperty("total").GetInt32());
+        // Lo que falta, no lo que hay: con 1 ubicado, ULTRA102 entra en «hasta 2».
+        await MoverBien(admin, "ULTRA102", 1, null, "P01-E01-N01");
+        Assert.Equal(2, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?hasta=2")).GetProperty("total").GetInt32());
+    }
 }
