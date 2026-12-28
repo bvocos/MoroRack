@@ -85,7 +85,8 @@ test('se canceló después de salir del local: se confirma que volvió al local'
 })
 
 test('salió sin registrar: se dice que salió del local y, al marcar lo demás «No sale del depósito», queda despachado', async ({ browser, page }) => {
-  const pedido: PedidoTn = { id: 910503, numero: 503, productos: [delLocal(1), { sku: 'REGALO-SL', nombre: 'Regalo sin código', cantidad: 1 }] }
+  // El regalo viene sin SKU: no se sabe de dónde salió y lo decide una persona (con un código sin stock ubicado se cerraría solo).
+  const pedido: PedidoTn = { id: 910503, numero: 503, productos: [delLocal(1), { sku: null, nombre: 'Regalo sin código', cantidad: 1 }] }
   const id = await llega(pedido)
   await enLaTienda({ ...pedido, envio: 'shipped' })
   await revisar()
@@ -98,7 +99,7 @@ test('salió sin registrar: se dice que salió del local y, al marcar lo demás 
 
   const { contexto, page: encargado } = await como(browser, 'encargado')
   await abrirPedido(encargado, id)
-  await linea(encargado, 'REGALO-SL').getByRole('button', { name: 'Elegir artículo' }).click()
+  await encargado.locator('.lineas li').filter({ hasText: 'Regalo sin código' }).getByRole('button', { name: 'Elegir artículo' }).click()
   await encargado.getByRole('dialog').getByRole('button', { name: 'No sale del depósito' }).click()
   await expect(encargado.locator('[data-prueba="estado"]')).toHaveText('Despachado')
   await expect(encargado.locator('.historia')).toContainText('Armado por armador')
