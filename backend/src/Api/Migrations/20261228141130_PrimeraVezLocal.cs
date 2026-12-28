@@ -33,13 +33,16 @@ namespace Api.Migrations
                 SELECT m."EntidadId", min(m."FechaHora") AS "Primera", max(m."FechaHora") AS "Ultima"
                 FROM "RegistrosAuditoria" m
                 WHERE m."Entidad" = 'Articulo' AND m."Accion" IN ('Cambio', 'Guardado en el local', 'Pasó al local')
-                  AND m."DetalleJson" LIKE '%"EnLocal"%' AND m."DetalleJson" LIKE '%"ahora":true%'
+                  AND m."DetalleJson" LIKE '%"EnLocal"%' AND m."DetalleJson" LIKE '%"ahora":true%' AND m."DetalleJson" NOT LIKE '%"yaEstaba":true%'
                   -- Una lectura de «Guardar en el LOCAL» deshecha fue un error: no cuenta.
-                  AND NOT EXISTS (
+                  AND NOT (m."Accion" = 'Guardado en el local' AND EXISTS (
                       SELECT 1 FROM "RegistrosAuditoria" d
                       WHERE d."Entidad" = 'Articulo' AND d."EntidadId" = m."EntidadId" AND d."Accion" = 'Deshecho: guardado en el local'
-                        AND d."DetalleJson" LIKE '%"quitada":true%' AND m."Accion" = 'Guardado en el local'
-                        AND position(substring(m."DetalleJson" from '"idLectura":"[0-9a-fA-F-]+"') in d."DetalleJson") > 0)
+                        AND position(substring(m."DetalleJson" from '"idLectura":"[0-9a-fA-F-]+"') in d."DetalleJson") > 0))
+                  -- Un «Pasar al local» cuyo retiro se deshizo tampoco cuenta.
+                  AND NOT (m."Accion" = 'Pasó al local' AND EXISTS (
+                      SELECT 1 FROM "Movimientos" mo JOIN "Movimientos" dd ON dd."DeshaceId" = mo."Id"
+                      WHERE mo."IdLectura" IS NOT NULL AND position('"idLectura":"' || mo."IdLectura"::text || '"' in m."DetalleJson") > 0))
                 GROUP BY m."EntidadId"
             ) r
             WHERE a."Id"::text = r."EntidadId";

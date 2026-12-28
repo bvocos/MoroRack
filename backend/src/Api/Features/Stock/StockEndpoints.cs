@@ -342,8 +342,14 @@ public static partial class StockEndpoints
         var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, null, ct,
             original.LineaPedidoId);
         if (resultado.Error is not null) return resultado.Error;
+        // Deshacer «Pasar al local» deshace las dos cosas: el retiro y, si la puso ese pase, la marca.
+        var quitada = original.IdLectura is { } lectura && original.Nota == LocalStock.Pasado
+            ? await LocalStock.DeshacerPase(db, persona, articulo, lectura, ct) : null;
         await transaccion.CommitAsync(ct);
-        return Results.Ok(resultado.Respuesta);
+        if (quitada is null) return Results.Ok(resultado.Respuesta);
+        var respuesta = JsonSerializer.SerializeToNode(resultado.Respuesta, JsonSerializerOptions.Web)!.AsObject();
+        respuesta["paseAlLocal"] = new System.Text.Json.Nodes.JsonObject { ["quitada"] = quitada.Value };
+        return Results.Ok(respuesta);
     }
 
     internal sealed record Resultado(IResult? Error, object? Respuesta);
@@ -424,7 +430,7 @@ public static partial class StockEndpoints
         var cambiados = 0;
         foreach (var a in articulos.Except(omitidos).Where(a => a.EnLocal != p.EnLocal))
         {
-            if (p.EnLocal) LocalStock.Poner(a);
+            if (p.EnLocal) LocalStock.Poner(a, ahora);
             else (a.EnLocal, a.EnLocalDesde) = (false, null);
             cambiados++;
             // El artículo no es una Entidad (lo escribe la sincronización): el cambio se registra a mano.
