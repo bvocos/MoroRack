@@ -89,6 +89,11 @@ public sealed class ClienteTiendaNube(HttpClient http, EsperaTiendaNube espera, 
     public Task<JsonElement> UnPedido(long tienda, string token, CancellationToken ct) => Pedir(token, $"{tienda}/orders?per_page=1", ct);
     public Task<JsonElement> UnProducto(long tienda, string token, CancellationToken ct) => Pedir(token, $"{tienda}/products?per_page=1", ct);
 
+    /// <summary>Hasta 30 productos por Id, sólo con sus fotos y variantes (la documentación permite 30 Id por consulta).</summary>
+    public const int ProductosPorConsulta = 30;
+    public Task<JsonElement> Productos(long tienda, string token, IReadOnlyCollection<long> ids, CancellationToken ct) =>
+        Pedir(token, $"{tienda}/products?ids={string.Join(',', ids.Select(i => i.ToString(CultureInfo.InvariantCulture)))}&per_page={ProductosPorConsulta}&fields=id,images,variants", ct);
+
     public Task<JsonElement> Pedido(long tienda, string token, long id, CancellationToken ct) =>
         Pedir(token, $"{tienda}/orders/{id}?{ConDespachos}", ct);
 

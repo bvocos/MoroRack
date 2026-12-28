@@ -1715,4 +1715,111 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         r = await admin.PostAsync("/api/tiendanube/diagnostico", null);
         Assert.DoesNotContain("<script>", await Titulo(r));
     }
+
+    // ——— Fotos ———
+
+    private static JsonObject ProductoConFotos(long id, (long Id, string Src, int Posicion)[] imagenes, params (long Id, long? Imagen)[] variantes) => new()
+    {
+        ["id"] = id,
+        ["images"] = new JsonArray(imagenes.Select(i => (JsonNode)new JsonObject { ["id"] = i.Id, ["product_id"] = id, ["src"] = i.Src, ["position"] = i.Posicion }).ToArray()),
+        ["variants"] = new JsonArray(variantes.Select(v => (JsonNode)new JsonObject { ["id"] = v.Id, ["product_id"] = id, ["image_id"] = v.Imagen }).ToArray()),
+    };
+
+    private async Task<Dictionary<string, string>> FotosDelPedido(long numero)
+    {
+        var p = await PedidoPorNumero(admin, numero);
+        var fotos = await admin.GetFromJsonAsync<Dictionary<Guid, string>>($"/api/fotos/pedido/{p.GetProperty("id").GetGuid()}");
+        return p.GetProperty("lineas").EnumerateArray().Where(l => fotos!.ContainsKey(l.GetProperty("id").GetGuid()))
+            .ToDictionary(l => l.GetProperty("sku").GetString()!, l => fotos![l.GetProperty("id").GetGuid()]);
+    }
+
+    private async Task<string?> FotoDe(string articulo) =>
+        (await admin.GetFromJsonAsync<JsonElement>($"/api/fotos/articulo/{articulos[articulo]}")).GetProperty("url").GetString();
+
+    private List<PedidoTn> ConsultasDeFotos() { lock (tn.Recibidos) return tn.Recibidos.Where(x => x.Ruta.EndsWith("/products") && x.Consulta.ContainsKey("ids")).ToList(); }
+
+    private Task Envejecer() => EnBase(db => db.FotosTiendaNube.ExecuteUpdateAsync(s => s.SetProperty(f => f.ActualizadaEn, DateTimeOffset.UtcNow.AddDays(-2))));
+
+    [Fact]
+    public async Task La_foto_es_la_de_la_variante_o_la_del_producto_y_se_actualiza_una_vez_por_dia()
+    {
+        if (!datos.Disponible) return;
+        tn.Productos[10] = ProductoConFotos(10, [(1, "https://cdn.prueba/p10-principal.jpg", 1), (2, "https://cdn.prueba/p10-blanco.jpg", 2)], (5001, 2), (5009, null));
+        tn.Productos[20] = ProductoConFotos(20, [(3, "https://cdn.prueba/p20.jpg", 1)], (5002, null));
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        await Leer();
+
+        Assert.Equal(new Dictionary<string, string> { ["JO002"] = "https://cdn.prueba/p10-blanco.jpg", ["BP1027"] = "https://cdn.prueba/p20.jpg" }, await FotosDelPedido(1));
+        var consulta = Assert.Single(ConsultasDeFotos());
+        Assert.Equal("10,20", consulta.Consulta["ids"]);
+        Assert.Equal("id,images,variants", consulta.Consulta["fields"]);
+        // Sólo se guarda la dirección: la variante sin foto propia lleva la principal.
+        Assert.Equal("https://cdn.prueba/p10-principal.jpg", await EnBase(db => db.FotosTiendaNube.Where(f => f.IdVariante == 5009).Select(f => f.Url).SingleAsync()));
+        Assert.Equal("https://cdn.prueba/p10-blanco.jpg", await FotoDe("JO002-41.5"));
+        Assert.Equal("https://cdn.prueba/p20.jpg", await FotoDe("BP1027"));
+        Assert.Null(await FotoDe("BP1028"));
+
+        // Dentro del día no se vuelve a consultar.
+        await Leer();
+        Assert.Single(ConsultasDeFotos());
+
+        // Pasado el día, sí: cambió la foto y otro producto ya no está en Tienda Nube.
+        tn.Productos[10]["images"]![1]!["src"] = "https://cdn.prueba/p10-blanco-nueva.jpg";
+        tn.Productos.Remove(20);
+        await Envejecer();
+        await Leer();
+        Assert.Equal(2, ConsultasDeFotos().Count);
+        Assert.Equal(new Dictionary<string, string> { ["JO002"] = "https://cdn.prueba/p10-blanco-nueva.jpg" }, await FotosDelPedido(1));
+        Assert.Null(await FotoDe("BP1027"));
+    }
+
+    [Fact]
+    public async Task Sin_foto_si_el_emparejado_es_dudoso()
+    {
+        if (!datos.Disponible) return;
+        tn.Productos[10] = ProductoConFotos(10, [(1, "https://cdn.prueba/p10.jpg", 1)], (5001, null));
+        tn.Productos[20] = ProductoConFotos(20, [(3, "https://cdn.prueba/p20.jpg", 1)], (5002, null));
+        tn.Productos[30] = ProductoConFotos(30, [(4, "https://cdn.prueba/p30-otra-paleta.jpg", 1)], (5003, null));
+        PedidoSimple(1001, Ayer);
+        // Otro producto de Tienda Nube, con otra foto, que también da con BP1027.
+        tn.Pedido(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(3, "BP1027", "Paleta otra", 1, variante: 5003)]);
+        await Activar();
+        await Leer();
+
+        Assert.Equal("https://cdn.prueba/p30-otra-paleta.jpg", (await FotosDelPedido(2))["BP1027"]);
+        Assert.Null(await FotoDe("BP1027"));
+        Assert.Equal("https://cdn.prueba/p10.jpg", await FotoDe("JO002-41.5"));
+
+        // Si la misma variante de Tienda Nube quedó elegida para otro artículo, tampoco.
+        await EnBase(async db =>
+        {
+            db.EleccionesVariante.Add(new EleccionVariante { IdVariante = 5001, ArticuloId = articulos["JO002-42"], Usuario = "admin", FechaHora = DateTimeOffset.UtcNow });
+            return await db.SaveChangesAsync();
+        });
+        Assert.Null(await FotoDe("JO002-41.5"));
+    }
+
+    [Fact]
+    public async Task Si_Tienda_Nube_falla_con_las_fotos_la_lectura_de_pedidos_sigue()
+    {
+        if (!datos.Disponible) return;
+        tn.Productos[10] = ProductoConFotos(10, [(1, "https://cdn.prueba/p10.jpg", 1)], (5001, null));
+        tn.Fallar(p => p.Ruta.EndsWith("/products") && p.Consulta.ContainsKey("ids"), () => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable), veces: 20);
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        var resumen = await Leer();
+        Assert.Equal(1, resumen!.Nuevos);
+        Assert.Empty(await FotosDelPedido(1));
+        Assert.Equal(0, await EnBase(db => db.FotosTiendaNube.CountAsync()));
+    }
+
+    [Theory]
+    [InlineData("https://cdn.prueba/a.jpg", "https://cdn.prueba/a.jpg")]
+    [InlineData("//cdn.prueba/a.jpg", "https://cdn.prueba/a.jpg")]
+    [InlineData("javascript:alert(1)", null)]
+    [InlineData("data:image/png;base64,AAAA", null)]
+    [InlineData("a.jpg", null)]
+    [InlineData("", null)]
+    public void Solo_se_aceptan_direcciones_http_o_https(string src, string? esperada) => Assert.Equal(esperada, FotosTiendaNube.Valida(src));
 }

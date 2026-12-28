@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
+import FotoProducto from './FotoProducto.vue'
 import { nombreLinea, type DetallePedido } from '@/pedidos'
 import { sesion } from '@/sesion'
 import { leerCantidad, verCantidad } from '@/stock'
 import { code128, rectangulosDe, SILENCIO } from '@/deposito/code128'
 import { elegirModulo, FORMATO_ROLLO } from '@/deposito/etiquetas'
 
-const props=defineProps<{pedido:DetallePedido;bloqueado:boolean}>()
+const props=defineProps<{pedido:DetallePedido;bloqueado:boolean;fotos?:Record<string,string>}>()
 const seleccionado=defineModel<string>({required:true})
 const emitir=defineEmits<{accion:[accion:string, datos?:Record<string,unknown>]}>()
 const estado=computed(()=>props.pedido.embalaje!)
@@ -42,9 +43,12 @@ watch([seleccionado,()=>estado.value.version],()=>{lineaId.value='';cantidad.val
       <Button v-if="Object.keys(bulto.contenido).length" label="Etiqueta" icon="pi pi-print" size="small" text @click="imprimir"/>
     </div>
     <div class="contenido">
-      <div v-for="l in lineas" :key="l.id">
-        <b>{{nombreLinea(l)}}</b>
-        <small>En este bulto {{verCantidad(bulto.contenido[l.id]??0)}} · Total controlado {{verCantidad(l.controlado)}} de {{verCantidad(l.retirado)}} retiradas</small>
+      <div v-for="l in lineas" :key="l.id" class="linea-control">
+        <FotoProducto :url="fotos?.[l.id] ?? null" :nombre="nombreLinea(l)" chica />
+        <div>
+          <b>{{nombreLinea(l)}}</b>
+          <small>En este bulto {{verCantidad(bulto.contenido[l.id]??0)}} · Total controlado {{verCantidad(l.controlado)}} de {{verCantidad(l.retirado)}} retiradas</small>
+        </div>
       </div>
     </div>
     <template v-if="!cerrado">
@@ -95,6 +99,7 @@ watch([seleccionado,()=>estado.value.version],()=>{lineaId.value='';cantidad.val
 .embalaje {display:grid;gap:.6rem;min-width:0;background:white;padding:.8rem;border:1px solid var(--linea);border-radius:8px}
 .fila {display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
 .contenido {max-height:20vh;overflow:auto}
+.linea-control {display:flex;gap:.5rem;align-items:center}
 small {display:block;color:var(--suave)}
 select,input {font:inherit;max-width:100%;min-width:0;padding:.55rem;border:1px solid var(--linea);border-radius:6px}
 summary {cursor:pointer;padding:.4rem 0}

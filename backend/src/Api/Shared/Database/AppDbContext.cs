@@ -38,6 +38,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Pedido> Pedidos => Set<Pedido>();
     public DbSet<LineaPedido> LineasPedido => Set<LineaPedido>();
     public DbSet<EleccionVariante> EleccionesVariante => Set<EleccionVariante>();
+    public DbSet<FotoTiendaNube> FotosTiendaNube => Set<FotoTiendaNube>();
     /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
@@ -188,6 +189,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             e.Property(x => x.IdVariante).ValueGeneratedNever();
             e.Property(x => x.Usuario).HasColumnType("text");
             e.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+        });
+        b.Entity<FotoTiendaNube>(f =>
+        {
+            f.ToTable("FotosTiendaNube");
+            f.HasKey(x => new { x.IdProducto, x.IdVariante });
+            f.Property(x => x.Url).HasColumnType("text");
+            f.HasIndex(x => x.ActualizadaEn);
         });
         b.Entity<Plano>(p =>
         {

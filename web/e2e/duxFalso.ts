@@ -99,6 +99,15 @@ export const ITEMS: Item[] = [
     { id: 72, talle: null, color: 'Blanco', stock: 1, barras: '7790000120802' },
     { id: 73, talle: null, color: 'Rojo', stock: 0, barras: '7790000120803' },
   ] },
+  // Sólo para las fotos (dispositivos-fotos.spec.ts), uno por pantalla: con variantes, sin foto y con un emparejado dudoso.
+  ...[1, 2, 3].flatMap(n => [
+    { cod: `FOTO${n}`, nombre: `Remera con Foto ${n}`, detalles: [
+      { id: 1700 + n * 10 + 1, talle: 'S', color: null, stock: 5, barras: `77900001700${n}1` },
+      { id: 1700 + n * 10 + 2, talle: 'M', color: null, stock: 5, barras: `77900001700${n}2` },
+    ] },
+    { cod: `FOTO${n}-SIN`, nombre: `Gorra sin Foto ${n}`, stock: 5, barras: [`77900001700${n}3`] },
+    { cod: `FOTO${n}-DUDA`, nombre: `Muñequera Dudosa ${n}`, stock: 5, barras: [`77900001700${n}4`] },
+  ]),
   // Sólo para «sin SKU a la vista» (sin-sku.spec.ts): dos que se ven iguales, sin código de barras; los distingue la marca.
   { cod: 'SINB-1', nombre: 'Gemelo Sin Barras', stock: 3 },
   { cod: 'SINB-2', nombre: 'Gemelo Sin Barras', stock: 2 },
