@@ -221,7 +221,7 @@ Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se cal
 - **Base:** una migración que sólo agrega (`LocalDesde`): `Articulos.EnLocalDesde`, completada desde la auditoría para los que ya estaban marcados.
 - **Pruebas:** xUnit (marcar de corrido con reintentos y Deshacer, pasar al local con dos reintentos a la vez, la sección con filtros, «hasta N») y Playwright (`dispositivos-local.spec.ts` en computadora, tablet y celular, con un corte de wifi en «Pasar al local»).
 
-### Productos que nunca se exhibieron (rama `stock-exhibidos`; en revisión)
+### Productos que nunca se exhibieron (rama `stock-exhibidos`; unido a develop el 28/12, PR #23)
 
 Para saber qué productos con stock nunca pasaron por el local (`NuncaExhibidos.cs`, `NuncaExhibidosView.vue`).
 
