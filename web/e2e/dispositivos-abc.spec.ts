@@ -2,11 +2,20 @@ import {expect,test} from '@playwright/test'
 import {apiDe,guardarPorApi,idArticulo,idUbicacion,irAStock,lectura,saldo} from './ayudas'
 import {sesionDe} from './entorno'
 
+/**
+ * Un producto (ABC-COMP, ABC-TAB, ABC-CEL) y un lugar por pantalla, que no usa ninguna otra prueba: las salidas que cuenta
+ * ABC son sólo las de esta corrida, y no deja stock en lugares que otras pruebas consultan enteros.
+ */
+const PROPIOS:Record<string,{barras:string,lugar:string}>={
+  computadora:{barras:'7790000120901',lugar:'P01-E02-N01-C02'},
+  tablet:{barras:'7790000120902',lugar:'P01-E02-N03-C02'},
+  celular:{barras:'7790000120903',lugar:'P01-E05-N04'},
+}
+
 test.use({storageState:sesionDe('admin')})
 test('ABC calcula, filtra, audita una excepción y respeta el saldo',async({page},info)=>{
   const api=await apiDe('admin')
-  const barras=info.project.name==='celular'?'7790000120202':'7790000120201'
-  const lugar='P01-E01-N01-C01'
+  const {barras,lugar}=PROPIOS[info.project.name]!
   const sku=(await lectura(api,barras)).articulos[0].codigo
   await guardarPorApi(api,lugar,barras,3)
   const articuloId=await idArticulo(api,barras)

@@ -36,6 +36,10 @@ export const ITEMS: Item[] = [
   { cod: 'SERV-LOC', nombre: 'Servicio de Encordado del Local', stock: 3, barras: ['7790000120503'] },
   { cod: 'CUBRE-1', nombre: 'Cubregrip Elegido Uno', stock: 50, barras: ['7790000120201'] },
   { cod: 'CUBRE-2', nombre: 'Cubregrip Elegido Dos', stock: 50, barras: ['7790000120202'] },
+  // Sólo para la clasificación ABC, uno por pantalla: sus salidas son sólo las de esa prueba.
+  { cod: 'ABC-COMP', nombre: 'Rotación ABC Computadora', stock: 50, barras: ['7790000120901'] },
+  { cod: 'ABC-TAB', nombre: 'Rotación ABC Tablet', stock: 50, barras: ['7790000120902'] },
+  { cod: 'ABC-CEL', nombre: 'Rotación ABC Celular', stock: 50, barras: ['7790000120903'] },
   // Sólo para la prueba de ocupación: mide el volumen de un producto que nadie más guarda.
   { cod: 'OCUP-1', nombre: 'Caja para Ocupación', stock: 10, barras: ['7790000120401'] },
   // Sólo para los ajustes de pedidos: un código con dos talles, un producto real y un servicio que traba pedidos.
