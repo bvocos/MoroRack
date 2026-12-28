@@ -39,6 +39,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Pedido> Pedidos => Set<Pedido>();
     public DbSet<LineaPedido> LineasPedido => Set<LineaPedido>();
     public DbSet<EleccionVariante> EleccionesVariante => Set<EleccionVariante>();
+    public DbSet<ConfiguracionAjustesDux> ConfiguracionesAjustesDux => Set<ConfiguracionAjustesDux>();
+    public DbSet<ConteoTotal> ConteosTotales => Set<ConteoTotal>();
+    public DbSet<AjusteDux> AjustesDux => Set<AjusteDux>();
     public DbSet<FotoTiendaNube> FotosTiendaNube => Set<FotoTiendaNube>();
     /// <summary>Claves que firman la cookie de sesión: en la base, un despliegue no cierra las sesiones.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
@@ -197,6 +200,39 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Zona>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Estanteria>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Ubicacion>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<ConfiguracionAjustesDux>(c =>
+        {
+            c.ToTable("ConfiguracionesAjustesDux");
+            c.Property(x => x.Modo).HasConversion<string>().HasColumnType("text");
+            c.Property(x => x.Sucursal).HasColumnType("text");
+            c.Property(x => x.Personal).HasColumnType("text");
+            c.Property(x => x.ModificadoPor).HasColumnType("text");
+            c.Property(x => x.Version).IsRowVersion();
+        });
+        b.Entity<ConteoTotal>(c =>
+        {
+            c.ToTable("ConteosTotales");
+            c.HasIndex(x => x.IdLectura).IsUnique();
+            c.HasIndex(x => new { x.ArticuloId, x.FechaHora });
+            c.Property(x => x.Usuario).HasColumnType("text");
+            c.Property(x => x.DetalleJson).HasColumnType("jsonb");
+            foreach (var p in new[] { "ContadoDeposito", "ContadoLocal", "StockDux", "Pendiente", "Diferencia" }) c.Property(p).HasPrecision(14, 3);
+            c.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+        });
+        b.Entity<AjusteDux>(a =>
+        {
+            a.ToTable("AjustesDux");
+            a.HasIndex(x => x.CodExterno).IsUnique();
+            a.HasIndex(x => x.Estado);
+            a.HasIndex(x => x.ArticuloId);
+            a.Property(x => x.Estado).HasConversion<string>().HasColumnType("text");
+            a.Property(x => x.Modo).HasConversion<string>().HasColumnType("text");
+            foreach (var p in new[] { "CodItem", "CodExterno", "CreadoPor", "AprobadoPor", "Motivo" }) a.Property(p).HasColumnType("text");
+            foreach (var p in new[] { "Diferencia", "StockEsperado", "StockVerificado" }) a.Property(p).HasPrecision(14, 3);
+            a.Property(x => x.Version).IsRowVersion();
+            a.HasOne<ConteoTotal>().WithMany().HasForeignKey(x => x.ConteoId).OnDelete(DeleteBehavior.Restrict);
+            a.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
+        });
         b.Entity<FotoTiendaNube>(f =>
         {
             f.ToTable("FotosTiendaNube");

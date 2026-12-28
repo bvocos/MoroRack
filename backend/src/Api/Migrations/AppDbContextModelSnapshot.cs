@@ -24,6 +24,92 @@ namespace Api.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "citext");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Api.Shared.Database.AjusteDux", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AprobadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AprobadoPor")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ArticuloId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CodExterno")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("CodItem")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ConteoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreadoPor")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<decimal>("Diferencia")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<DateTimeOffset?>("EnviadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("text");
+
+                    b.Property<long?>("IdDetItem")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("IdIngresoEgreso")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Modo")
+                        .HasMaxLength(30)
+                        .HasColumnType("text");
+
+                    b.Property<string>("Motivo")
+                        .HasColumnType("text");
+
+                    b.Property<decimal?>("StockEsperado")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<decimal?>("StockVerificado")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ArticuloId");
+
+                    b.HasIndex("CodExterno")
+                        .IsUnique();
+
+                    b.HasIndex("ConteoId");
+
+                    b.HasIndex("Estado");
+
+                    b.ToTable("AjustesDux", (string)null);
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Articulo", b =>
                 {
                     b.Property<Guid>("Id")
@@ -222,6 +308,46 @@ namespace Api.Migrations
                     b.ToTable("ConexionesTiendaNube", (string)null);
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.ConfiguracionAjustesDux", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("IdPersonal")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("IdSucursal")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("ModificadoEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ModificadoPor")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Modo")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("text");
+
+                    b.Property<string>("Personal")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Sucursal")
+                        .HasColumnType("text");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("ConfiguracionesAjustesDux", (string)null);
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Contenedor", b =>
                 {
                     b.Property<Guid>("Id")
@@ -315,6 +441,62 @@ namespace Api.Migrations
                         .IsUnique();
 
                     b.ToTable("ConteoCiclico");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.ConteoTotal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ArticuloId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ContadoDeposito")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<decimal?>("ContadoLocal")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<string>("DetalleJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<decimal?>("Diferencia")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<DateTimeOffset>("FechaHora")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("IdLectura")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Pendiente")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<decimal?>("StockDux")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
+                    b.Property<string>("Usuario")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("UsuarioId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdLectura")
+                        .IsUnique();
+
+                    b.HasIndex("ArticuloId", "FechaHora");
+
+                    b.ToTable("ConteosTotales", (string)null);
                 });
 
             modelBuilder.Entity("Api.Shared.Database.CroquisImagen", b =>
@@ -1502,6 +1684,21 @@ namespace Api.Migrations
                     b.ToTable("DataProtectionKeys");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.AjusteDux", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Articulo", null)
+                        .WithMany()
+                        .HasForeignKey("ArticuloId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Api.Shared.Database.ConteoTotal", null)
+                        .WithMany()
+                        .HasForeignKey("ConteoId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Articulo", b =>
                 {
                     b.HasOne("Api.Shared.Database.Ubicacion", null)
@@ -1529,6 +1726,15 @@ namespace Api.Migrations
                     b.HasOne("Api.Shared.Database.JornadaCiclica", null)
                         .WithMany("Lineas")
                         .HasForeignKey("JornadaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.ConteoTotal", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Articulo", null)
+                        .WithMany()
+                        .HasForeignKey("ArticuloId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

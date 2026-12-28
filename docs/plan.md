@@ -25,6 +25,7 @@ La auditoría del depósito pide ordenar y sectorizar desde cero, con ubicacione
    - Dux tiene más que lo ubicado: **sin ubicar** (hay que guardarlo o encontrarlo).
    - Dux tiene menos: **sobrante** (se contó mal, o se vendió y no se descontó del estante).
 2. **Sólo lectura al principio.** No se escribe en Dux ni en Tienda Nube. Marcar un pedido como empaquetado en Tienda Nube queda como opción para después de la fase 5.
+   - **Única escritura autorizada en Dux:** Bruno la autorizó el 28/12/2026, sólo para ajustes de stock (`POST /v2/ingresos-egresos-stock`) aprobados por un Administrador, por la diferencia y nunca dos veces el mismo. Arranca en Simulación. En Tienda Nube se sigue sin escribir.
 3. **El plano son datos, no un dibujo.** El croquis se sube como imagen de fondo y encima se dibujan las estanterías con sus medidas. Los mismos datos arman la vista 2D y la 3D (Three.js), sin modelar nada a mano.
 4. **La pistola funciona como teclado.** Una lectora USB o Bluetooth escribe el código y Enter; las pantallas de trabajo se manejan sólo escaneando. No requiere programas ni drivers.
 5. **Todo movimiento queda registrado:** quién, cuándo, qué, de dónde y a dónde. El saldo de una ubicación es la suma de sus movimientos.
@@ -254,7 +255,7 @@ El sistema se maneja por código de barras o por nombre del producto; el SKU (c�
 - **Base:** sin migraciones.
 - **Pruebas:** xUnit (nombre visible sin el código de Dux y con el código de barras más chico, el filtro y su cantidad, los motivos del emparejador), vitest (`nombreCompleto`, `nombresDistintos`) y Playwright (`sin-sku.spec.ts`: el filtro, dos productos con el mismo nombre que se distinguen por la marca y Consultar por SKU sin mostrarlo; las demás pruebas esperan los nombres nuevos).
 
-### Foto del producto (rama `foto-producto`; en revisión)
+### Foto del producto (rama `foto-producto`; unido a develop el 28/12, PR #26)
 
 La foto de Tienda Nube al armar y embalar un pedido, y en Stock al guardar, mover, retirar y consultar (`Fotos.cs`, `FotoProducto.vue`).
 
@@ -266,6 +267,21 @@ La foto de Tienda Nube al armar y embalar un pedido, y en Stock al guardar, move
 - **No demora a la pistola:** la dirección se pide después de mostrar lo escaneado, la imagen carga diferida y el botón de la foto no toma el foco. Sin foto, un ícono. Se agranda al tocarla.
 - **Base:** una migración que sólo agrega (`FotosTiendaNube`).
 - **Pruebas:** xUnit (variante o producto, una vez por día, producto que ya no está, emparejado dudoso por fotos distintas y por una elección para otro artículo, falla de Tienda Nube que no frena los pedidos, direcciones aceptadas) y Playwright (`dispositivos-fotos.spec.ts` en computadora, tablet y celular: armar, embalar, consultar, guardar con la foto demorada sin frenar la pistola, retirar sin foto).
+
+### Conteo y ajuste en Dux (rama `dux-ajustes`; en revisión, no se une sin el OK de Bruno)
+
+La primera escritura en Dux, autorizada por Bruno el 28/12/2026 sólo para ajustes de stock aprobados por un Administrador. En Tienda Nube se sigue sin escribir.
+
+- **Documentación confirmada (`POST /v2/ingresos-egresos-stock`):** `items[]` lleva `cod_item`, `tipo` (INGRESO o EGRESO), `cantidad` y `id_det_item`, «obligatorio si el producto tiene variantes» (sale de `GET /v2/items`, `stock[].id_det_item`). El POST no acepta talle ni color: las variantes van por `id_det_item` (`Articulo.IdDetalle`). Ante un 503 la documentación pide verificar si se registró antes de reintentar. No dice si `cod_externo` es único ni documenta el encabezado del entorno de pruebas ni el Excel de importación.
+- **Contar todo** (Stock, al consultar un producto): muestra lo que Dux espera (Dux + pagado sin retirar) y lo ubicado; se carga lo real por ubicación y, si está marcado Local, lo del local. Sin «esto es todo lo que hay» no se registra; tienen que estar todas las ubicaciones con saldo. Cada ubicación queda como conteo físico (los de José).
+- **Ajuste interno:** si un estante no coincide, un movimiento de motivo «Ajuste» (nuevo, al final del enum), sin tocar los anteriores. No se deshace: se cuenta de nuevo.
+- **Diferencia con Dux** = depósito + local − (Dux leído en ese momento + pagado sin retirar). Queda como ajuste pendiente (`ConteosTotales`, `AjustesDux`) con quién, cuándo y los números. Sin stock de Dux no se calcula. Un conteo nuevo reemplaza al pendiente anterior.
+- **Aprobación (sólo Administrador, pantalla Dux):** pendientes con foto, nombre, Dux, contado y diferencia; las grandes (5 o más, o 20 % o más de lo esperado) se destacan. Antes de mandar se relee Dux: si cambió el stock, lo pagado sin retirar, hay un ingreso o egreso posterior al conteo o el conteo tiene más de 24 horas, pide contar de nuevo.
+- **Envío:** INGRESO o EGRESO por la diferencia, con sucursal y personal elegidos en la pantalla Dux y el depósito de la conexión. `cod_externo` único por ajuste (`MORORACK-AJ-…`). Se toma de a uno (doble clic o dos administradores no lo mandan dos veces). Ante 503, corte o respuesta dudosa se busca el código en Dux; si no aparece queda «Sin confirmar» y «Reintentar» vuelve a buscar antes de mandar. 403 y 409 se explican. Después se relee Dux y se verifica.
+- **Alternativa:** exportar los simulados o rechazados (código, producto, talle, color, tipo, cantidad, código externo) y marcarlos como cargados a mano. Las columnas son provisorias hasta ver la planilla de importación de Dux.
+- **Modos:** Simulación (inicial, no sale ningún POST), Prueba (uno solo, de una unidad) y Activo. Cambiarlo es sólo del Administrador, con confirmación, y queda en la auditoría.
+- **Base:** una migración que sólo agrega (`ConfiguracionesAjustesDux`, `ConteosTotales`, `AjustesDux`).
+- **Pruebas:** siempre con un Dux falso. xUnit (variantes, local, pedido pendiente, venta entre el conteo y la aprobación, 503 registrado y no registrado, doble clic, dos administradores, 403, 409, Prueba, modo, Simulación sin POST) y Playwright (`ajustes-dux.spec.ts`).
 
 ### Fase 6. Recepción y cuarentena
 
