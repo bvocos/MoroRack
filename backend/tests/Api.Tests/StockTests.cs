@@ -1499,8 +1499,8 @@ public sealed class StockTests : IAsyncLifetime
                 R("PELOTAS", despues, "Pasó al local", """{"idLectura":"x","yaEstaba":false,"EnLocal":{"antes":false,"ahora":true}}"""),
                 // Quitar la marca no es exhibir; una lectura deshecha tampoco.
                 R("ULTRA102", antes, "Cambio", """{"EnLocal":{"antes":true,"ahora":false}}"""),
-                R("JO002-42", antes, "Guardado en el local", $$"""{"idLectura":"{{error}}","yaEstaba":false,"EnLocal":{"antes":false,"ahora":true}}"""),
-                R("JO002-42", antes.AddMinutes(1), "Deshecho: guardado en el local", $$"""{"idLectura":"{{error}}","quitada":true,"EnLocal":{"antes":true,"ahora":false}}"""));
+                R("JO002-42", antes, "Guardado en el local", $$$"""{"idLectura":"{{{error}}}","yaEstaba":false,"EnLocal":{"antes":false,"ahora":true}}"""),
+                R("JO002-42", antes.AddMinutes(1), "Deshecho: guardado en el local", $$$"""{"idLectura":"{{{error}}}","quitada":true,"EnLocal":{"antes":true,"ahora":false}}"""));
             await db.SaveChangesAsync();
             await db.Database.ExecuteSqlRawAsync(Api.Features.Stock.NuncaExhibidos.SqlCompletar);
         }
