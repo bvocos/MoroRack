@@ -14,6 +14,7 @@ const router = createRouter({
     { path: '/', component: () => import('./views/InicioView.vue'), meta: { titulo: 'Inicio' } },
     { path: '/productos', component: () => import('./views/ProductosView.vue'), meta: { titulo: 'Productos', permiso: 'productos.ver' } },
     { path: '/stock', component: () => import('./views/StockView.vue'), meta: { titulo: 'Stock', permiso: 'stock.ver' } },
+    { path: '/local/nunca-exhibidos', component: () => import('./views/NuncaExhibidosView.vue'), meta: { titulo: 'Nunca se exhibieron', permiso: 'stock.ver' } },
     { path: '/local', component: () => import('./views/LocalView.vue'), meta: { titulo: 'Local', permiso: 'stock.ver' } },
     { path: '/stock/comparacion', component: () => import('./views/ComparacionView.vue'), meta: { titulo: 'Comparación con Dux', permiso: 'stock.ver' } },
     { path: '/pedidos', component: () => import('./views/PedidosView.vue'), meta: { titulo: 'Pedidos', permiso: 'pedidos.ver' } },

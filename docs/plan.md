@@ -221,6 +221,17 @@ Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se cal
 - **Base:** una migración que sólo agrega (`LocalDesde`): `Articulos.EnLocalDesde`, completada desde la auditoría para los que ya estaban marcados.
 - **Pruebas:** xUnit (marcar de corrido con reintentos y Deshacer, pasar al local con dos reintentos a la vez, la sección con filtros, «hasta N») y Playwright (`dispositivos-local.spec.ts` en computadora, tablet y celular, con un corte de wifi en «Pasar al local»).
 
+### Productos que nunca se exhibieron (rama `stock-exhibidos`; en revisión)
+
+Para saber qué productos con stock nunca pasaron por el local (`NuncaExhibidos.cs`, `NuncaExhibidosView.vue`).
+
+- **Primera y última vez en el local:** `Articulos.PrimeraVezLocal` y `UltimaVezLocal` se ponen cada vez que un producto pasa al local (la marca a mano, «Guardar en el LOCAL» o «Pasar al local») y se conservan aunque después se quite la marca. Una lectura de «Guardar en el LOCAL» que se deshace fue un error y no cuenta (vuelven las fechas de antes).
+- **Lo anterior** se completó desde la auditoría (migración `PrimeraVezLocal`, con `NuncaExhibidos.SqlCompletar`): cada marca «Local» puesta, sin contar las quitadas ni las deshechas. Lo que ya estaba marcado sin rastro en la auditoría cuenta desde su fecha de marca.
+- **Listado** (`/local/nunca-exhibidos`, desde la sección Local, `stock.ver`; `GET /api/stock/nunca-exhibidos`): los modelos activos con stock (en Dux o ubicado) que nunca pasaron por el local, con la cantidad, dónde está, la marca y la categoría. Se agrupa por código: si se exhibió un talle o un color, el modelo cuenta como exhibido. El detalle por variante se abre en cada modelo. Con búsqueda (por un código de barras se ve el modelo entero), marca, categoría, exportar (una fila por variante) y «Pasar al local» (desde una ubicación, con cantidad, o sólo la marca si no está ubicado).
+- **Desde cuándo hay registro:** la pantalla dice la fecha de la primera entrada de la auditoría; lo exhibido antes no figura.
+- **Base:** una migración que sólo agrega (`PrimeraVezLocal`): las dos columnas y los datos completados desde la auditoría.
+- **Pruebas:** xUnit (las fechas se conservan al quitar la marca y Deshacer no cuenta, lo completado desde la auditoría, el agrupado por código con filtros y el detalle) y Playwright (`dispositivos-exhibidos.spec.ts` en computadora, tablet y celular: listado, detalle, exportar y pasar al local).
+
 ### Fase 6. Recepción y cuarentena
 
 Ingreso de mercadería, etiqueta para lo que no tiene código, sugerencia de ubicación y estante de cuarentena para devoluciones, fallados o sin identificar.

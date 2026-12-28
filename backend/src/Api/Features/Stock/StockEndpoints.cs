@@ -49,6 +49,7 @@ public static partial class StockEndpoints
         MapearCiclicos(grupo);
         CargaInicial.Mapear(grupo);
         LocalStock.Mapear(grupo);
+        NuncaExhibidos.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapGet("/recepciones", Recepciones).RequerirPermiso("stock.mover");
         grupo.MapGet("/recepciones/{id:guid}", VerRecepcion).RequerirPermiso("stock.mover");
@@ -423,8 +424,8 @@ public static partial class StockEndpoints
         var cambiados = 0;
         foreach (var a in articulos.Except(omitidos).Where(a => a.EnLocal != p.EnLocal))
         {
-            a.EnLocal = p.EnLocal;
-            a.EnLocalDesde = p.EnLocal ? ahora : null;
+            if (p.EnLocal) LocalStock.Poner(a);
+            else (a.EnLocal, a.EnLocalDesde) = (false, null);
             cambiados++;
             // El artículo no es una Entidad (lo escribe la sincronización): el cambio se registra a mano.
             db.RegistrosAuditoria.Add(new RegistroAuditoria

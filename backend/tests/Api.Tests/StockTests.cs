@@ -1448,4 +1448,107 @@ public sealed class StockTests : IAsyncLifetime
         await MoverBien(admin, "ULTRA102", 1, null, "P01-E01-N01");
         Assert.Equal(2, (await admin.GetFromJsonAsync<JsonElement>("/api/stock/carga?hasta=2")).GetProperty("total").GetInt32());
     }
+
+    // ——— Productos que nunca se exhibieron ———
+
+    [Fact]
+    public async Task La_primera_y_la_ultima_vez_en_el_local_se_conservan_al_quitar_la_marca_y_Deshacer_no_cuenta()
+    {
+        if (!datos.Disponible) return;
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["PELOTAS"] }, enLocal = true });
+        var primera = (await EnLaBase("PELOTAS")).PrimeraVezLocal;
+        Assert.NotNull(primera);
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["PELOTAS"] }, enLocal = false });
+        var quitada = await EnLaBase("PELOTAS");
+        Assert.Equal((false, primera), (quitada.EnLocal, quitada.PrimeraVezLocal));
+        Assert.Equal(primera, quitada.UltimaVezLocal);
+        // Otra vez, ahora guardado en el LOCAL: la última cambia, la primera no.
+        await AlLocal(admin, "PELOTAS", Guid.NewGuid());
+        var otra = await EnLaBase("PELOTAS");
+        Assert.Equal(primera, otra.PrimeraVezLocal);
+        Assert.True(otra.UltimaVezLocal > primera);
+        // Una lectura por error que se deshace no cuenta como exhibido.
+        var error = Guid.NewGuid();
+        await AlLocal(admin, "ULTRA102", error);
+        Assert.NotNull((await EnLaBase("ULTRA102")).PrimeraVezLocal);
+        await admin.PostAsJsonAsync("/api/stock/local/deshacer", new { idLectura = error });
+        var deshecho = await EnLaBase("ULTRA102");
+        Assert.Equal(((DateTimeOffset?)null, (DateTimeOffset?)null), (deshecho.PrimeraVezLocal, deshecho.UltimaVezLocal));
+        // Pasar al local también cuenta.
+        await MoverBien(admin, "JO002-41.5", 2, null, "P01-E01-N01");
+        await PasarAlLocal(admin, "JO002-41.5", "P01-E01-N01", 1, Guid.NewGuid());
+        Assert.NotNull((await EnLaBase("JO002-41.5")).PrimeraVezLocal);
+    }
+
+    [Fact]
+    public async Task Lo_anterior_se_completa_desde_la_auditoria()
+    {
+        if (!datos.Disponible) return;
+        var (antes, despues) = (DateTimeOffset.UtcNow.AddDays(-30), DateTimeOffset.UtcNow.AddDays(-10));
+        var error = Guid.NewGuid();
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            RegistroAuditoria R(string articulo, DateTimeOffset cuando, string accion, string detalle) => new()
+            {
+                FechaHora = cuando, Usuario = "prueba", Accion = accion, Entidad = "Articulo", EntidadId = articulos[articulo].ToString(), DetalleJson = detalle,
+            };
+            db.RegistrosAuditoria.AddRange(
+                R("PELOTAS", antes, "Cambio", """{"EnLocal":{"antes":false,"ahora":true}}"""),
+                R("PELOTAS", antes.AddDays(5), "Cambio", """{"EnLocal":{"antes":true,"ahora":false}}"""),
+                R("PELOTAS", despues, "Pasó al local", """{"idLectura":"x","yaEstaba":false,"EnLocal":{"antes":false,"ahora":true}}"""),
+                // Quitar la marca no es exhibir; una lectura deshecha tampoco.
+                R("ULTRA102", antes, "Cambio", """{"EnLocal":{"antes":true,"ahora":false}}"""),
+                R("JO002-42", antes, "Guardado en el local", $$"""{"idLectura":"{{error}}","yaEstaba":false,"EnLocal":{"antes":false,"ahora":true}}"""),
+                R("JO002-42", antes.AddMinutes(1), "Deshecho: guardado en el local", $$"""{"idLectura":"{{error}}","quitada":true,"EnLocal":{"antes":true,"ahora":false}}"""));
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync(Api.Features.Stock.NuncaExhibidos.SqlCompletar);
+        }
+        var pelotas = await EnLaBase("PELOTAS");
+        Assert.Equal(antes.ToUnixTimeSeconds(), pelotas.PrimeraVezLocal!.Value.ToUnixTimeSeconds());
+        Assert.Equal(despues.ToUnixTimeSeconds(), pelotas.UltimaVezLocal!.Value.ToUnixTimeSeconds());
+        Assert.Null((await EnLaBase("ULTRA102")).PrimeraVezLocal);
+        Assert.Null((await EnLaBase("JO002-42")).PrimeraVezLocal);
+    }
+
+    [Fact]
+    public async Task Los_que_nunca_se_exhibieron_se_agrupan_por_codigo_con_stock_ubicacion_y_filtros()
+    {
+        if (!datos.Disponible) return;
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Articulos.Where(a => a.Codigo == "JO002").ExecuteUpdateAsync(s => s.SetProperty(a => a.MarcaLocal, "Joma").SetProperty(a => a.CategoriaLocal, "Zapatillas"));
+            await db.Articulos.Where(a => a.Codigo == "ULTRA102").ExecuteUpdateAsync(s => s.SetProperty(a => a.MarcaLocal, "Bullpadel"));
+            db.Articulos.Add(new Articulo { Codigo = "SINSTOCK", Nombre = "Sin stock", Stock = 0, Busqueda = "sinstock" });
+            await db.SaveChangesAsync();
+        }
+        await MoverBien(admin, "JO002-42", 3, null, "P01-E01-N01");
+        var consulta = await Persona("consulta-exhibidos", "consulta");
+        var lista = await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos");
+        Assert.NotEqual(JsonValueKind.Null, lista.GetProperty("registroDesde").ValueKind);
+        var codigos = lista.GetProperty("modelos").EnumerateArray().Select(m => m.GetProperty("codigo").GetString()!).ToList();
+        Assert.Equal(["JO002", "PEL-3", "ULTRA102"], codigos.Order());
+        var jo = lista.GetProperty("modelos").EnumerateArray().Single(m => m.GetProperty("codigo").GetString() == "JO002");
+        Assert.Equal((20m, 3m, "Joma", "Zapatillas"), (jo.GetProperty("cantidad").GetDecimal(), jo.GetProperty("ubicado").GetDecimal(), jo.GetProperty("marca").GetString(), jo.GetProperty("categoria").GetString()));
+        Assert.Equal("P01-E01-N01", jo.GetProperty("ubicaciones")[0].GetProperty("codigo").GetString());
+        // El detalle por variante.
+        var variantes = jo.GetProperty("variantes").EnumerateArray().ToList();
+        Assert.Equal(2, variantes.Count);
+        Assert.Equal(3m, variantes.Single(v => v.GetProperty("articulo").GetProperty("talle").GetString() == "42").GetProperty("ubicado").GetDecimal());
+
+        // Filtros.
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos?marca=Joma")).GetProperty("total").GetInt32());
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos?categoria=Zapatillas")).GetProperty("total").GetInt32());
+        Assert.Equal(1, (await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos?buscar=ultra")).GetProperty("total").GetInt32());
+        // Por el código de barras de un talle se ve el modelo entero.
+        var porBarras = await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos?buscar=779000000415");
+        Assert.Equal(2, porBarras.GetProperty("modelos")[0].GetProperty("variantes").GetArrayLength());
+
+        // Se exhibe un talle: el modelo cuenta como exhibido, aunque después se quite la marca.
+        await AlLocal(admin, "JO002-41.5", Guid.NewGuid());
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["JO002-41.5"] }, enLocal = false });
+        var despues = await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos");
+        Assert.DoesNotContain(despues.GetProperty("modelos").EnumerateArray(), m => m.GetProperty("codigo").GetString() == "JO002");
+    }
 }
