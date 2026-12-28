@@ -339,10 +339,6 @@ public static partial class PedidosEndpoints
     // El control de bultos está en Embalaje.cs.
 
     /// <summary>
-    /// «Nada para preparar» (no hay nada que sacar del estante y nunca se sacó nada, como un pedido que sólo tiene el envío):
-    /// una persona lo cierra. Queda despachado por ella y en la auditoría.
-    /// </summary>
-    /// <summary>
     /// Desde cuándo está en su estado. Los pedidos de antes de guardarlo se estiman con las fechas de cada paso.
     /// </summary>
     internal static DateTimeOffset EstadoDesde(Pedido p) => p.EstadoDesde ?? p.Estado switch
@@ -392,6 +388,10 @@ public static partial class PedidosEndpoints
         return Results.Ok(new { tiendaNube = await ConexionTiendaNubeEndpoints.EstadoLectura(db, yo.IsInRole(Perfiles.Administrador), ct), revisado = !reciente });
     }
 
+    /// <summary>
+    /// «Nada para preparar» (no hay nada que sacar del estante y nunca se sacó nada, como un pedido que sólo tiene el envío):
+    /// una persona lo cierra. Queda despachado por ella y en la auditoría.
+    /// </summary>
     private static async Task<IResult> CerrarSinPreparar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
