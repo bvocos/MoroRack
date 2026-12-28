@@ -741,6 +741,7 @@ public sealed class TiendaNubeTests : IAsyncLifetime
 
         tn.Pedidos[1001]["status"] = "cancelled";
         tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        tn.Pedidos[1001]["shipping_status"] = "unshipped";
         tn.Pedidos[1002]["shipping_status"] = "shipped";
         tn.Pedidos[1002]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
         await Leer();
@@ -1263,7 +1264,8 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     public async Task El_pedido_que_vuelve_por_el_margen_sin_cambios_no_cuenta_como_actualizado_pero_se_recalcula()
     {
         if (!datos.Disponible) return;
-        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        // Modificado hace un minuto: la revisión siguiente lo vuelve a traer por el margen de 10 minutos.
+        PedidoSimple(1001, DateTimeOffset.UtcNow.AddMinutes(-1), productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
         await Activar();
         await Leer();
         // Tienda Nube no lo modificó, pero el margen lo trae otra vez: no es «actualizado».
@@ -1281,7 +1283,7 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     {
         if (!datos.Disponible) return;
         // 1: trabado por «embalado». 2: despachado en Tienda Nube sin stock ubicado. 3: despachado con stock, ya marcado de antes.
-        PedidoSimple(1001, Ayer, envio: "unshipped", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
         PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta 2", 1)]);
         PedidoSimple(1003, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "CESPED", "Césped", 1)]);
         await Activar();

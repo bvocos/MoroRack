@@ -95,8 +95,11 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
             .OrderBy(p => p.Numero).Select(p => p.IdTiendaNube).ToListAsync(ct);
         int cerradosSolos = 0, porRegistrar = 0, aPorPreparar = 0;
         // Cómo está cada pedido, antes y después de leerlo: así el resumen dice qué pasó, también con los que ya estaban marcados.
-        Task<(EstadoPedido Estado, bool Marcado)> Como(long id) => db.Pedidos.AsNoTracking().Where(p => p.IdTiendaNube == id)
-            .Select(p => ValueTuple.Create(p.Estado, p.SalioSinRegistrar)).SingleAsync(ct);
+        async Task<(EstadoPedido Estado, bool Marcado)> Como(long id)
+        {
+            var p = await db.Pedidos.AsNoTracking().Where(p => p.IdTiendaNube == id).Select(p => new { p.Estado, p.SalioSinRegistrar }).SingleAsync(ct);
+            return (p.Estado, p.SalioSinRegistrar);
+        }
         foreach (var id in ids)
         {
             JsonElement crudo;
