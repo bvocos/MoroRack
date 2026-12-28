@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Api.Features.Pedidos.TiendaNube;
+using Api.Features.Stock;
 using Api.Shared.Database;
 using Api.Shared.Permisos;
 using Microsoft.EntityFrameworkCore;
@@ -11,6 +12,8 @@ namespace Api.Features.Pedidos;
 
 public sealed record PedidoAplicacion(string? IdAplicacion, string? Secreto);
 public sealed record PedidoActivar(bool Activa);
+public sealed record PedidoTraer(long Numero, bool Confirmar = false);
+public sealed record PedidoElegirVariante(long IdVariante, Guid ArticuloId);
 
 /// <summary>
 /// La conexión con Tienda Nube, sólo para administradores: la aplicación (App ID y Client Secret), la autorización de la
@@ -35,8 +38,10 @@ public static class ConexionTiendaNubeEndpoints
         // Vuelve de Tienda Nube en el navegador: sin sesión de administrador, redirige con el motivo en lugar de responder 401.
         grupo.MapGet("/callback", Callback).AllowAnonymous();
         grupo.MapPost("/diagnostico", HacerDiagnostico).SoloAdministrador();
+        grupo.MapPost("/diagnostico/elegir", ElegirVariante).SoloAdministrador();
         grupo.MapPut("/activa", Activar).SoloAdministrador();
         grupo.MapPost("/revisar", Revisar).SoloAdministrador();
+        grupo.MapPost("/pedidos/traer", Traer).SoloAdministrador();
         grupo.MapDelete("/conexion", Desconectar).SoloAdministrador();
         AplicacionAMedida.Mapear(grupo);
     }
@@ -56,6 +61,14 @@ public static class ConexionTiendaNubeEndpoints
         var c = await Conexion(db, ct) ?? new ConexionTiendaNube();
         var revision = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
         var diagnostico = await db.DiagnosticosTiendaNube.AsNoTracking().OrderByDescending(d => d.Id).FirstOrDefaultAsync(ct);
+        var resultado = diagnostico is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(diagnostico.ResultadoJson);
+        // Lo que ya se eligió (desde el diagnóstico o desde un pedido) para las variantes sin emparejar del diagnóstico.
+        var variantes = resultado is { } r && r.TryGetProperty("sinEmparejar", out var sin) && sin.ValueKind == JsonValueKind.Array
+            ? sin.EnumerateArray().Select(x => x.TryGetProperty("idVariante", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0).Where(v => v != 0).ToList()
+            : [];
+        var elegidas = await db.EleccionesVariante.AsNoTracking().Where(e => variantes.Contains(e.IdVariante))
+            .Join(db.Articulos, e => e.ArticuloId, a => a.Id, (e, a) => new { e.IdVariante, articuloId = a.Id, a.Codigo, a.Talle, a.Color, e.Usuario, e.FechaHora })
+            .ToListAsync(ct);
         var url = UrlPublica(http, configuracion);
         var avisos = db.AvisosTiendaNube.AsNoTracking();
         return Results.Ok(new
@@ -72,7 +85,8 @@ public static class ConexionTiendaNubeEndpoints
             diagnostico = diagnostico is null ? null : new
             {
                 diagnostico.FechaHora, diagnostico.Usuario,
-                resultado = JsonSerializer.Deserialize<JsonElement>(diagnostico.ResultadoJson),
+                resultado,
+                elegidas,
                 vigente = c.ConectadaEn is { } conectada && diagnostico.FechaHora >= conectada,
             },
             // Lo que se carga en el portal de socios de Tienda Nube (sólo para el modo OAuth).
@@ -224,6 +238,84 @@ public static class ConexionTiendaNubeEndpoints
         }
         if (p.Activa) servicio.Despertar();
         return Results.Ok(new { webhooks });
+    }
+
+    /// <summary>
+    /// Trae un pedido pagado por número aunque Tienda Nube ya lo tenga embalado (por ejemplo, lo marcaron antes de prepararlo).
+    /// Primero muestra qué se va a traer; con <c>confirmar</c> lo trae y queda en la auditoría. Si ya está, lo vuelve a leer.
+    /// </summary>
+    private static async Task<IResult> Traer(PedidoTraer p, ClaimsPrincipal yo, AppDbContext db, LecturaTiendaNube lectura, ImportadorPedidos importador,
+        CancellationToken ct)
+    {
+        if (p.Numero <= 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["numero"] = ["El número no es válido."] });
+        if (await Conexion(db, ct) is not { IdTienda: not null, TokenCifrado: not null } c) return StockEndpoints.Conflicto("sinConectar", "Primero conectá la tienda.");
+        if (!c.Activa) return StockEndpoints.Conflicto("sinActivar", "Activá la lectura de pedidos: si no, el pedido no se actualizaría.");
+        PedidoLeido? leido;
+        try { leido = await lectura.BuscarPorNumero(p.Numero, ct); }
+        catch (TiendaNubeException ex) { return Falla(ex); }
+        if (leido is null) return StockEndpoints.Conflicto("noEncontrado", $"Tienda Nube no tiene el pedido #{p.Numero}.");
+        if (leido.Anulado) return StockEndpoints.Conflicto("anulado", $"El pedido #{p.Numero} está cancelado o con el pago devuelto.");
+        if (!leido.Pagado) return StockEndpoints.Conflicto("sinPagar", $"El pedido #{p.Numero} no está pagado.");
+        var existente = await db.Pedidos.AsNoTracking().Where(x => x.IdTiendaNube == leido.Id).Select(x => new { x.Id, x.Estado }).SingleOrDefaultAsync(ct);
+        var envio = leido.DespachadoEnTienda ? "despachado" : leido.EmbaladoEnTienda ? "embalado" : "sin embalar";
+        var aviso = leido.DespachadoEnTienda ? "Tienda Nube ya lo despachó: va a quedar «salió sin registrar» hasta que se diga de dónde salió."
+            : existente is not null ? "Ya está en MoroRack: se vuelve a leer." : null;
+        if (!p.Confirmar)
+            return Results.Ok(new { confirmar = true, leido.Numero, envio, formaEntrega = leido.Entrega.Nombre, leido.Retiro, productos = leido.Lineas.Count,
+                yaEsta = existente is not null, aviso });
+
+        var quien = yo.FindFirstValue("usuario") ?? "";
+        var resultado = await importador.Aplicar(leido, cargaInicial: false, cargaInicialEn: null, ct, traidoPor: quien);
+        var pedido = await db.Pedidos.AsNoTracking().SingleAsync(x => x.IdTiendaNube == leido.Id, ct);
+        db.RegistrosAuditoria.Add(new RegistroAuditoria
+        {
+            FechaHora = DateTimeOffset.UtcNow, UsuarioId = yo.IdUsuario(), Usuario = quien, Accion = "Traer pedido por número",
+            Entidad = "Pedido", EntidadId = pedido.Id.ToString(), Descripcion = $"Pedido {pedido.Numero}",
+            DetalleJson = JsonSerializer.Serialize(new { leido.Numero, envio, resultado = resultado.ToString(), yaEstaba = existente is not null }, Json),
+        });
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { pedido.Id, pedido.Numero, resultado = resultado.ToString(), aviso });
+    }
+
+    /// <summary>
+    /// Resuelve desde el diagnóstico un producto sin emparejar, sin esperar a que llegue un pedido: se recuerda por el Id de
+    /// la variante y se aplica a los pedidos abiertos con esa variante. La sugerencia del diagnóstico la confirma una persona.
+    /// </summary>
+    private static async Task<IResult> ElegirVariante(PedidoElegirVariante p, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
+    {
+        if (p.IdVariante <= 0) return Invalido("idVariante", "Falta la variante de Tienda Nube.");
+        await using var transaccion = await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db, ct);
+        if (await db.Articulos.AsNoTracking().SingleOrDefaultAsync(a => a.Id == p.ArticuloId, ct) is not { } articulo) return Invalido("articuloId", "Elegí un artículo.");
+        var quien = yo.FindFirstValue("usuario") ?? "";
+        var lineas = await PedidosEndpoints.RecordarVariante(db, p.IdVariante, articulo.Id, quien, null, ct);
+        db.RegistrosAuditoria.Add(new RegistroAuditoria
+        {
+            FechaHora = DateTimeOffset.UtcNow, UsuarioId = yo.IdUsuario(), Usuario = quien, Accion = "Emparejar desde el diagnóstico",
+            Entidad = "EleccionVariante", EntidadId = p.IdVariante.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Descripcion = $"Variante {p.IdVariante}: {articulo.Codigo}{(articulo.Talle is null ? "" : $" · {articulo.Talle}")}{(articulo.Color is null ? "" : $" · {articulo.Color}")}",
+            DetalleJson = JsonSerializer.Serialize(new { p.IdVariante, articulo = articulo.Codigo, articulo.Talle, articulo.Color, lineas }, Json),
+        });
+        await db.SaveChangesAsync(ct);
+        await transaccion.CommitAsync(ct);
+        return Results.Ok(new { p.IdVariante, articuloId = articulo.Id, articulo.Codigo, articulo.Talle, articulo.Color, lineas });
+    }
+
+    /// <summary>
+    /// Por qué la lista de pedidos puede estar vacía: <c>sinConectar</c>, <c>sinActivar</c>, <c>conError</c> (la última
+    /// revisión falló o pasaron 15 minutos sin una exitosa), <c>sinRevisar</c> (todavía no se leyó) o <c>alDia</c>.
+    /// El detalle del error lo ve sólo el administrador.
+    /// </summary>
+    public static async Task<object> EstadoLectura(AppDbContext db, bool administrador, CancellationToken ct)
+    {
+        var c = await db.ConexionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
+        var r = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
+        var estado = c?.IdTienda is null || c.TokenCifrado is null ? "sinConectar"
+            : !c.Activa ? "sinActivar"
+            : r is null || r.UltimaRevisionEn is null ? "sinRevisar"
+            : r.UltimoError is not null || r.UltimaExitosaEn is not { } e || DateTimeOffset.UtcNow - e > Atraso ? "conError"
+            : "alDia";
+        return new { estado, ultimaExitosa = r?.UltimaExitosaEn, error = administrador && estado == "conError" ? r?.UltimoError : null };
     }
 
     private static async Task<IResult> Revisar(ServicioTiendaNube servicio, CancellationToken ct)

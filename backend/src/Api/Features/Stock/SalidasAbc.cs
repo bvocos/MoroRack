@@ -13,7 +13,7 @@ public static partial class PedidosEndpoints
             ((p.Estado==EstadoPedido.Controlado && p.EmbalajeJson!=null) ||
              (p.Estado==EstadoPedido.Despachado && p.DespachadoEn>=desde)))
             .Include(p=>p.Lineas).ToListAsync(ct);
-        var retiradas=await Preparacion.Retirado(db,pedidos.SelectMany(p=>p.Lineas).Select(l=>l.Id).ToArray(),ct);
+        var retiradas=await Preparacion.Retirado(db,pedidos.SelectMany(p=>p.Lineas).ToArray(),ct);
         var salidas=new List<(Guid,Guid,decimal)>();
         foreach(var p in pedidos)
         {
@@ -22,7 +22,8 @@ public static partial class PedidosEndpoints
             foreach(var l in p.Lineas)
             {
                 if(l.ArticuloId is not Guid id || retiradas.GetValueOrDefault(l.Id)<=0) continue;
-                var neto=retiradas[l.Id];
+                // ABC mide la salida del depósito. El aporte del local no pasó por sus ubicaciones.
+                var neto=retiradas[l.Id]-l.DelLocal;
                 if(e?.Salidas.Count>0)
                 {
                     var bultos=e.Bultos.Where(b=>e.Salidas.ContainsKey(b.Codigo));

@@ -160,6 +160,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             p.HasIndex(x => x.Estado);
             p.Property(x => x.Version).IsRowVersion();
             p.Property(x => x.Comprador).HasColumnType("text").HasMaxLength(200);
+            p.Property(x => x.FormaEntrega).HasMaxLength(200);
+            p.Property(x => x.TraidoPor).HasMaxLength(200);
             foreach (var t in new[] { nameof(Pedido.EstadoTienda), nameof(Pedido.PagoTienda), nameof(Pedido.EnvioTienda), nameof(Pedido.ArmandoPor),
                 nameof(Pedido.ArmadoPor), nameof(Pedido.ControladoPor), nameof(Pedido.DespachadoPor) })
                 p.Property(t).HasColumnType("text");
@@ -171,6 +173,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             l.HasIndex(x => new { x.PedidoId, x.IdTiendaNube }).IsUnique();
             l.Property(x => x.Cantidad).HasPrecision(14, 3);
             l.Property(x => x.Controlado).HasPrecision(14, 3);
+            l.Property(x => x.DelLocal).HasPrecision(14, 3);
             // «text»: el SKU se compara con el código de Dux, que distingue mayúsculas.
             l.Property(x => x.Sku).HasColumnType("text");
             l.Property(x => x.Nombre).HasColumnType("text");

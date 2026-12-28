@@ -450,6 +450,10 @@ namespace Api.Migrations
                         .HasPrecision(14, 3)
                         .HasColumnType("numeric(14,3)");
 
+                    b.Property<decimal>("DelLocal")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
+
                     b.Property<string>("Estado")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -715,6 +719,10 @@ namespace Api.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("FormaEntrega")
+                        .HasMaxLength(200)
+                        .HasColumnType("citext");
+
                     b.Property<long>("IdTiendaNube")
                         .HasColumnType("bigint");
 
@@ -739,6 +747,10 @@ namespace Api.Migrations
 
                     b.Property<bool>("SalioSinRegistrar")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("TraidoPor")
+                        .HasMaxLength(200)
+                        .HasColumnType("citext");
 
                     b.Property<uint>("Version")
                         .IsConcurrencyToken()

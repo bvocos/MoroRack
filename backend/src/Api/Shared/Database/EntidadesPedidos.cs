@@ -125,8 +125,15 @@ public sealed class Pedido
     public string EstadoTienda { get; set; } = "";
     public string PagoTienda { get; set; } = "";
     public string? EnvioTienda { get; set; }
-    /// <summary>Lo retira el comprador (no se envía).</summary>
+    /// <summary>Lo retira el comprador en un local de la tienda (no se envía). Una sucursal del correo es un envío.</summary>
     public bool Retiro { get; set; }
+    /// <summary>El nombre de la forma de entrega en Tienda Nube («Empire Padel», «Correo Argentino a sucursal»).</summary>
+    public string? FormaEntrega { get; set; }
+    /// <summary>
+    /// Quién lo trajo a mano por número (sólo el administrador), aunque Tienda Nube ya lo tuviera embalado: mientras Tienda
+    /// Nube no lo despache, «embalado» no lo deja como «salió sin registrar».
+    /// </summary>
+    public string? TraidoPor { get; set; }
     public DateTimeOffset IngresoEn { get; set; }
 
     public EstadoPedido Estado { get; set; }
@@ -193,6 +200,11 @@ public sealed class LineaPedido
     public string? Motivo { get; set; }
     /// <summary>Lo que ya se volvió a escanear al controlar.</summary>
     public decimal Controlado { get; set; }
+    /// <summary>
+    /// Lo que salió del local para esta línea (sólo productos marcados Local). No es un movimiento: el local no tiene
+    /// ubicaciones y su stock se calcula. Cuenta como retirado para armar, embalar, la conciliación y el cálculo del local.
+    /// </summary>
+    public decimal DelLocal { get; set; }
 }
 
 /// <summary>El artículo que alguien eligió para una variante de Tienda Nube: la próxima vez se empareja solo.</summary>

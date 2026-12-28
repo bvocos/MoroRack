@@ -5,17 +5,25 @@ import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Password from 'primevue/password'
+import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { cantidad } from '@/dux'
 import { MENSAJES_ERROR_CALLBACK } from '@/pedidos'
 
-interface ProductoPorRevisar { sku: string | null; variante: string | null; nombre: string; motivo: string; pedidos: number; unidades: number }
+interface Candidato { id: string; codigo: string; nombre: string; talle: string | null; color: string | null; stock: number | null; activo?: boolean }
+interface ProductoPorRevisar {
+  idVariante?: number | null; sku: string | null; variante: string | null; nombre: string; motivo: string; pedidos: number; unidades: number
+  candidatos?: Candidato[]; sugerido?: string | null
+}
+interface EntregaDiagnostico { nombre: string | null; retiro: boolean; criterio: string; pedidos: number }
+interface Elegida { idVariante: number; articuloId: string; codigo: string; talle: string | null; color: string | null; usuario: string; fechaHora: string }
 interface Diagnostico {
   fechaHora: string; pedidos: number; desde: string | null; hasta: string | null; lineas: number
   porCodigo: number; porVariante: number; elegidas: number; noSeGuardan: number; sinUbicar: number
   sinEmparejar: ProductoPorRevisar[]; kits: ProductoPorRevisar[]
   listos: number; conProblemas: number; envio: number; retiro: number; yaEmbalados: number; anulados: number
+  parciales?: number; entregas?: EntregaDiagnostico[]
 }
 interface Conexion {
   modo: 'Portal' | 'AMedida'
@@ -29,7 +37,7 @@ interface Conexion {
   activa: boolean
   atrasada: boolean
   revision: { cargaInicialEn: string | null; ultimaRevisionEn: string | null; ultimaExitosaEn: string | null; ultimoError: string | null } | null
-  diagnostico: { fechaHora: string; usuario: string; resultado: Diagnostico; vigente: boolean } | null
+  diagnostico: { fechaHora: string; usuario: string; resultado: Diagnostico; vigente: boolean; elegidas?: Elegida[] } | null
   direcciones: Record<'callback' | 'webhooks' | 'privacidadTienda' | 'privacidadClientes' | 'privacidadDatos', string>
   avisosPendientes: number
   avisosConError: number
@@ -143,6 +151,27 @@ const conectar = () => hacer('conectar', async () => {
 const diagnosticar = () => hacer('diagnostico', async () => {
   await http.post('/tiendanube/diagnostico')
   await actualizar()
+})
+
+// ——— Resolver desde el diagnóstico lo que no se empareja solo (se recuerda por la variante de Tienda Nube) ———
+
+const elegidaDe = (f: ProductoPorRevisar) => f.idVariante ? conexion.value?.diagnostico?.elegidas?.find(e => e.idVariante === f.idVariante) : undefined
+const busquedas = ref<Record<number, { texto: string; lista: Candidato[] }>>({})
+const describir = (c: { codigo: string; talle: string | null; color: string | null }) => [c.codigo, c.talle && `Talle ${c.talle}`, c.color].filter(Boolean).join(' · ')
+const candidatosDe = (f: ProductoPorRevisar) => (f.candidatos?.length ? f.candidatos : busquedas.value[f.idVariante ?? 0]?.lista) ?? []
+
+async function buscarCandidatos(f: ProductoPorRevisar) {
+  const b = busquedas.value[f.idVariante!] ??= { texto: f.sku ?? f.nombre, lista: [] }
+  await hacer(`buscar-${f.idVariante}`, async () => {
+    b.lista = (await http.get<{ articulos: Candidato[] }>('/productos', { params: { buscar: b.texto.trim() || undefined } })).data.articulos
+  })
+}
+
+const elegirVariante = (f: ProductoPorRevisar, c: Candidato) => hacer(`elegir-${f.idVariante}`, async () => {
+  const { data } = await http.post<{ lineas: number }>('/tiendanube/diagnostico/elegir', { idVariante: f.idVariante, articuloId: c.id })
+  await actualizar()
+  toast.add({ severity: 'success', summary: `${f.sku ?? f.nombre}: ${describir(c)}`,
+    detail: data.lineas ? `Se aplicó a ${data.lineas} productos de pedidos abiertos.` : 'Se recuerda para los pedidos que lleguen.', life: 3500 })
 })
 
 const activar = (activa: boolean) => hacer('activa', async () => {
@@ -304,8 +333,54 @@ const pedidosDe = (json: string) => { try { return (JSON.parse(json) as number[]
           <div><dt>Envío / retiro</dt><dd>{{ conexion.diagnostico.resultado.envio }} / {{ conexion.diagnostico.resultado.retiro }}</dd></div>
           <div><dt>Ya embalados</dt><dd>{{ cantidad(conexion.diagnostico.resultado.yaEmbalados) }}</dd></div>
           <div><dt>Anulados</dt><dd>{{ cantidad(conexion.diagnostico.resultado.anulados) }}</dd></div>
+          <div v-if="conexion.diagnostico.resultado.parciales"><dt>Embalados o despachados en parte</dt><dd>{{ cantidad(conexion.diagnostico.resultado.parciales) }}</dd></div>
         </dl>
-        <template v-for="grupo in [{ titulo: 'Sin emparejar', filas: conexion.diagnostico.resultado.sinEmparejar }, { titulo: 'Kits (se revisan a mano)', filas: conexion.diagnostico.resultado.kits }]" :key="grupo.titulo">
+        <template v-if="conexion.diagnostico.resultado.entregas?.length">
+          <h3>Formas de entrega</h3>
+          <p class="ayuda">Retiro es sólo el retiro en un local de la tienda; una sucursal del correo es un envío. Revisá que cada una esté bien clasificada.</p>
+          <div class="tabla" data-prueba="entregas">
+            <table>
+              <thead><tr><th>Forma de entrega</th><th>Se toma como</th><th>Con qué datos</th><th class="n">Pedidos</th></tr></thead>
+              <tbody>
+                <tr v-for="(e, i) in conexion.diagnostico.resultado.entregas" :key="i">
+                  <td>{{ e.nombre ?? 'Sin nombre' }}</td><td>{{ e.retiro ? 'Retiro en el local' : 'Envío' }}</td><td><small>{{ e.criterio }}</small></td><td class="n">{{ e.pedidos }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <template v-if="conexion.diagnostico.resultado.sinEmparejar.length">
+          <h3>Sin emparejar</h3>
+          <p class="ayuda">Elegí el artículo de Dux de cada uno: se recuerda por la variante de Tienda Nube, sin esperar a que llegue un pedido. La sugerencia sale del talle o el color del nombre: confirmala vos.</p>
+          <ul class="porResolver">
+            <li v-for="(f, i) in conexion.diagnostico.resultado.sinEmparejar" :key="f.idVariante ?? i" data-prueba="sin-emparejar" :data-variante="f.idVariante ?? ''">
+              <div class="cabeza">
+                <strong>{{ f.sku ?? 'Sin SKU' }}</strong> {{ f.nombre }}<small v-if="f.variante"> · {{ f.variante }}</small>
+                <span class="ayuda">{{ f.pedidos }} pedidos · {{ cantidad(f.unidades) }} unidades · {{ f.motivo }}</span>
+              </div>
+              <p v-if="elegidaDe(f)" class="elegida" data-prueba="elegida">Elegido: {{ describir(elegidaDe(f)!) }}, por {{ elegidaDe(f)!.usuario }}.</p>
+              <template v-if="f.idVariante">
+                <form v-if="!f.candidatos?.length" class="buscar" @submit.prevent="buscarCandidatos(f)">
+                  <InputText :model-value="busquedas[f.idVariante]?.texto ?? f.sku ?? f.nombre" aria-label="Buscar en Dux" size="small"
+                    @update:model-value="v => (busquedas[f.idVariante!] ??= { texto: '', lista: [] }).texto = String(v ?? '')" />
+                  <Button type="submit" label="Buscar en Dux" size="small" outlined :loading="ocupado === `buscar-${f.idVariante}`" />
+                </form>
+                <table v-if="candidatosDe(f).length" class="candidatos">
+                  <thead><tr><th>Artículo</th><th>Talle</th><th>Color</th><th class="n">Stock</th><th></th></tr></thead>
+                  <tbody>
+                    <tr v-for="c in candidatosDe(f)" :key="c.id" :class="{ sugerido: c.id === f.sugerido, inactivo: c.activo === false }" :data-codigo="c.codigo">
+                      <td>{{ c.codigo }} <small>{{ c.nombre }}</small> <Tag v-if="c.id === f.sugerido" value="Sugerido" severity="info" /></td>
+                      <td>{{ c.talle ?? '—' }}</td><td>{{ c.color ?? '—' }}</td><td class="n">{{ c.stock === null ? 'sin dato' : cantidad(c.stock) }}</td>
+                      <td><Button :label="elegidaDe(f)?.articuloId === c.id ? 'Elegido' : 'Elegir'" size="small" :outlined="c.id !== f.sugerido"
+                        :disabled="elegidaDe(f)?.articuloId === c.id" :loading="ocupado === `elegir-${f.idVariante}`" @click="elegirVariante(f, c)" /></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </template>
+            </li>
+          </ul>
+        </template>
+        <template v-for="grupo in [{ titulo: 'Kits (se revisan a mano)', filas: conexion.diagnostico.resultado.kits }]" :key="grupo.titulo">
           <h3 v-if="grupo.filas.length">{{ grupo.titulo }}</h3>
           <div v-if="grupo.filas.length" class="tabla">
             <table>
@@ -377,6 +452,16 @@ h3 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
 .revisiones dt { font-size: .85rem; color: var(--suave); }
 .revisiones dd { margin: 0; font-variant-numeric: tabular-nums; }
 .diagnostico { margin-top: 1rem; }
+.porResolver { list-style: none; padding: 0; display: grid; gap: .75rem; }
+.porResolver > li { border: 1px solid var(--linea); border-radius: 8px; padding: .6rem .8rem; }
+.porResolver .cabeza { display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: baseline; }
+.porResolver .elegida { color: var(--acento); margin: .3rem 0; }
+.porResolver .buscar { display: flex; gap: .5rem; margin: .4rem 0; }
+.candidatos { width: 100%; border-collapse: collapse; margin-top: .4rem; }
+.candidatos th, .candidatos td { text-align: left; padding: .25rem .4rem; border-bottom: 1px solid var(--linea); }
+.candidatos .n { text-align: right; }
+.candidatos tr.sugerido { background: color-mix(in srgb, var(--acento) 10%, transparent); }
+.candidatos tr.inactivo { opacity: .6; }
 .diagnostico dl { display: flex; flex-wrap: wrap; gap: 1rem 2.25rem; margin: 0 0 1rem; }
 .diagnostico dt { color: var(--suave); font-size: .9rem; }
 .diagnostico dd { margin: 0; font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }

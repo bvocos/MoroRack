@@ -29,6 +29,8 @@ export interface FilaPedido {
   pagadoEn: string | null
   creadoEnTienda: string
   retiro: boolean
+  /** El nombre de la forma de entrega en Tienda Nube («Empire Padel», «Punto de retiro»). */
+  formaEntrega?: string | null
   estado: EstadoPedido
   cancelado: boolean
   salioSinRegistrar: boolean
@@ -40,9 +42,33 @@ export interface FilaPedido {
   porResolver: number
 }
 
+/** Cómo está la lectura de Tienda Nube: para decir por qué no hay pedidos. El error lo ve sólo el administrador. */
+export interface LecturaTienda {
+  estado: 'sinConectar' | 'sinActivar' | 'sinRevisar' | 'conError' | 'alDia'
+  ultimaExitosa: string | null
+  error: string | null
+}
+
 export interface ListaPedidos {
   cuantos: Record<EstadoPedido, number>
   pedidos: FilaPedido[]
+  tiendaNube?: LecturaTienda
+}
+
+/** «Retira · Empire Padel», «Envío · Punto de retiro»: siempre con el nombre de la forma de entrega si Tienda Nube lo da. */
+export const textoEntrega = (p: { retiro: boolean; formaEntrega?: string | null }) =>
+  [p.retiro ? 'Retira en el local' : 'Envío', p.formaEntrega].filter(Boolean).join(' · ')
+
+/** Por qué la lista está vacía, según la lectura de Tienda Nube. */
+export function motivoSinPedidos(t: LecturaTienda | undefined): string | null {
+  switch (t?.estado) {
+    case 'sinConectar': return 'Tienda Nube no está conectada: la conecta un administrador en la pantalla Tienda Nube.'
+    case 'sinActivar': return 'La lectura de pedidos de Tienda Nube no está activada: la activa un administrador después del diagnóstico.'
+    case 'sinRevisar': return 'La lectura de Tienda Nube todavía no hizo la primera revisión: en unos minutos aparecen los pedidos.'
+    case 'conError': return `La lectura de Tienda Nube tiene un error${t.error ? `: ${t.error}` : ': avisale a un administrador'}.`
+    case 'alDia': return 'Tienda Nube está al día: no hay pedidos pagados pendientes.'
+    default: return null
+  }
 }
 
 export interface LineaDetalle {
@@ -62,8 +88,10 @@ export interface LineaDetalle {
   falta: number
   sobra: number
   articulo: ArticuloStock | null
-  /** Si está marcado Local: lo que hay en el local según Dux. Retirarlo de ahí al armar queda para después. */
+  /** Si está marcado Local: lo que hay en el local según Dux. */
   local?: DatosLocal | null
+  /** Lo que salió del local para esta línea («Sale del local»): cuenta como retirado. */
+  delLocal?: number
   faltante?: string|null
   ubicaciones: { ubicacion: FichaUbicacion; cantidad: number; disponible?:number; reservado?:number; x?:number|null; y?:number|null }[]
 }
@@ -104,6 +132,9 @@ export interface DetallePedido {
   creadoEnTienda: string
   pagadoEn: string | null
   retiro: boolean
+  formaEntrega?: string | null
+  /** El administrador que lo trajo a mano por número. */
+  traidoPor?: string | null
   estado: EstadoPedido
   cancelado: boolean
   salioSinRegistrar: boolean
@@ -147,6 +178,27 @@ export function marcas(p: FilaPedido): { texto: string; tipo: 'danger' | 'warn' 
   if (p.armandoPor && p.estado === 'Armando') m.push({ texto: `Lo arma ${p.armandoPor}`, tipo: 'info' })
   return m
 }
+
+/** Lo que se puede hacer con el local en una línea marcada Local. */
+export type AccionLocal = 'sale' | 'volver' | 'deshacer'
+
+/**
+ * «Sale del local» lo usa quien tiene tomado el pedido (o cualquiera que arma, si salió sin registrar). Lo que salió se puede
+ * deshacer antes del control; si el pedido se canceló o cambió y sobra, se confirma que volvió al local.
+ */
+export function accionesLocal(p: DetallePedido, l: LineaDetalle, puede: (permiso: string) => boolean): AccionLocal[] {
+  if (!puede('pedidos.armar') || !l.local || l.estado !== 'Emparejada') return []
+  const armando = (p.estado === 'PorPreparar' || p.estado === 'Armando') && p.tomadoPorMi
+  const r: AccionLocal[] = []
+  if (!p.cancelado && l.falta > 0 && (armando || p.salioSinRegistrar)) r.push('sale')
+  const del = l.delLocal ?? 0
+  if (del > 0 && l.sobra > 0) r.push('volver')
+  else if (del > 0 && !p.cancelado && (armando || p.salioSinRegistrar || p.estado === 'Armado') && p.lineas.every(x => x.controlado === 0)) r.push('deshacer')
+  return r
+}
+
+/** Lo que sobra y salió del depósito (vuelve a una ubicación); lo del local vuelve con «Volvió al local». */
+export const sobraDelDeposito = (l: LineaDetalle) => Math.min(l.sobra, Math.max(0, l.retirado - (l.delLocal ?? 0)))
 
 /** Qué se puede hacer con el pedido ahora, según el estado y quién mira. */
 export type Accion = 'tomar' | 'armar' | 'controlar' | 'despachar' | 'registrarSalida' | 'cerrar' | 'nada'
