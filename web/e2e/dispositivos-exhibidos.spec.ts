@@ -59,6 +59,27 @@ test('los que nunca se exhibieron: agrupados por código, con el detalle por var
   await expect(modelos.first()).toHaveAttribute('data-codigo', `EXH${n}-SOLO`)
   expect(await saldo(api, ZONA, talleS)).toBe(1)
 
+  // Deshacer ese pase desde Stock: vuelve la unidad, se quita la marca que puso y no cuenta como exhibido.
+  await page.goto('/stock')
+  const ultimo = page.locator('.recientes').filter({ hasText: 'Lo último que hiciste' }).locator('li').first()
+  await expect(ultimo).toContainText(`EXH${n} S Negro`)
+  await ultimo.getByRole('button', { name: 'Deshacer' }).click()
+  await expect(page.locator('.aviso[role="status"]')).toContainText('También se quitó la marca «en el local».')
+  expect(await saldo(api, ZONA, talleS)).toBe(2)
+  await info.attach('deshacer-pase', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
+  await page.goto('/local/nunca-exhibidos')
+  await page.locator('[data-prueba="buscar-exhibidos"]').fill(`EXH${n}`)
+  await expect(modelos).toHaveCount(2)
+
+  // Se vuelve a pasar, ahora sí.
+  await modelo.locator('[data-prueba="ver-variantes"]').click()
+  await s.locator('[data-prueba="pasar-local"]').click()
+  await dialogo.locator('#pase-cantidad').fill('1')
+  await dialogo.locator('[data-prueba="confirmar-pase"]').click()
+  await expect(page.locator('[data-prueba="aviso-exhibidos"]')).toContainText(`Pasaste 1 × EXH${n} S Negro de ${ZONA} al local.`)
+  await expect(modelos).toHaveCount(1)
+  expect(await saldo(api, ZONA, talleS)).toBe(1)
+
   // Sin ubicación, sólo se marca.
   await modelos.first().locator('[data-prueba="ver-variantes"]').click()
   await modelos.first().locator('[data-prueba="pasar-local"]').click()

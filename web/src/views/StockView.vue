@@ -96,6 +96,8 @@ const cantidad = computed(() => leerCantidad(cantidadTexto.value))
 const alLocal = ref(false)
 interface GuardadoLocal { idLectura: string; articulo: ArticuloStock; yaEstaba: boolean; deshecho: boolean }
 const guardadosLocal = ref<GuardadoLocal[]>([])
+/** Marcas «en el local» cuya respuesta se perdió: al volver a escanear el producto se reintenta con el mismo identificador. */
+const localSinConfirmar = new Map<string, string>()
 /** Se guardó en el depósito algo marcado Local y, según Dux, ya no queda ninguno en el local: se ofrece quitar la marca. */
 const quitarMarcaDe = ref<ArticuloStock | null>(null)
 const progresivo=ref(false)
@@ -426,15 +428,23 @@ function alternarLocal() {
   })
 }
 
-/** Marca un producto «en el local». Con el mismo identificador, un reintento por un corte no se registra dos veces. */
-async function guardarEnLocal(a: ArticuloStock, idLectura: string): Promise<ResultadoLectura> {
+/**
+ * Marca un producto «en el local». Con el mismo identificador, un reintento por un corte no se registra dos veces: si se perdió
+ * la respuesta, volver a escanear ese producto reusa el identificador de antes, y lo que contesta es lo que pasó la primera vez.
+ */
+async function guardarEnLocal(a: ArticuloStock, nuevo: string): Promise<ResultadoLectura> {
+  const idLectura = localSinConfirmar.get(a.id) ?? nuevo
+  localSinConfirmar.set(a.id, idLectura)
   try {
     const { data } = await conReintentos(() => http.post('/stock/local/marcar', { articuloId: a.id, idLectura }), esDeRed)
-    if (!data.repetido) guardadosLocal.value = [{ idLectura, articulo: a, yaEstaba: data.yaEstaba, deshecho: false }, ...guardadosLocal.value].slice(0, 12)
+    localSinConfirmar.delete(a.id)
+    if (!guardadosLocal.value.some((g) => g.idLectura === idLectura))
+      guardadosLocal.value = [{ idLectura, articulo: a, yaEstaba: data.yaEstaba, deshecho: false }, ...guardadosLocal.value].slice(0, 12)
     aviso.value = { tipo: 'success', texto: data.yaEstaba ? `${nombreCompleto(a)} ya estaba en el local.` : `${nombreCompleto(a)}: quedó en el local.` }
     alDia()
     return 'bien'
   } catch (e) {
+    if (!esDeRed(e)) localSinConfirmar.delete(a.id)
     aviso.value = esDeRed(e)
       ? { tipo: 'error', texto: `No hay conexión: no se sabe si ${nombreCompleto(a)} quedó en el local. Volvé a escanearlo: no se registra dos veces.` }
       : { tipo: 'warn', texto: mensajeError(e) }
@@ -448,7 +458,7 @@ async function deshacerLocal(g: GuardadoLocal) {
     g.deshecho = true
     aviso.value = data.quitada
       ? { tipo: 'success', texto: `Deshecho: ${nombreCompleto(g.articulo)} ya no está marcado en el local.` }
-      : { tipo: 'info', texto: `${nombreCompleto(g.articulo)} sigue marcado en el local: alguien cambió la marca después.` }
+      : { tipo: 'info', texto: `${nombreCompleto(g.articulo)} sigue marcado en el local: ya estaba de antes o se cambió después.` }
     alDia()
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
@@ -622,16 +632,21 @@ async function deshacer(m: Movimiento) {
   let reintento = false
   try {
     // Si se corta la red, se repite: un deshacer ya hecho contesta «deshecho» y no se registra otra vez.
-    await conReintentos(() => http.post(`/stock/movimientos/${m.id}/deshacer`).catch((e) => {
+    const r = await conReintentos(() => http.post<{ paseAlLocal?: { quitada: boolean } }>(`/stock/movimientos/${m.id}/deshacer`).catch((e) => {
       if (reintento && e instanceof AxiosError && e.response?.data?.motivo === 'deshecho') return null
       if (esDeRed(e)) reintento = true
       throw e
     }), esDeRed)
-    aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.` }
+    const pase = r?.data?.paseAlLocal
+    const marca = !pase ? '' : pase.quitada
+      ? ' También se quitó la marca «en el local».'
+      : ' La marca «en el local» queda: ya estaba de antes o se cambió después.'
     await cargarRecientes()
     alDia()
     if (consulta.value?.tipo === 'ubicacion') await consultarUbicacion(consulta.value.ubicacion.id)
     else if(consulta.value?.tipo==='articulo') await consultarArticulo(consulta.value.articulo.id)
+    // Después de las consultas, que limpian el aviso.
+    aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.${marca}` }
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
   } finally {
@@ -800,7 +815,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <ul class="lista">
       <li v-for="g in guardadosLocal" :key="g.idLectura" :class="{ deshecho: g.deshecho }" :data-codigo="g.articulo.codigo">
         <div><span>{{ nombreCompleto(g.articulo) }}</span><small>{{ g.yaEstaba ? 'ya estaba en el local' : g.deshecho ? 'deshecho' : 'en el local' }}</small></div>
-        <Button v-if="!g.yaEstaba && !g.deshecho" label="Deshacer" icon="pi pi-undo" text size="small" @mousedown.prevent @click="deshacerLocal(g)" />
+        <Button v-if="!g.deshecho" label="Deshacer" icon="pi pi-undo" text size="small" @mousedown.prevent @click="deshacerLocal(g)" />
       </li>
     </ul>
   </section>

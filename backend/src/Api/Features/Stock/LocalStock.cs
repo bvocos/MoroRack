@@ -21,6 +21,7 @@ public static class LocalStock
     public const string Marcado = "Guardado en el local";
     public const string Desmarcado = "Deshecho: guardado en el local";
     public const string Pasado = "Pasó al local";
+    public const string PaseDeshecho = "Deshecho: pasó al local";
 
     public static void Mapear(RouteGroupBuilder grupo)
     {
@@ -34,9 +35,9 @@ public static class LocalStock
 
     private static string Descripcion(Articulo a) => string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x)));
 
-    private static RegistroAuditoria Registro(ClaimsPrincipal persona, Articulo a, string accion, object detalle) => new()
+    private static RegistroAuditoria Registro(ClaimsPrincipal persona, Articulo a, string accion, object detalle, DateTimeOffset? fecha = null) => new()
     {
-        FechaHora = DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
+        FechaHora = fecha ?? DateTimeOffset.UtcNow, UsuarioId = persona.IdUsuario(), Usuario = persona.FindFirstValue("usuario") ?? "",
         Accion = accion, Entidad = "Articulo", EntidadId = a.Id.ToString(), Descripcion = Descripcion(a),
         DetalleJson = JsonSerializer.Serialize(detalle, StockEndpoints.Json),
     };
@@ -45,10 +46,10 @@ public static class LocalStock
     /// La marca, con la fecha, y la primera y la última vez que pasó al local (se conservan aunque después se quite la marca).
     /// Devuelve si ya estaba (Deshacer no la quita si ya estaba).
     /// </summary>
-    public static bool Poner(Articulo a)
+    public static bool Poner(Articulo a, DateTimeOffset? cuando = null)
     {
         if (a.EnLocal) return true;
-        var ahora = DateTimeOffset.UtcNow;
+        var ahora = cuando ?? DateTimeOffset.UtcNow;
         (a.EnLocal, a.EnLocalDesde, a.UltimaVezLocal) = (true, ahora, ahora);
         a.PrimeraVezLocal ??= ahora;
         return false;
@@ -86,16 +87,17 @@ public static class LocalStock
         if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado «no se guarda en el depósito»: no es un producto del local.");
         var lectura = p.IdLectura ?? Guid.NewGuid();
         var (primeraAntes, ultimaAntes) = (articulo.PrimeraVezLocal, articulo.UltimaVezLocal);
-        var yaEstaba = Poner(articulo);
-        db.RegistrosAuditoria.Add(Registro(persona, articulo, Marcado, new { idLectura = lectura, yaEstaba, primeraAntes, ultimaAntes, EnLocal = new { antes = yaEstaba, ahora = true } }));
+        var ahora = DateTimeOffset.UtcNow;
+        var yaEstaba = Poner(articulo, ahora);
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, Marcado, new { idLectura = lectura, yaEstaba, primeraAntes, ultimaAntes, EnLocal = new { antes = yaEstaba, ahora = true } }, ahora));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return Results.Ok(new { repetido = false, yaEstaba, idLectura = lectura, vista = await Vista(db, articulo, ct) });
     }
 
     /// <summary>
-    /// Deshace una lectura de «Guardar en el LOCAL»: quita la marca sólo si la puso esa lectura y nadie la cambió después. Repetido,
-    /// contesta lo mismo.
+    /// Deshace una lectura de «Guardar en el LOCAL»: la marca y las fechas se rearman con lo que sigue vigente, así que se quita
+    /// sólo si no queda otra marca o pase que la sostenga y nadie la cambió después. Repetido, contesta lo mismo.
     /// </summary>
     private static async Task<IResult> Deshacer(PedidoDeshacerLocal p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
     {
@@ -106,23 +108,78 @@ public static class LocalStock
         var articulo = await db.Articulos.SingleAsync(a => a.Id == idArticulo, ct);
         if (await PorLectura(db, Desmarcado, p.IdLectura, ct) is not null)
             return Results.Ok(new { repetido = true, quitada = !articulo.EnLocal, vista = await Vista(db, articulo, ct) });
-        var yaEstaba = JsonDocument.Parse(marcado.DetalleJson!).RootElement.GetProperty("yaEstaba").GetBoolean();
-        // Después de esa lectura alguien cambió la marca (la quitó, la volvió a poner, pasó al local): no se toca.
-        var despues = await db.RegistrosAuditoria.AsNoTracking().AnyAsync(r => r.Entidad == "Articulo" && r.EntidadId == marcado.EntidadId && r.Id > marcado.Id
-            && (r.Accion == Marcado || r.Accion == Pasado || r.Accion == "Cambio" && r.DetalleJson!.Contains("\"EnLocal\"")), ct);
-        var quitar = !yaEstaba && articulo.EnLocal && !despues;
-        if (quitar)
-        {
-            (articulo.EnLocal, articulo.EnLocalDesde) = (false, null);
-            // Fue un error de lectura: no cuenta como que pasó al local. Vuelven las fechas de antes.
-            var d = JsonDocument.Parse(marcado.DetalleJson!).RootElement;
-            DateTimeOffset? Fecha(string nombre) => d.TryGetProperty(nombre, out var v) && v.ValueKind == JsonValueKind.String ? v.GetDateTimeOffset() : null;
-            (articulo.PrimeraVezLocal, articulo.UltimaVezLocal) = (Fecha("primeraAntes"), Fecha("ultimaAntes"));
-        }
-        db.RegistrosAuditoria.Add(Registro(persona, articulo, Desmarcado, new { idLectura = p.IdLectura, quitada = quitar, EnLocal = new { antes = true, ahora = !quitar } }));
+        // Fue un error de lectura: la marca y las fechas salen de lo que sigue vigente, como si esa lectura no hubiera pasado.
+        var antes = articulo.EnLocal;
+        await Reconstruir(db, articulo, marcado, ct);
+        var quitar = antes && !articulo.EnLocal;
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, Desmarcado, new { idLectura = p.IdLectura, quitada = quitar, EnLocal = new { antes, ahora = articulo.EnLocal } }));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return Results.Ok(new { repetido = false, quitada = quitar, vista = await Vista(db, articulo, ct) });
+    }
+
+    /// <summary>
+    /// Se deshizo el movimiento de un «Pasar al local» (en <c>StockEndpoints.Deshacer</c>, en la misma transacción): rearma la marca
+    /// y las fechas con lo que sigue vigente, la misma regla que Deshacer de «Guardar en el LOCAL». La marca puede quedar, pero el
+    /// pase deshecho no cuenta como que pasó por el local. Devuelve si quitó la marca (null si no era un pase).
+    /// </summary>
+    internal static async Task<bool?> DeshacerPase(AppDbContext db, ClaimsPrincipal persona, Articulo articulo, Guid idLectura, CancellationToken ct)
+    {
+        if (await PorLectura(db, Pasado, idLectura, ct) is not { } pase || pase.EntidadId != articulo.Id.ToString()) return null;
+        var antes = articulo.EnLocal;
+        await Reconstruir(db, articulo, pase, ct);
+        var quitar = antes && !articulo.EnLocal;
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, PaseDeshecho, new { idLectura, quitada = quitar, EnLocal = new { antes, ahora = articulo.EnLocal } }));
+        await db.SaveChangesAsync(ct);
+        return quitar;
+    }
+
+    /// <summary>
+    /// La marca y la primera y la última vez en el local, a partir de lo que sigue vigente: se repasan en orden las marcas a mano,
+    /// «Guardar en el LOCAL» y los pases al local, sin los deshechos (ni <paramref name="deshecho"/>, que se está deshaciendo).
+    /// Cuenta cada vez que el producto entra al local; una marca sobre algo que ya estaba no es una entrada nueva, salvo que lo
+    /// que lo había puesto se haya deshecho. Lo de antes de la auditoría sale del primer registro (su «antes»), nunca de la copia
+    /// que guarda cada registro posterior. La marca nunca se pone por esto: sólo puede quedar o quitarse.
+    /// </summary>
+    private static async Task Reconstruir(AppDbContext db, Articulo articulo, RegistroAuditoria deshecho, CancellationToken ct)
+    {
+        var id = articulo.Id.ToString();
+        var registros = await db.RegistrosAuditoria.AsNoTracking().Where(r => r.Entidad == "Articulo" && r.EntidadId == id
+                && (r.Accion == "Cambio" || r.Accion == Marcado || r.Accion == Pasado || r.Accion == Desmarcado || r.Accion == PaseDeshecho))
+            .OrderBy(r => r.Id).ToListAsync(ct);
+        static JsonElement Detalle(RegistroAuditoria r) => JsonDocument.Parse(r.DetalleJson).RootElement;
+        static string? Lectura(RegistroAuditoria r) =>
+            Detalle(r).TryGetProperty("idLectura", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static bool? EnLocal(RegistroAuditoria r, string cual) =>
+            Detalle(r).TryGetProperty("EnLocal", out var e) && e.ValueKind == JsonValueKind.Object && e.TryGetProperty(cual, out var v)
+                && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
+        static DateTimeOffset? Fecha(RegistroAuditoria r, string nombre) =>
+            Detalle(r).TryGetProperty(nombre, out var v) && v.ValueKind == JsonValueKind.String ? v.GetDateTimeOffset() : null;
+        var deshechas = registros.Where(r => r.Accion is Desmarcado or PaseDeshecho).Select(Lectura).OfType<string>().ToHashSet();
+        var cambios = registros.Where(r => r.Accion is "Cambio" or Marcado or Pasado && EnLocal(r, "ahora") is not null).ToList();
+        // Antes del primer registro: lo que había sin rastro en la auditoría.
+        var primero = cambios.FirstOrDefault();
+        var estado = primero is not null && EnLocal(primero, "antes") == true;
+        DateTimeOffset? primera = primero is null ? articulo.PrimeraVezLocal : Fecha(primero, "primeraAntes");
+        DateTimeOffset? ultima = primero is null ? articulo.UltimaVezLocal : Fecha(primero, "ultimaAntes");
+        DateTimeOffset? desde = estado ? articulo.EnLocalDesde : null;
+        foreach (var r in cambios)
+        {
+            if (r.Id == deshecho.Id || r.Accion != "Cambio" && Lectura(r) is { } l && deshechas.Contains(l)) continue;
+            var ahora = EnLocal(r, "ahora")!.Value;
+            if (ahora && !estado)
+            {
+                primera = primera is { } p && p <= r.FechaHora ? p : r.FechaHora;
+                ultima = ultima is { } u && u >= r.FechaHora ? u : r.FechaHora;
+                desde = r.FechaHora;
+            }
+            if (!ahora) desde = null;
+            estado = ahora;
+        }
+        articulo.PrimeraVezLocal = primera;
+        articulo.UltimaVezLocal = ultima;
+        if (articulo.EnLocal && !estado) (articulo.EnLocal, articulo.EnLocalDesde) = (false, null);
+        else if (articulo.EnLocal && desde is not null) articulo.EnLocalDesde = desde;
     }
 
     /// <summary>
@@ -147,9 +204,11 @@ public static class LocalStock
         if (articulo.NoSeGuarda) return StockEndpoints.Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado «no se guarda en el depósito»: no es un producto del local.");
         var r = await StockEndpoints.Registrar(db, persona, articulo, p.Cantidad, p.UbicacionId, null, MotivoMovimiento.Retirar, "Pasó al local", null, lectura, ct);
         if (r.Error is not null) return r.Error;
-        var yaEstaba = Poner(articulo);
+        var (primeraAntes, ultimaAntes) = (articulo.PrimeraVezLocal, articulo.UltimaVezLocal);
+        var ahora = DateTimeOffset.UtcNow;
+        var yaEstaba = Poner(articulo, ahora);
         var codigo = (await StockEndpoints.Fichas(db, [p.UbicacionId], ct))[p.UbicacionId].Codigo;
-        db.RegistrosAuditoria.Add(Registro(persona, articulo, Pasado, new { idLectura = lectura, cantidad = p.Cantidad, desde = codigo, yaEstaba, EnLocal = new { antes = yaEstaba, ahora = true } }));
+        db.RegistrosAuditoria.Add(Registro(persona, articulo, Pasado, new { idLectura = lectura, cantidad = p.Cantidad, desde = codigo, yaEstaba, primeraAntes, ultimaAntes, EnLocal = new { antes = yaEstaba, ahora = true } }, ahora));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return Results.Ok(new { repetido = false, idLectura = lectura, quedan = await Saldos.De(db, p.UbicacionId, p.ArticuloId, ct), vista = await Vista(db, articulo, ct) });

@@ -210,7 +210,7 @@ Al abrir un pedido, incluso antes de tomarlo, se ve dónde está cada producto (
 - **Permiso:** `GET /api/stock/lugares` (el frente de cada mueble) pasa de `stock.mover` a `stock.ver`, porque quien arma o consulta también lo necesita. No cambia nada más.
 - **Pruebas:** vitest (orden de las paradas) y Playwright (`dispositivos-minimapa.spec.ts` en computadora, tablet y celular: orden, frente marcado, foco y campo sin tapar).
 
-### El local, fácil de usar (rama `stock-local`; en revisión)
+### El local, fácil de usar (rama `stock-local`; unido a develop el 28/12, PR #22)
 
 Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se calcula con Dux. Esto lo hace fácil de usar (`LocalStock.cs`, `LocalView.vue`).
 
@@ -225,12 +225,14 @@ Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se cal
 
 Para saber qué productos con stock nunca pasaron por el local (`NuncaExhibidos.cs`, `NuncaExhibidosView.vue`).
 
-- **Primera y última vez en el local:** `Articulos.PrimeraVezLocal` y `UltimaVezLocal` se ponen cada vez que un producto pasa al local (la marca a mano, «Guardar en el LOCAL» o «Pasar al local») y se conservan aunque después se quite la marca. Una lectura de «Guardar en el LOCAL» que se deshace fue un error y no cuenta (vuelven las fechas de antes).
-- **Lo anterior** se completó desde la auditoría (migración `PrimeraVezLocal`, con `NuncaExhibidos.SqlCompletar`): cada marca «Local» puesta, sin contar las quitadas ni las deshechas. Lo que ya estaba marcado sin rastro en la auditoría cuenta desde su fecha de marca.
+- **Primera y última vez en el local:** `Articulos.PrimeraVezLocal` y `UltimaVezLocal` se ponen cada vez que un producto pasa al local (la marca a mano, «Guardar en el LOCAL» o «Pasar al local») y se conservan aunque después se quite la marca. Una lectura de «Guardar en el LOCAL» o un «Pasar al local» que se deshace fue un error y no cuenta (vuelven las fechas de antes).
+- **Deshacer «Pasar al local»** (desde «Lo último que hiciste»), en la misma transacción que revierte el movimiento, y el Deshacer de «Guardar en el LOCAL»: la marca y la primera y la última vez se rearman con las marcas y los pases que siguen vigentes, repasados en orden, nunca con la copia de lo que había antes. Una marca sobre algo que ya estaba cuenta como entrada al local si lo que lo había puesto se deshace. Si ya estaba marcado de antes, o queda otro pase o marca vigente, la marca queda; deshechos todos, queda sin marca, sin fechas y como nunca exhibido. La pantalla dice si la quitó o la dejó, y en «Guardados en el local» también se puede deshacer lo que ya estaba.
+- **Corte de wifi al guardar en el LOCAL:** si se pierde la respuesta, volver a escanear ese producto reintenta con el mismo identificador. Figura como guardado (no «ya estaba en el local») y se puede deshacer.
+- **Lo anterior** se completó desde la auditoría (migración `PrimeraVezLocal`, con `NuncaExhibidos.SqlCompletar`): cada marca «Local» puesta, sin contar las quitadas ni las deshechas, ni los pases al local deshechos. Lo que ya estaba marcado sin rastro en la auditoría cuenta desde su fecha de marca.
 - **Listado** (`/local/nunca-exhibidos`, desde la sección Local, `stock.ver`; `GET /api/stock/nunca-exhibidos`): los modelos activos con stock (en Dux o ubicado) que nunca pasaron por el local, con la cantidad, dónde está, la marca y la categoría. Se agrupa por código: si se exhibió un talle o un color, el modelo cuenta como exhibido. El detalle por variante se abre en cada modelo. Con búsqueda (por un código de barras se ve el modelo entero), marca, categoría, exportar (una fila por variante) y «Pasar al local» (desde una ubicación, con cantidad, o sólo la marca si no está ubicado).
 - **Desde cuándo hay registro:** la pantalla dice la fecha de la primera entrada de la auditoría; lo exhibido antes no figura.
 - **Base:** una migración que sólo agrega (`PrimeraVezLocal`): las dos columnas y los datos completados desde la auditoría.
-- **Pruebas:** xUnit (las fechas se conservan al quitar la marca y Deshacer no cuenta, lo completado desde la auditoría, el agrupado por código con filtros y el detalle) y Playwright (`dispositivos-exhibidos.spec.ts` en computadora, tablet y celular: listado, detalle, exportar y pasar al local).
+- **Pruebas:** xUnit (las fechas se conservan al quitar la marca y Deshacer no cuenta, deshacer un pase en sus tres casos, un pase con otra entrada posterior deshechos en los dos órdenes, lo completado desde la auditoría sin los pases deshechos, el agrupado por código con filtros y el detalle) y Playwright (`dispositivos-exhibidos.spec.ts` en computadora, tablet y celular: listado, detalle, exportar, pasar al local, deshacerlo desde Stock y volver a pasarlo; `dispositivos-local.spec.ts` suma el corte de wifi al guardar en el LOCAL).
 
 ### Tienda Nube: cierre solo de las líneas sin emparejar y resumen de la relectura (rama `tn-cierre-solo`; en revisión)
 

@@ -1551,4 +1551,162 @@ public sealed class StockTests : IAsyncLifetime
         var despues = await consulta.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos");
         Assert.DoesNotContain(despues.GetProperty("modelos").EnumerateArray(), m => m.GetProperty("codigo").GetString() == "JO002");
     }
+
+    private async Task<JsonElement> DeshacerPase(Guid lectura)
+    {
+        long id;
+        await using (var alcance = api.Services.CreateAsyncScope())
+            id = await alcance.ServiceProvider.GetRequiredService<AppDbContext>().Movimientos.Where(m => m.IdLectura == lectura).Select(m => m.Id).SingleAsync();
+        var r = await admin.PostAsync($"/api/stock/movimientos/{id}/deshacer", null);
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        return await Cuerpo(r);
+    }
+
+    private async Task<bool> NuncaExhibido(string codigo) =>
+        (await admin.GetFromJsonAsync<JsonElement>("/api/stock/nunca-exhibidos")).GetProperty("modelos").EnumerateArray().Any(m => m.GetProperty("codigo").GetString() == codigo);
+
+    [Fact]
+    public async Task Deshacer_un_pase_al_local_quita_la_marca_que_puso_y_no_cuenta_como_exhibido()
+    {
+        if (!datos.Disponible) return;
+        await MoverBien(admin, "PELOTAS", 3, null, "P01-E01-N01");
+        var lectura = Guid.NewGuid();
+        await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 2, lectura);
+        Assert.False(await NuncaExhibido("PEL-3"));
+        var r = await DeshacerPase(lectura);
+        Assert.True(r.GetProperty("paseAlLocal").GetProperty("quitada").GetBoolean());
+        Assert.Equal(3m, await Saldo("P01-E01-N01", "PELOTAS"));
+        var a = await EnLaBase("PELOTAS");
+        Assert.Equal((false, (DateTimeOffset?)null, (DateTimeOffset?)null, (DateTimeOffset?)null), (a.EnLocal, a.EnLocalDesde, a.PrimeraVezLocal, a.UltimaVezLocal));
+        // Vuelve al listado de los que nunca se exhibieron.
+        Assert.True(await NuncaExhibido("PEL-3"));
+        // Un movimiento común se deshace como siempre, sin nada del local.
+        var comun = await MoverBien(admin, "PELOTAS", 1, null, "P01-E01-N01");
+        var otro = await Cuerpo(await admin.PostAsync($"/api/stock/movimientos/{comun}/deshacer", null));
+        Assert.False(otro.TryGetProperty("paseAlLocal", out _));
+    }
+
+    [Fact]
+    public async Task Deshacer_un_pase_de_algo_ya_marcado_deja_la_marca_y_las_fechas_de_antes()
+    {
+        if (!datos.Disponible) return;
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["PELOTAS"] }, enLocal = true });
+        var antes = await EnLaBase("PELOTAS");
+        await MoverBien(admin, "PELOTAS", 3, null, "P01-E01-N01");
+        var lectura = Guid.NewGuid();
+        await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 1, lectura);
+        var r = await DeshacerPase(lectura);
+        Assert.False(r.GetProperty("paseAlLocal").GetProperty("quitada").GetBoolean());
+        var a = await EnLaBase("PELOTAS");
+        Assert.Equal((true, antes.PrimeraVezLocal, antes.UltimaVezLocal), (a.EnLocal, a.PrimeraVezLocal, a.UltimaVezLocal));
+        Assert.False(await NuncaExhibido("PEL-3"));
+    }
+
+    [Fact]
+    public async Task Deshacer_un_pase_con_una_marca_posterior_deja_la_marca_y_cuenta_solo_la_posterior()
+    {
+        if (!datos.Disponible) return;
+        await MoverBien(admin, "PELOTAS", 3, null, "P01-E01-N01");
+        var lectura = Guid.NewGuid();
+        await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 1, lectura);
+        // Después alguien le quita la marca y la vuelve a poner.
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["PELOTAS"] }, enLocal = false });
+        await admin.PutAsJsonAsync("/api/stock/articulos/local", new { ids = new[] { articulos["PELOTAS"] }, enLocal = true });
+        DateTimeOffset posterior;
+        await using (var alcance = api.Services.CreateAsyncScope())
+            posterior = await alcance.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria
+                .Where(x => x.EntidadId == articulos["PELOTAS"].ToString() && x.Accion == "Cambio" && x.DetalleJson.Contains("\"ahora\":true")).Select(x => x.FechaHora).SingleAsync();
+        var r = await DeshacerPase(lectura);
+        Assert.False(r.GetProperty("paseAlLocal").GetProperty("quitada").GetBoolean());
+        var a = await EnLaBase("PELOTAS");
+        Assert.True(a.EnLocal);
+        Assert.Equal(posterior.ToUnixTimeMilliseconds(), a.PrimeraVezLocal!.Value.ToUnixTimeMilliseconds());
+        Assert.Equal(posterior.ToUnixTimeMilliseconds(), a.UltimaVezLocal!.Value.ToUnixTimeMilliseconds());
+        Assert.False(await NuncaExhibido("PEL-3"));
+    }
+
+    [Fact]
+    public async Task Lo_completado_desde_la_auditoria_no_cuenta_los_pases_deshechos()
+    {
+        if (!datos.Disponible) return;
+        await MoverBien(admin, "PELOTAS", 3, null, "P01-E01-N01");
+        var deshecho = Guid.NewGuid();
+        await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 1, deshecho);
+        await DeshacerPase(deshecho);
+        await MoverBien(admin, "ULTRA102", 3, null, "P01-E01-N01");
+        await PasarAlLocal(admin, "ULTRA102", "P01-E01-N01", 1, Guid.NewGuid());
+        // Como antes de la migración: sin las fechas.
+        await using var alcance = api.Services.CreateAsyncScope();
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Articulos.ExecuteUpdateAsync(s => s.SetProperty(a => a.PrimeraVezLocal, (DateTimeOffset?)null).SetProperty(a => a.UltimaVezLocal, (DateTimeOffset?)null));
+        await db.Database.ExecuteSqlRawAsync(Api.Features.Stock.NuncaExhibidos.SqlCompletar);
+        Assert.Null((await EnLaBase("PELOTAS")).PrimeraVezLocal);
+        Assert.NotNull((await EnLaBase("ULTRA102")).PrimeraVezLocal);
+        Assert.True(await NuncaExhibido("PEL-3"));
+        Assert.False(await NuncaExhibido("ULTRA102"));
+    }
+
+    private async Task<DateTimeOffset> CuandoLectura(Guid lectura)
+    {
+        await using var alcance = api.Services.CreateAsyncScope();
+        var texto = lectura.ToString();
+        return await alcance.ServiceProvider.GetRequiredService<AppDbContext>().RegistrosAuditoria
+            .Where(x => (x.Accion == "Pasó al local" || x.Accion == "Guardado en el local") && x.DetalleJson.Contains(texto)).Select(x => x.FechaHora).SingleAsync();
+    }
+
+    private static void MismaFecha(DateTimeOffset esperada, DateTimeOffset? real) =>
+        Assert.Equal(esperada.ToUnixTimeMilliseconds(), real!.Value.ToUnixTimeMilliseconds());
+
+    [Theory]
+    [InlineData("pase", true)]
+    [InlineData("pase", false)]
+    [InlineData("guardado", true)]
+    [InlineData("guardado", false)]
+    public async Task Deshacer_un_pase_con_otra_entrada_posterior_rearma_las_fechas_con_lo_vigente_y_deshacer_las_dos_lo_deja_sin_exhibir(string segunda, bool primeroElPase)
+    {
+        if (!datos.Disponible) return;
+        await MoverBien(admin, "PELOTAS", 3, null, "P01-E01-N01");
+        // Pase 1 sobre un producto que nunca estuvo en el local; después otra entrada (otro pase o «Guardar en el LOCAL») con la marca ya puesta.
+        var pase = Guid.NewGuid();
+        await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 1, pase);
+        var otra = Guid.NewGuid();
+        if (segunda == "pase") await PasarAlLocal(admin, "PELOTAS", "P01-E01-N01", 1, otra);
+        else Assert.True((await admin.PostAsJsonAsync("/api/stock/local/marcar", new { articuloId = articulos["PELOTAS"], idLectura = otra })).IsSuccessStatusCode);
+        var (t1, t2) = (await CuandoLectura(pase), await CuandoLectura(otra));
+
+        async Task Deshacer(Guid lectura)
+        {
+            if (lectura == pase || segunda == "pase") { await DeshacerPase(lectura); return; }
+            var r = await admin.PostAsJsonAsync("/api/stock/local/deshacer", new { idLectura = lectura });
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+        }
+
+        // Se deshace una: la marca queda y las fechas son las de la que sigue vigente, no las copiadas de antes.
+        await Deshacer(primeroElPase ? pase : otra);
+        var vigente = primeroElPase ? t2 : t1;
+        var a = await EnLaBase("PELOTAS");
+        Assert.True(a.EnLocal);
+        MismaFecha(vigente, a.PrimeraVezLocal);
+        MismaFecha(vigente, a.UltimaVezLocal);
+        Assert.False(await NuncaExhibido("PEL-3"));
+
+        // Lo completado desde la auditoría (la migración) da lo mismo.
+        await using (var alcance = api.Services.CreateAsyncScope())
+        {
+            var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Articulos.ExecuteUpdateAsync(s => s.SetProperty(x => x.PrimeraVezLocal, (DateTimeOffset?)null).SetProperty(x => x.UltimaVezLocal, (DateTimeOffset?)null));
+            await db.Database.ExecuteSqlRawAsync(Api.Features.Stock.NuncaExhibidos.SqlCompletar);
+        }
+        a = await EnLaBase("PELOTAS");
+        MismaFecha(vigente, a.PrimeraVezLocal);
+        MismaFecha(vigente, a.UltimaVezLocal);
+
+        // Se deshacen las dos: sin marca, sin fechas y nunca exhibido.
+        await Deshacer(primeroElPase ? otra : pase);
+        a = await EnLaBase("PELOTAS");
+        Assert.False(a.EnLocal);
+        Assert.Null(a.PrimeraVezLocal);
+        Assert.Null(a.UltimaVezLocal);
+        Assert.True(await NuncaExhibido("PEL-3"));
+    }
 }
