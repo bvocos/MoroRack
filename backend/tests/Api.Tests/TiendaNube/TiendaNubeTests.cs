@@ -1212,19 +1212,94 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Despachado_en_Tienda_Nube_con_una_linea_sin_emparejar_no_se_cierra_a_ciegas()
+    public async Task Despachado_con_una_linea_sin_emparejar_cuyo_codigo_no_tiene_stock_ubicado_se_cierra_solo()
     {
         if (!datos.Disponible) return;
-        // BP1027 no tiene stock ubicado, pero la otra línea no se sabe qué producto es: la decide una persona.
-        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ZZZ-NADA", "Regalo sin código", 1)]);
+        // ZZZ-NADA no es ningún artículo de Dux, y BP1027 no tiene stock ubicado: no hay nada que descontar.
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ZZZ-NADA", "Regalo con código", 1)]);
         await Activar();
         await Leer();
+        Cambiar(1002, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 2);
+        Assert.Equal(("Despachado", false), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
+        Assert.Equal(0, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task Despachado_con_una_linea_sin_emparejar_cuyo_codigo_tiene_stock_ubicado_lo_decide_una_persona()
+    {
+        if (!datos.Disponible) return;
+        // JO002 sin variante no se empareja sola (tiene tres talles), y uno de sus talles tiene stock ubicado.
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "JO002", "Zapatilla sin talle", 1)]);
+        await Activar();
+        await Leer();
+        Assert.Null(await EnBase(db => db.LineasPedido.Where(l => l.Sku == "JO002").Select(l => l.ArticuloId).SingleAsync()));
+        await Guardar("P01-E01-N01", "JO002-42", 1);
         Cambiar(1002, "shipped");
         await Leer();
         var p = await PedidoPorNumero(admin, 2);
         Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
         Assert.Equal(0, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
         Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task Despachado_con_una_linea_sin_SKU_lo_decide_una_persona()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, null, "Regalo sin código", 1)]);
+        await Activar();
+        await Leer();
+        Cambiar(1002, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 2);
+        Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task El_pedido_que_vuelve_por_el_margen_sin_cambios_no_cuenta_como_actualizado_pero_se_recalcula()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        // Tienda Nube no lo modificó, pero el margen lo trae otra vez: no es «actualizado».
+        var otra = await Leer();
+        Assert.Equal((1, 0, 0), (otra!.Leidos, otra.Nuevos, otra.Actualizados));
+        // Lo mismo, pero quedó trabado («falta registrar» con un envío sin despachar): se recalcula, se destraba y sí cuenta.
+        await EnBase(db => db.Pedidos.ExecuteUpdateAsync(s => s.SetProperty(p => p.SalioSinRegistrar, true)));
+        var destrabado = await Leer();
+        Assert.Equal(1, destrabado!.Actualizados);
+        Assert.False((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+    }
+
+    [Fact]
+    public async Task La_relectura_destraba_sin_que_Tienda_Nube_los_modifique_y_resume_que_paso_con_cada_uno()
+    {
+        if (!datos.Disponible) return;
+        // 1: trabado por «embalado». 2: despachado en Tienda Nube sin stock ubicado. 3: despachado con stock, ya marcado de antes.
+        PedidoSimple(1001, Ayer, envio: "unshipped", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta 2", 1)]);
+        PedidoSimple(1003, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "CESPED", "Césped", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "CESPED", 2);
+        Cambiar(1003, "shipped");
+        await Leer();
+        Assert.True((await PedidoPorNumero(admin, 3)).GetProperty("salioSinRegistrar").GetBoolean());
+        // Sin tocar la fecha de modificación de Tienda Nube: el 1 queda trabado como antes y el 2 figura despachado allá.
+        tn.Pedidos[1002]["shipping_status"] = "shipped";
+        await EnBase(db => db.Pedidos.Where(p => p.Numero == 1).ExecuteUpdateAsync(s => s.SetProperty(p => p.SalioSinRegistrar, true)));
+
+        await using var alcance = api.Services.CreateAsyncScope();
+        var resumen = await alcance.ServiceProvider.GetRequiredService<LecturaTiendaNube>().Releer(CancellationToken.None);
+        Assert.Equal(new ResumenRelectura(3, CerradosSolos: 1, PorRegistrar: 1, PorPreparar: 1), resumen);
+        Assert.Equal(("PorPreparar", false), ((await PedidoPorNumero(admin, 1)).GetProperty("estado").GetString(), (await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(("Despachado", false), ((await PedidoPorNumero(admin, 2)).GetProperty("estado").GetString(), (await PedidoPorNumero(admin, 2)).GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.True((await PedidoPorNumero(admin, 3)).GetProperty("salioSinRegistrar").GetBoolean());
     }
 
     [Fact]

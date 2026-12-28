@@ -8,6 +8,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Api.Features.Pedidos;
 
 public sealed record ResumenLectura(int Leidos, int Nuevos, int Actualizados, bool CargaInicial);
+/// <summary>Qué pasó en una relectura por Id: cuántos se leyeron, se cerraron solos, quedan por registrar y volvieron a «Por preparar».</summary>
+public sealed record ResumenRelectura(int Leidos, int CerradosSolos, int PorRegistrar, int PorPreparar);
 
 /// <summary>Lee pedidos de Tienda Nube: la carga inicial, la revisión por fecha de modificación y los avisos de los webhooks.</summary>
 public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente, SecretosTiendaNube secretos, ImportadorPedidos importador,
@@ -83,28 +85,38 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
     /// los trae si Tienda Nube no los modificó: así se destraban los que quedaron marcados con la regla anterior, y se corrige
     /// cualquier cambio que se haya perdido. De a uno, respetando el límite de consultas (lo maneja el cliente).
     /// </summary>
-    public async Task<int> Releer(CancellationToken ct)
+    public async Task<ResumenRelectura> Releer(CancellationToken ct)
     {
-        if (await Conectada(ct) is not { Conexion.Activa: true } conexion) return 0;
+        var nada = new ResumenRelectura(0, 0, 0, 0);
+        if (await Conectada(ct) is not { Conexion.Activa: true } conexion) return nada;
         var revision = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
-        if (revision?.CargaInicialEn is not { } cargaInicial) return 0;
+        if (revision?.CargaInicialEn is not { } cargaInicial) return nada;
         var ids = await db.Pedidos.AsNoTracking().Where(p => !p.Cancelado && (p.Estado != EstadoPedido.Despachado || p.SalioSinRegistrar))
             .OrderBy(p => p.Numero).Select(p => p.IdTiendaNube).ToListAsync(ct);
-        var cambiados = 0;
+        int cerradosSolos = 0, porRegistrar = 0, aPorPreparar = 0;
+        // Cómo está cada pedido, antes y después de leerlo: así el resumen dice qué pasó, también con los que ya estaban marcados.
+        Task<(EstadoPedido Estado, bool Marcado)> Como(long id) => db.Pedidos.AsNoTracking().Where(p => p.IdTiendaNube == id)
+            .Select(p => ValueTuple.Create(p.Estado, p.SalioSinRegistrar)).SingleAsync(ct);
         foreach (var id in ids)
         {
             JsonElement crudo;
             try { crudo = await cliente.Pedido(conexion.Tienda, conexion.Token, id, ct); }
             catch (TiendaNubeException ex) when (ex.Tipo == TipoErrorTiendaNube.NoEncontrado) { continue; }
             if (LectorTiendaNube.Pedido(crudo) is not { } leido) continue;
-            if (await importador.Aplicar(leido, cargaInicial: false, cargaInicial, ct) == ResultadoImportacion.Actualizado) cambiados++;
+            var antes = await Como(id);
+            await importador.Aplicar(leido, cargaInicial: false, cargaInicial, ct);
             db.ChangeTracker.Clear();
+            var despues = await Como(id);
+            if (despues.Marcado) porRegistrar++;
+            else if (despues.Estado == EstadoPedido.Despachado && (antes.Estado != EstadoPedido.Despachado || antes.Marcado)) cerradosSolos++;
+            else if (despues.Estado == EstadoPedido.PorPreparar && (antes.Marcado || antes.Estado != EstadoPedido.PorPreparar)) aPorPreparar++;
         }
         var r = await db.RevisionesTiendaNube.SingleAsync(ct);
         r.RelecturaEn = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
-        log.LogInformation("Tienda Nube: se volvieron a leer {Cuantos} pedidos sin despachar.", ids.Count);
-        return ids.Count;
+        log.LogInformation("Tienda Nube: se volvieron a leer {Cuantos} pedidos sin despachar: {CerradosSolos} se cerraron solos, {PorRegistrar} quedan por registrar de dónde salieron y {PorPreparar} volvieron a «Por preparar».",
+            ids.Count, cerradosSolos, porRegistrar, aPorPreparar);
+        return new ResumenRelectura(ids.Count, cerradosSolos, porRegistrar, aPorPreparar);
     }
 
     /// <summary>
