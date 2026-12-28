@@ -6,10 +6,10 @@ test.use({ storageState: sesionDe('armador') })
 
 /**
  * El local hecho fácil, en las tres pantallas. Cada pantalla tiene sus productos LOC{n}-* del Dux falso, que no usa ninguna
- * otra prueba, y guarda en la zona RECEPCION (nadie revisa todo su contenido).
+ * otra prueba, y guarda en la zona PISO-LOCAL, que es sólo de estas pruebas.
  */
 const PANTALLA: Record<string, number> = { computadora: 1, tablet: 2, celular: 3 }
-const ZONA = 'RECEPCION'
+const ZONA = 'PISO-LOCAL'
 const barras = (n: number, k: 'A' | 'B' | 'P' | 'Q' | 'F') => `77900001500${n}${'ABPQF'.indexOf(k) + 1}`
 
 const sinDesborde = async (page: Page) =>
