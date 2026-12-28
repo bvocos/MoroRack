@@ -17,7 +17,7 @@ import {
   cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, textoLocal, verCantidad,
   type FichaUbicacion, type Lectura, type ResultadoLectura,
 } from '@/stock'
-import { accion, accionesLocal, lineasVisibles, marcas, porResolver, sobraDelDeposito, textoEntrega, textoEstado, ubicacionesPendientes, type AccionLocal, type DetallePedido, type LineaDetalle } from '@/pedidos'
+import { accion, accionesLocal, hace, lineasVisibles, marcas, porResolver, sobraDelDeposito, textoEntrega, textoEnvioTienda, textoEstado, ubicacionesPendientes, type AccionLocal, type DetallePedido, type LineaDetalle } from '@/pedidos'
 
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 
@@ -91,6 +91,18 @@ function salidaRegistrada(p:DetallePedido) {
 const cerrarSinPreparar = () => hacer('cerrar', () => http.post(`/pedidos/${id.value}/cerrar`), () => {
   aviso.value = { tipo: 'success', texto: `El pedido #${pedido.value?.numero} quedó cerrado: no había nada para preparar.` }
 })
+
+/** Despachado en Tienda Nube sin registrar de dónde salió: el encargado lo cierra sin descontar, con el motivo. */
+const sinDescontar = ref<{ motivo: string; error: string } | null>(null)
+async function cerrarSinDescontar() {
+  const s = sinDescontar.value
+  if (!s) return
+  if (s.motivo.trim().length < 3) { s.error = 'Escribí el motivo.'; return }
+  await hacer('sinDescontar', () => http.post(`/pedidos/${id.value}/cerrar-sin-descontar`, { motivo: s.motivo.trim() }), () => {
+    sinDescontar.value = null
+    aviso.value = { tipo: 'success', texto: `El pedido #${pedido.value?.numero} quedó cerrado sin descontar nada del depósito.` }
+  })
+}
 
 // ——— Lecturas: armar, registrar de dónde salió y controlar ———
 
@@ -235,7 +247,7 @@ function resumenLectura(texto: string, cuerpo: Record<string, unknown>, antes: D
     const l = p.lineas.find(x => x.controlado !== (previa(x.id)?.controlado ?? 0))
     return l ? `${nombre(l)} está bien: ${verCantidad(l.controlado)} de ${verCantidad(l.requerido)}.` : `«${texto}» está bien.`
   }
-  if (p.estado === 'Despachado' && antes?.salioSinRegistrar) return 'Listo: quedó registrado de dónde salió el pedido.'
+  if (p.estado === 'Despachado' && antes?.salioSinRegistrar && !p.salioSinRegistrar) return 'Listo: quedó registrado de dónde salió el pedido.'
   if (p.estado === 'Armado') return 'Pedido armado. Listo para el control de embalaje.'
   const l = p.lineas.find(x => x.retirado !== (previa(x.id)?.retirado ?? 0))
   return `Sacaste ${verCantidad(Number(cuerpo.cantidad))} × ${l ? nombre(l) : texto} de ${ubicacion.value?.codigo}.`
@@ -453,10 +465,26 @@ const estadoLinea = (l: LineaDetalle) =>
       Se canceló en Tienda Nube.<template v-if="pedido.hayQueDevolver"> Lo que ya se sacó tiene que volver: tocá «Devolver» (a una ubicación) o «Volvió al local» en cada producto.</template>
     </Message>
     <Message v-else-if="pedido.hayQueDevolver" severity="warn">El pedido cambió en Tienda Nube después de sacar mercadería: devolvé lo que sobra a una ubicación, o confirmá que volvió al local.</Message>
+    <dl class="dos-estados" data-prueba="estados">
+      <div><dt>MoroRack</dt><dd data-prueba="estado-mororack">{{ textoEstado(pedido.estado) }} <small v-if="pedido.estadoDesde">· desde {{ verFecha(pedido.estadoDesde) }} ({{ hace(pedido.estadoDesde) }})</small></dd></div>
+      <div><dt>Tienda Nube</dt><dd data-prueba="estado-tienda">{{ pedido.cancelado ? 'Cancelado' : textoEnvioTienda(pedido.envioTienda) }} <small v-if="pedido.envioTiendaDesde">· desde {{ verFecha(pedido.envioTiendaDesde) }} ({{ hace(pedido.envioTiendaDesde) }})</small></dd></div>
+    </dl>
     <Message v-if="pedido.salioSinRegistrar" severity="error" data-prueba="sin-registrar">
-      Tienda Nube dice que ya se {{ pedido.envioTienda === 'shipped' || pedido.envioTienda === 'delivered' ? 'despachó' : 'embaló' }}, pero en MoroRack no se sacó nada.
-      Escaneá de qué ubicación salió cada producto. No se descuenta solo.
+      Tienda Nube ya lo {{ pedido.envioTienda === 'delivered' ? 'entregó' : 'despachó' }}, pero en MoroRack no se registró de dónde salió.
+      Escaneá de qué ubicación salió cada producto, o tocá «Sale del local». No se descuenta solo.
     </Message>
+    <section v-if="pedido.salioSinRegistrar && sesion.puede('pedidos.cerrarsindescontar')" class="panel" data-prueba="panel-sin-descontar">
+      <Button v-if="!sinDescontar" label="Cerrar sin descontar" severity="secondary" outlined data-prueba="cerrar-sin-descontar" @click="sinDescontar = { motivo: '', error: '' }" />
+      <form v-else class="formulario" @submit.prevent="cerrarSinDescontar">
+        <label for="motivo-sin-descontar">¿Por qué no se registra de dónde salió? No se descuenta nada del depósito y queda en la auditoría.</label>
+        <InputText id="motivo-sin-descontar" v-model="sinDescontar.motivo" maxlength="300" fluid autocomplete="off" placeholder="Por ejemplo: salió del local" />
+        <Message v-if="sinDescontar.error" severity="error">{{ sinDescontar.error }}</Message>
+        <div class="acciones">
+          <Button type="submit" label="Cerrar sin descontar" :loading="ocupado === 'sinDescontar'" data-prueba="confirmar-sin-descontar" />
+          <Button type="button" label="Cancelar" text @click="sinDescontar = null" />
+        </div>
+      </form>
+    </section>
 
     <section v-if="queHacer === 'tomar'" class="panel">
       <p v-if="pedido.armandoPor" class="ayuda">Lo está armando {{ pedido.armandoPor }}.</p>
@@ -618,6 +646,11 @@ const estadoLinea = (l: LineaDetalle) =>
 </template>
 
 <style scoped>
+.dos-estados { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: .5rem 0; }
+.dos-estados div { display: flex; gap: .4rem; align-items: baseline; }
+.dos-estados dt { font-weight: 600; }
+.dos-estados dd { margin: 0; }
+.dos-estados small { color: var(--texto-suave, #666); }
 .manual {display:grid;gap:.75rem}
 .manual select,.manual textarea {font:inherit;padding:.7rem;border:1px solid var(--linea);border-radius:6px;width:100%;min-width:0}
 .volver { margin: 0 0 .5rem; }

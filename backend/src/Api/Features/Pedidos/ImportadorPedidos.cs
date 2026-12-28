@@ -31,7 +31,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
 
     /// <param name="cargaInicial">La primera lectura: lo que Tienda Nube ya tiene embalado o despachado no entra.</param>
     /// <param name="cargaInicialEn">Cuándo se hizo la primera lectura: lo pagado antes y embalado después ya había salido.</param>
-    /// <param name="traidoPor">El administrador que lo trajo a mano por número: entra aunque Tienda Nube ya lo tenga embalado.</param>
+    /// <param name="traidoPor">El administrador que lo trajo a mano por número: entra aunque Tienda Nube ya lo tenga embalado o despachado.</param>
     public async Task<ResultadoImportacion> Aplicar(PedidoLeido leido, bool cargaInicial, DateTimeOffset? cargaInicialEn, CancellationToken ct,
         string? traidoPor = null)
     {
@@ -43,20 +43,15 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         if (pedido is null)
         {
             if (!leido.Pagado || leido.Anulado) return ResultadoImportacion.Ignorado;
-            var salio = false;
-            if (traidoPor is not null) salio = leido.DespachadoEnTienda;
-            else if (leido.EmbaladoEnTienda)
-            {
-                // Ya estaba embalado o despachado antes de que MoroRack leyera pedidos: no es trabajo pendiente.
-                if (cargaInicial || cargaInicialEn is { } desde && (leido.PagadoEn ?? leido.CreadoEn) < desde) return ResultadoImportacion.Ignorado;
-                salio = true;
-            }
-            pedido = new Pedido { IdTiendaNube = leido.Id, IngresoEn = DateTimeOffset.UtcNow, Estado = EstadoPedido.PorPreparar, SalioSinRegistrar = salio, TraidoPor = traidoPor };
+            // Ya estaba embalado o despachado antes de que MoroRack leyera pedidos: no es trabajo pendiente. Lo que llega
+            // embalado después entra como cualquier otro (embalado no es despachado), y lo despachado lo resuelve Recalcular.
+            if (traidoPor is null && leido.EmbaladoEnTienda &&
+                (cargaInicial || cargaInicialEn is { } desde && (leido.PagadoEn ?? leido.CreadoEn) < desde)) return ResultadoImportacion.Ignorado;
+            pedido = new Pedido { IdTiendaNube = leido.Id, IngresoEn = DateTimeOffset.UtcNow, Estado = EstadoPedido.PorPreparar, TraidoPor = traidoPor };
             db.Pedidos.Add(pedido);
             Copiar(leido, pedido);
             var emparejadas = await Emparejar(db, leido.Lineas, ct);
             foreach (var l in leido.Lineas) pedido.Lineas.Add(NuevaLinea(l, emparejadas[l]));
-            if (salio) log.LogWarning("El pedido {Numero} llegó embalado o despachado sin retiro registrado en MoroRack.", leido.Numero);
             resultado = ResultadoImportacion.Nuevo;
         }
         else
@@ -84,6 +79,9 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         pedido.ModificadoEnTienda = leido.ModificadoEn;
         pedido.EstadoTienda = leido.Estado;
         pedido.PagoTienda = leido.Pago;
+        // Cuándo cambió el envío en Tienda Nube: la fecha de modificación del pedido en la lectura que trajo el cambio.
+        if (pedido.EnvioTiendaDesde is null || pedido.EnvioTienda != leido.Envio)
+            pedido.EnvioTiendaDesde = leido.Envio is null or "unpacked" ? leido.PagadoEn ?? leido.CreadoEn : leido.ModificadoEn;
         pedido.EnvioTienda = leido.Envio;
         pedido.Retiro = leido.Retiro;
         pedido.FormaEntrega = leido.Entrega.Nombre;
@@ -133,7 +131,10 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
     /// <summary>
     /// El estado de MoroRack según lo retirado y lo que dice Tienda Nube:
     /// - Si ahora falta sacar algo de un pedido armado o controlado (cambió en Tienda Nube), vuelve a «por preparar».
-    /// - Si Tienda Nube lo embaló o despachó y acá falta retirar algo, queda «salió sin registrar»: no se descuenta solo.
+    /// - «Embalado» en Tienda Nube no es «salió»: sigue en su estado y se arma como siempre (lo marca la pantalla).
+    /// - Si Tienda Nube lo despachó y acá falta retirar algo, pasa a despachado. Si ninguno de sus productos tiene stock
+    ///   ubicado no hay nada que descontar y se cierra solo; si alguno tiene, queda «falta registrar de dónde salió». Nunca
+    ///   se descuenta solo.
     /// - Si Tienda Nube lo despachó y acá estaba armado o controlado, queda despachado.
     /// </summary>
     private async Task Recalcular(Pedido pedido, PedidoLeido leido, CancellationToken ct)
@@ -152,12 +153,17 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
             pedido.EmbalajeJson = null;
         }
         if (pedido.Cancelado) return;
-        // Lo trajo a mano el administrador aunque estuviera embalado: «embalado» no basta, sí «despachado».
-        var embalado = pedido.TraidoPor is null ? leido.EmbaladoEnTienda : leido.DespachadoEnTienda;
-        if (embalado && !completo && pedido.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando)
+        // Trabado de antes: se había marcado al embalar, pero Tienda Nube todavía no lo despachó. Vuelve a armarse normalmente.
+        if (pedido.SalioSinRegistrar && pedido.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando && !leido.DespachadoEnTienda)
         {
-            if (!pedido.SalioSinRegistrar) log.LogWarning("El pedido {Numero} se embaló en Tienda Nube sin retiro registrado en MoroRack.", pedido.Numero);
-            pedido.SalioSinRegistrar = true;
+            pedido.SalioSinRegistrar = false;
+            Auditar(pedido, "Destrabado: embalado no es despachado", new { envio = leido.Envio });
+        }
+        if (leido.DespachadoEnTienda && !completo && (pedido.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando
+            || pedido.Estado == EstadoPedido.Despachado && pedido.SalioSinRegistrar))
+        {
+            await SalioEnTienda(pedido, avance, ct);
+            return;
         }
         // Un cambio en Tienda Nube (sacaron un producto, cambió la cantidad) puede dejar sin nada por sacar un pedido a medio
         // armar: pasa a Armado con quien hizo los retiros. También si en la misma lectura llegó embalado o despachado: así
@@ -167,7 +173,44 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         {
             pedido.Estado = EstadoPedido.Despachado;
             pedido.DespachadoEn = DateTimeOffset.UtcNow;
-            pedido.DespachadoPor = "Tienda Nube";
+            pedido.DespachadoPor = Sistema;
         }
     }
+
+    public const string Sistema = "Tienda Nube";
+    public const string FaltaRegistrar = "Despachado en Tienda Nube: falta registrar de dónde salió";
+    public const string CerradoSolo = "Despachado en Tienda Nube sin stock ubicado: se cerró solo";
+
+    /// <summary>
+    /// Tienda Nube lo despachó y acá falta retirar algo: queda despachado. Si ninguno de los productos que faltan tiene stock
+    /// ubicado, no hay nada que descontar y se cierra solo; si alguno tiene, queda «falta registrar de dónde salió» hasta que
+    /// alguien registre la ubicación o el local, o el encargado lo cierre sin descontar. Nunca se descuenta solo.
+    /// </summary>
+    private async Task SalioEnTienda(Pedido pedido, IReadOnlyDictionary<Guid, AvanceLinea> avance, CancellationToken ct)
+    {
+        var faltan = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is not null).Select(l => l.ArticuloId!.Value).Distinct().ToArray();
+        // Una línea sin emparejar no se sabe qué producto es, ni si tiene stock: la decide una persona, no se cierra a ciegas.
+        var sinEmparejar = pedido.Lineas.Any(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is null);
+        var conStock = sinEmparejar || faltan.Length > 0 && (await Saldos.Calcular(db, articulos: faltan, ct: ct)).Any(s => s.Cantidad > 0);
+        var antes = pedido.SalioSinRegistrar;
+        (pedido.ArmandoPorId, pedido.ArmandoPor, pedido.ArmandoDesde) = (null, null, null);
+        if (pedido.Estado != EstadoPedido.Despachado)
+            (pedido.Estado, pedido.DespachadoEn, pedido.DespachadoPor) = (EstadoPedido.Despachado, DateTimeOffset.UtcNow, Sistema);
+        pedido.SalioSinRegistrar = conStock;
+        var codigos = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0).Select(l => l.Sku).ToList();
+        if (conStock && !antes)
+        {
+            log.LogWarning("El pedido {Numero} se despachó en Tienda Nube sin retiro registrado en MoroRack.", pedido.Numero);
+            Auditar(pedido, FaltaRegistrar, new { productos = codigos });
+        }
+        else if (!conStock) Auditar(pedido, CerradoSolo, new { productos = codigos });
+    }
+
+    private void Auditar(Pedido p, string accion, object detalle) =>
+        db.RegistrosAuditoria.Add(new RegistroAuditoria
+        {
+            FechaHora = DateTimeOffset.UtcNow, Usuario = Sistema, Accion = accion,
+            Entidad = "Pedido", EntidadId = p.Id.ToString(), Descripcion = $"Pedido {p.Numero}",
+            DetalleJson = System.Text.Json.JsonSerializer.Serialize(detalle),
+        });
 }

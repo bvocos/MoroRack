@@ -52,6 +52,8 @@ public sealed class RevisionTiendaNube
     /// <summary>La última revisión que terminó bien: si pasan más de 15 minutos sin una, se avisa.</summary>
     public DateTimeOffset? UltimaExitosaEn { get; set; }
     public string? UltimoError { get; set; }
+    /// <summary>La última vez que se volvieron a leer por Id los pedidos sin despachar (una vez al publicar y después cada hora).</summary>
+    public DateTimeOffset? RelecturaEn { get; set; }
 }
 
 /// <summary>El <c>state</c> de una autorización: de un solo uso, de la persona y la sesión que la pidieron, y con vencimiento.</summary>
@@ -137,9 +139,16 @@ public sealed class Pedido
     public DateTimeOffset IngresoEn { get; set; }
 
     public EstadoPedido Estado { get; set; }
+    /// <summary>Desde cuándo está en ese estado: lo pone AppDbContext cada vez que cambia.</summary>
+    public DateTimeOffset? EstadoDesde { get; set; }
+    /// <summary>Desde cuándo Tienda Nube tiene ese estado de envío (la fecha de modificación del pedido cuando se vio el cambio).</summary>
+    public DateTimeOffset? EnvioTiendaDesde { get; set; }
     /// <summary>Se canceló o se devolvió el pago en Tienda Nube.</summary>
     public bool Cancelado { get; set; }
-    /// <summary>Tienda Nube lo marcó embalado o despachado sin que se registrara el retiro acá: falta decir de dónde salió.</summary>
+    /// <summary>
+    /// «Falta registrar de dónde salió»: Tienda Nube lo despachó sin que se registrara el retiro acá y alguno de sus productos
+    /// tiene stock ubicado. Queda despachado; nunca se descuenta solo. (Antes también se marcaba al embalar.)
+    /// </summary>
     public bool SalioSinRegistrar { get; set; }
 
     public Guid? ArmandoPorId { get; set; }

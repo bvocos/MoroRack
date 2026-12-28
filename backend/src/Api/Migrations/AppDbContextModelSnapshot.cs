@@ -807,10 +807,16 @@ namespace Api.Migrations
                     b.Property<string>("EnvioTienda")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("EnvioTiendaDesde")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Estado")
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset?>("EstadoDesde")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("EstadoTienda")
                         .IsRequired()
@@ -1100,6 +1106,9 @@ namespace Api.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("ModificadosDesde")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RelecturaEn")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("UltimaExitosaEn")

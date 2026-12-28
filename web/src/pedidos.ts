@@ -33,8 +33,14 @@ export interface FilaPedido {
   formaEntrega?: string | null
   estado: EstadoPedido
   cancelado: boolean
+  /** «Falta registrar de dónde salió»: Tienda Nube lo despachó y alguno de sus productos tiene stock ubicado. */
   salioSinRegistrar: boolean
   armandoPor: string | null
+  /** El envío en Tienda Nube (unpacked, unshipped, shipped, delivered, partially_*), y desde cuándo. */
+  envioTienda?: string | null
+  envioTiendaDesde?: string | null
+  /** Desde cuándo está en su estado de MoroRack. */
+  estadoDesde?: string
   hayQueDevolver: boolean
   /** No hay nada que sacar del estante y nunca se sacó nada (por ejemplo, sólo el envío): lo cierra una persona. */
   nadaParaPreparar?: boolean
@@ -46,7 +52,43 @@ export interface FilaPedido {
 export interface LecturaTienda {
   estado: 'sinConectar' | 'sinActivar' | 'sinRevisar' | 'conError' | 'alDia'
   ultimaExitosa: string | null
+  /** La última revisión, haya andado o no. */
+  ultimaRevision?: string | null
   error: string | null
+}
+
+/** El estado del envío en Tienda Nube, en palabras. */
+export function textoEnvioTienda(envio: string | null | undefined): string {
+  switch (envio) {
+    case 'unshipped': return 'Embalado'
+    case 'shipped': return 'Despachado'
+    case 'delivered': return 'Entregado'
+    case 'partially_packed': return 'Embalado en parte'
+    case 'partially_fulfilled': return 'Despachado en parte'
+    case 'unpacked': return 'Sin embalar'
+    default: return 'Sin dato'
+  }
+}
+
+/** «hace 3 min», «hace 2 h», «hace 1 día»; «recién» si pasó menos de un minuto. */
+export function hace(f: string | null | undefined, ahora = Date.now()): string {
+  if (!f) return ''
+  const minutos = Math.max(0, Math.floor((ahora - new Date(f).getTime()) / 60000))
+  if (minutos < 1) return 'recién'
+  if (minutos < 60) return `hace ${minutos} min`
+  const horas = Math.floor(minutos / 60)
+  if (horas < 24) return `hace ${horas} h`
+  const dias = Math.floor(horas / 24)
+  return `hace ${dias} ${dias === 1 ? 'día' : 'días'}`
+}
+
+/** «Última revisión hace 3 min»: la de Tienda Nube, para la lista de pedidos. */
+export function ultimaRevision(t: LecturaTienda | undefined, ahora = Date.now()): string | null {
+  if (!t || t.estado === 'sinConectar' || t.estado === 'sinActivar') return null
+  const f = t.ultimaRevision ?? t.ultimaExitosa
+  if (!f) return 'Todavía no se revisó Tienda Nube'
+  const texto = hace(f, ahora)
+  return `Última revisión ${texto === 'recién' ? 'recién' : texto}`
 }
 
 export interface ListaPedidos {
@@ -141,6 +183,8 @@ export interface DetallePedido {
   estadoTienda: string | null
   pagoTienda: string | null
   envioTienda: string | null
+  envioTiendaDesde?: string | null
+  estadoDesde?: string
   armandoPor: string | null
   tomadoPorMi: boolean
   armadoPor: string | null
@@ -172,7 +216,9 @@ export function marcas(p: FilaPedido): { texto: string; tipo: 'danger' | 'warn' 
   const m: { texto: string; tipo: 'danger' | 'warn' | 'info' }[] = []
   if (p.cancelado) m.push({ texto: 'Cancelado', tipo: 'danger' })
   if (p.hayQueDevolver) m.push({ texto: 'Hay que devolver', tipo: 'danger' })
-  if (p.salioSinRegistrar) m.push({ texto: 'Salió sin registrar', tipo: 'danger' })
+  if (p.salioSinRegistrar) m.push({ texto: 'Falta registrar de dónde salió', tipo: 'danger' })
+  // Embalado en Tienda Nube no es «salió»: se arma como siempre, pero conviene saberlo.
+  if (!p.cancelado && p.envioTienda === 'unshipped' && p.estado !== 'Despachado') m.push({ texto: 'Embalado en Tienda Nube', tipo: 'info' })
   if (p.nadaParaPreparar) m.push({ texto: 'Nada para preparar', tipo: 'info' })
   if (p.porResolver) m.push({ texto: p.porResolver === 1 ? '1 producto por resolver' : `${p.porResolver} productos por resolver`, tipo: 'warn' })
   if (p.armandoPor && p.estado === 'Armando') m.push({ texto: `Lo arma ${p.armandoPor}`, tipo: 'info' })

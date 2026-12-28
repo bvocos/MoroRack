@@ -79,6 +79,35 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
     }
 
     /// <summary>
+    /// Vuelve a leer por Id los pedidos sin despachar (y los que falta registrar de dónde salieron). La revisión por fecha no
+    /// los trae si Tienda Nube no los modificó: así se destraban los que quedaron marcados con la regla anterior, y se corrige
+    /// cualquier cambio que se haya perdido. De a uno, respetando el límite de consultas (lo maneja el cliente).
+    /// </summary>
+    public async Task<int> Releer(CancellationToken ct)
+    {
+        if (await Conectada(ct) is not { Conexion.Activa: true } conexion) return 0;
+        var revision = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
+        if (revision?.CargaInicialEn is not { } cargaInicial) return 0;
+        var ids = await db.Pedidos.AsNoTracking().Where(p => !p.Cancelado && (p.Estado != EstadoPedido.Despachado || p.SalioSinRegistrar))
+            .OrderBy(p => p.Numero).Select(p => p.IdTiendaNube).ToListAsync(ct);
+        var cambiados = 0;
+        foreach (var id in ids)
+        {
+            JsonElement crudo;
+            try { crudo = await cliente.Pedido(conexion.Tienda, conexion.Token, id, ct); }
+            catch (TiendaNubeException ex) when (ex.Tipo == TipoErrorTiendaNube.NoEncontrado) { continue; }
+            if (LectorTiendaNube.Pedido(crudo) is not { } leido) continue;
+            if (await importador.Aplicar(leido, cargaInicial: false, cargaInicial, ct) == ResultadoImportacion.Actualizado) cambiados++;
+            db.ChangeTracker.Clear();
+        }
+        var r = await db.RevisionesTiendaNube.SingleAsync(ct);
+        r.RelecturaEn = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        log.LogInformation("Tienda Nube: se volvieron a leer {Cuantos} pedidos sin despachar.", ids.Count);
+        return ids.Count;
+    }
+
+    /// <summary>
     /// Busca un pedido por número (<c>q</c> busca también en el nombre o el correo del comprador: vale sólo el número exacto).
     /// La tienda tiene que estar conectada.
     /// </summary>
@@ -176,8 +205,10 @@ public sealed class LecturaTiendaNube(AppDbContext db, ClienteTiendaNube cliente
 }
 
 /// <summary>
-/// Corre la lectura: cada pocos segundos procesa los avisos y, cada 5 minutos, revisa los pedidos modificados (sin webhooks,
-/// por ejemplo en una máquina local, es la única fuente). Un webhook la despierta enseguida.
+/// Corre la lectura: cada pocos segundos procesa los avisos y, cada 2 minutos (<c>TiendaNube:MinutosEntreRevisiones</c>),
+/// revisa los pedidos modificados (sin webhooks, por ejemplo en una máquina local, es la única fuente): es una sola consulta
+/// paginada, muy lejos del límite de Tienda Nube. Una vez al publicar y después cada hora (<c>TiendaNube:MinutosEntreRelecturas</c>)
+/// vuelve a leer por Id los que no están despachados. Un webhook la despierta enseguida.
 /// </summary>
 public sealed class ServicioTiendaNube(IServiceScopeFactory scopes, IConfiguration configuracion, ILogger<ServicioTiendaNube> log) : BackgroundService
 {
@@ -185,7 +216,18 @@ public sealed class ServicioTiendaNube(IServiceScopeFactory scopes, IConfigurati
     private readonly SemaphoreSlim uno = new(1, 1);
     private DateTimeOffset? ultimaRevision;
 
-    public TimeSpan EntreRevisiones => TimeSpan.FromMinutes(configuracion.GetValue("TiendaNube:MinutosEntreRevisiones", 5.0));
+    /// <summary>Ni la configuración ni «Actualizar ahora» revisan más seguido que esto.</summary>
+    public static readonly TimeSpan MinimoEntreRevisiones = TimeSpan.FromSeconds(30);
+    public TimeSpan EntreRevisiones =>
+        TimeSpan.FromMinutes(configuracion.GetValue("TiendaNube:MinutosEntreRevisiones", 2.0)) is var t && t < MinimoEntreRevisiones ? MinimoEntreRevisiones : t;
+    public TimeSpan EntreRelecturas => TimeSpan.FromMinutes(configuracion.GetValue("TiendaNube:MinutosEntreRelecturas", 60.0));
+
+    private async Task<bool> RelecturaPendiente(AsyncServiceScope scope, CancellationToken ct)
+    {
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var en = await db.RevisionesTiendaNube.AsNoTracking().Select(r => r.RelecturaEn).SingleOrDefaultAsync(ct);
+        return en is null || DateTimeOffset.UtcNow - en >= EntreRelecturas;
+    }
 
     public void Despertar() => despertar.Writer.TryWrite(true);
 
@@ -208,7 +250,7 @@ public sealed class ServicioTiendaNube(IServiceScopeFactory scopes, IConfigurati
         catch (OperationCanceledException) { }
     }
 
-    /// <summary>Los avisos siempre; la revisión si pasaron 5 minutos o se pide. De a una por vez.</summary>
+    /// <summary>Los avisos siempre; la revisión si pasó su tiempo o se pide; la relectura si pasó una hora. De a una por vez.</summary>
     public async Task<ResumenLectura?> Ciclo(bool forzarRevision, CancellationToken ct)
     {
         await uno.WaitAsync(ct);
@@ -218,8 +260,11 @@ public sealed class ServicioTiendaNube(IServiceScopeFactory scopes, IConfigurati
             var lectura = scope.ServiceProvider.GetRequiredService<LecturaTiendaNube>();
             await lectura.ProcesarAvisos(ct);
             if (!forzarRevision && ultimaRevision is { } u && DateTimeOffset.UtcNow - u < EntreRevisiones) return null;
-            try { return await lectura.Revisar(ct); }
+            ResumenLectura? resumen;
+            try { resumen = await lectura.Revisar(ct); }
             finally { ultimaRevision = DateTimeOffset.UtcNow; }
+            if (resumen is not null && !resumen.CargaInicial && await RelecturaPendiente(scope, ct)) await lectura.Releer(ct);
+            return resumen;
         }
         finally { uno.Release(); }
     }

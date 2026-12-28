@@ -298,7 +298,8 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.All(p.Lineas, l => Assert.Equal(EstadoLinea.Emparejada, l.Estado));
         Assert.Equal(articulos["JO002-41.5"], p.Lineas.Single(l => l.Sku == "JO002").ArticuloId);
 
-        // Cambió la cantidad, y entró uno nuevo pagado después de la carga inicial que ya se embaló sin retirar nada.
+        // Cambió la cantidad, y entró uno nuevo pagado después de la carga inicial que ya se embaló en Tienda Nube: embalado
+        // no es despachado, así que entra por preparar, como cualquier otro.
         tn.Pedidos[1001]["products"]![0]!["quantity"] = 2;
         tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
         tn.Pedido(1004, DateTimeOffset.UtcNow.AddHours(2), envio: "unshipped", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta", 1)]);
@@ -308,7 +309,7 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.Contains(tn.Recibidos, x => x.Consulta.ContainsKey("updated_at_min"));
         pedidos = await EnBase(db => db.Pedidos.Include(x => x.Lineas).AsNoTracking().OrderBy(x => x.Numero).ToListAsync());
         Assert.Equal(2, pedidos[0].Lineas.Single(l => l.Sku == "JO002").Cantidad);
-        Assert.True(pedidos[1].SalioSinRegistrar);
+        Assert.Equal((false, EstadoPedido.PorPreparar, "unshipped"), (pedidos[1].SalioSinRegistrar, pedidos[1].Estado, pedidos[1].EnvioTienda));
         Assert.Equal(2, pedidos.Count);
     }
 
@@ -920,14 +921,16 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == "Traer pedido por número")));
         Assert.Equal(1, await EnBase(db => db.Pedidos.CountAsync()));
 
-        // Sigue embalado en Tienda Nube y cambia: no queda «salió sin registrar». Si lo despachan, sí.
+        // Sigue embalado en Tienda Nube y cambia: no queda «salió sin registrar». Si lo despachan con stock ubicado, sí.
+        await Guardar("P01-E01-N01", "BP1027", 1);
         tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
         await Leer();
         Assert.False((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
         tn.Pedidos[1001]["shipping_status"] = "shipped";
         tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow.AddSeconds(1));
         await Leer();
-        Assert.True((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+        var despachado = await PedidoPorNumero(admin, 1);
+        Assert.Equal(("Despachado", true), (despachado.GetProperty("estado").GetString(), despachado.GetProperty("salioSinRegistrar").GetBoolean()));
     }
 
     [Fact]
@@ -1057,6 +1060,8 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         await Leer();
         await MarcarLocal("BP1028");
         await Guardar("P01-E01-N01", "BP1027", 1);
+        // Con stock ubicado también en el depósito: al despacharse en Tienda Nube queda «falta registrar de dónde salió».
+        await Guardar("P01-E01-N02", "BP1028", 1);
         var armador = await Persona("armador1", "armador");
         var encargado = await Persona("encargado1", "encargado");
 
@@ -1081,9 +1086,11 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.False(volvio.GetProperty("pedido").GetProperty("hayQueDevolver").GetBoolean());
         Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == Preparacion.VolvioAlLocal)));
 
-        // Salió sin registrar: se dice que salió del local (sin tomarlo) y queda despachado.
+        // Salió sin registrar: ya está despachado (lo despachó Tienda Nube); se dice que salió del local (sin tomarlo) y se
+        // quita la marca.
         var dos = await PedidoPorNumero(armador, 2);
-        Assert.True(dos.GetProperty("salioSinRegistrar").GetBoolean());
+        Assert.Equal(("Despachado", true, "Tienda Nube"), (dos.GetProperty("estado").GetString(), dos.GetProperty("salioSinRegistrar").GetBoolean(),
+            dos.GetProperty("despachadoPor").GetString()));
         var salio = await Cuerpo(await DelLocal(armador, dos.GetProperty("id").GetGuid(), Linea(dos, "BP1028"), 1, Guid.NewGuid()));
         Assert.Equal(("Despachado", false), (salio.GetProperty("pedido").GetProperty("estado").GetString(), salio.GetProperty("pedido").GetProperty("salioSinRegistrar").GetBoolean()));
 
@@ -1095,7 +1102,8 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.True((await PedidoPorNumero(armador, 3)).GetProperty("salioSinRegistrar").GetBoolean());
         (await encargado.PutAsJsonAsync($"/api/pedidos/{idTres}/lineas/{Linea(tres, "CESPED")}/articulo", new { noSeArma = true })).EnsureSuccessStatusCode();
         var cerrado = await PedidoPorNumero(armador, 3);
-        Assert.Equal(("Despachado", false, "encargado1", "armador1"), (cerrado.GetProperty("estado").GetString(), cerrado.GetProperty("salioSinRegistrar").GetBoolean(),
+        // Lo despachó Tienda Nube: se conserva; quién registró cada cosa queda en los movimientos y la auditoría.
+        Assert.Equal(("Despachado", false, "Tienda Nube", "armador1"), (cerrado.GetProperty("estado").GetString(), cerrado.GetProperty("salioSinRegistrar").GetBoolean(),
             cerrado.GetProperty("despachadoPor").GetString(), cerrado.GetProperty("armadoPor").GetString()));
         Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(x => x.Accion == "Salida registrada sin más retiros")));
     }
@@ -1104,14 +1112,18 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     public async Task Salio_sin_registrar_sin_nada_retirado_se_cierra_al_marcar_no_se_guarda()
     {
         if (!datos.Disponible) return;
+        // Con stock ubicado queda «falta registrar»; al marcarlo «no se guarda en el depósito» ya no hay nada que registrar.
         PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "CESPED", "Colocación", 1)]);
         await Activar();
         await Leer();
+        await Guardar("P01-E01-N01", "CESPED", 1);
         tn.Pedidos[1001]["shipping_status"] = "shipped";
         tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
         await Leer();
         var encargado = await Persona("encargado1", "encargado");
         Assert.True((await PedidoPorNumero(encargado, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+        var r = await admin.PostAsJsonAsync("/api/stock/movimientos", new { articuloId = articulos["CESPED"], cantidad = 1, desdeId = lugares["P01-E01-N01"] });
+        Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
         (await encargado.PutAsJsonAsync("/api/stock/articulos/no-se-guarda", new { ids = new[] { articulos["CESPED"] }, noSeGuarda = true })).EnsureSuccessStatusCode();
         var p = await PedidoPorNumero(encargado, 1);
         Assert.Equal(("Despachado", false), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
@@ -1138,6 +1150,229 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         var p = await PedidoPorNumero(armador, 1);
         Assert.Equal(("Despachado", "armador1", "Tienda Nube", false), (p.GetProperty("estado").GetString(), p.GetProperty("armadoPor").GetString(),
             p.GetProperty("despachadoPor").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+    }
+
+    // ——— El estado sigue a Tienda Nube ———
+
+    private void Cambiar(long id, string envio, int segundos = 0)
+    {
+        tn.Pedidos[id]["shipping_status"] = envio;
+        tn.Pedidos[id]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow.AddSeconds(segundos));
+    }
+
+    [Fact]
+    public async Task Embalado_en_Tienda_Nube_sigue_por_preparar_con_la_marca_y_se_arma_normalmente()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "BP1027", 1);
+        Cambiar(1001, "unshipped");
+        await Leer();
+        var armador = await Persona("armador1", "armador");
+        var p = await PedidoPorNumero(armador, 1);
+        Assert.Equal(("PorPreparar", false, "unshipped"), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean(),
+            p.GetProperty("envioTienda").GetString()));
+        // Desde cuándo: el envío desde la modificación que lo trajo; el estado de MoroRack, desde que entró.
+        Assert.Equal(DateTimeOffset.Parse(tn.Pedidos[1001]["updated_at"]!.GetValue<string>()), p.GetProperty("envioTiendaDesde").GetDateTimeOffset());
+        var desde = p.GetProperty("estadoDesde").GetDateTimeOffset();
+        var id = p.GetProperty("id").GetGuid();
+        (await armador.PostAsync($"/api/pedidos/{id}/tomar", null)).EnsureSuccessStatusCode();
+        var armado = await Cuerpo(await Retirar(armador, id, "P01-E01-N01", "7790000102700"));
+        Assert.Equal("Armado", armado.GetProperty("pedido").GetProperty("estado").GetString());
+        Assert.True(armado.GetProperty("pedido").GetProperty("estadoDesde").GetDateTimeOffset() > desde);
+        var fila = (await armador.GetFromJsonAsync<JsonElement>("/api/pedidos")).GetProperty("pedidos").EnumerateArray().Single();
+        Assert.Equal("unshipped", fila.GetProperty("envioTienda").GetString());
+    }
+
+    [Fact]
+    public async Task Despachado_en_Tienda_Nube_sin_stock_ubicado_se_cierra_solo_y_queda_registrado()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        async Task<JsonElement> Fila() => (await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion?tipo=todas&buscar=BP1027"))
+            .GetProperty("filas").EnumerateArray().Single();
+        Assert.Equal(1m, (await Fila()).GetProperty("pendiente").GetDecimal());
+        Cambiar(1001, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 1);
+        Assert.Equal(("Despachado", false, "Tienda Nube"), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean(),
+            p.GetProperty("despachadoPor").GetString()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo && r.Usuario == "Tienda Nube")));
+        Assert.Equal(0, await EnBase(db => db.Movimientos.CountAsync()));
+        // La comparación ya no lo suma a Dux ni lo cuenta como salida sin registrar.
+        var fila = await Fila();
+        Assert.Equal((0m, 0m), (fila.GetProperty("pendiente").GetDecimal(), fila.GetProperty("salidaSinRegistrar").GetDecimal()));
+        // Una lectura más no lo cambia.
+        await Leer();
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
+    }
+
+    [Fact]
+    public async Task Despachado_en_Tienda_Nube_con_una_linea_sin_emparejar_no_se_cierra_a_ciegas()
+    {
+        if (!datos.Disponible) return;
+        // BP1027 no tiene stock ubicado, pero la otra línea no se sabe qué producto es: la decide una persona.
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ZZZ-NADA", "Regalo sin código", 1)]);
+        await Activar();
+        await Leer();
+        Cambiar(1002, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 2);
+        Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(0, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task Despachado_con_stock_ubicado_falta_registrar_y_el_encargado_lo_cierra_sin_descontar()
+    {
+        if (!datos.Disponible) return;
+        // Dux tiene 4 de JO002 41.5 (ya descontó los 2 del pedido) y en el depósito hay 4: salieron del local.
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "JO002", "Zapatilla", 2, variante: 5001, valores: ["41,5", "Blanco"])]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "JO002-41.5", 4);
+        async Task<JsonElement> Fila() => (await admin.GetFromJsonAsync<JsonElement>("/api/pedidos/comparacion?tipo=todas&buscar=JO002"))
+            .GetProperty("filas").EnumerateArray().Single(f => f.GetProperty("talle").GetString() == "41.5");
+        Cambiar(1001, "shipped");
+        await Leer();
+        var encargado = await Persona("encargado1", "encargado");
+        var armador = await Persona("armador1", "armador");
+        var p = await PedidoPorNumero(encargado, 1);
+        Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+        // Nunca se descuenta solo: sigue lo mismo en el depósito, y la comparación lo muestra como salida sin registrar.
+        Assert.Equal(1, await EnBase(db => db.Movimientos.CountAsync()));
+        var antes = await Fila();
+        Assert.Equal((0m, 2m, true), (antes.GetProperty("pendiente").GetDecimal(), antes.GetProperty("salidaSinRegistrar").GetDecimal(),
+            antes.GetProperty("conDiferencia").GetBoolean()));
+        // Aparece en la lista aunque haya pasado más de una semana.
+        var lista = (await encargado.GetFromJsonAsync<JsonElement>("/api/pedidos")).GetProperty("pedidos").EnumerateArray().Single();
+        Assert.True(lista.GetProperty("salioSinRegistrar").GetBoolean());
+
+        var id = p.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.Forbidden, (await armador.PostAsJsonAsync($"/api/pedidos/{id}/cerrar-sin-descontar", new { motivo = "Salió del local" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await encargado.PostAsJsonAsync($"/api/pedidos/{id}/cerrar-sin-descontar", new { motivo = " " })).StatusCode);
+        var cerrado = await Cuerpo(await encargado.PostAsJsonAsync($"/api/pedidos/{id}/cerrar-sin-descontar", new { motivo = "Salió del local" }));
+        Assert.Equal(("Despachado", false, "Tienda Nube"), (cerrado.GetProperty("estado").GetString(), cerrado.GetProperty("salioSinRegistrar").GetBoolean(),
+            cerrado.GetProperty("despachadoPor").GetString()));
+        Assert.Equal("estado", await Motivo(await encargado.PostAsJsonAsync($"/api/pedidos/{id}/cerrar-sin-descontar", new { motivo = "Otra vez" })));
+        var registro = await EnBase(db => db.RegistrosAuditoria.AsNoTracking().SingleAsync(r => r.Accion == "Cerrado sin descontar"));
+        Assert.Equal("encargado1", registro.Usuario);
+        Assert.Equal("Salió del local", JsonDocument.Parse(registro.DetalleJson!).RootElement.GetProperty("motivo").GetString());
+        // Sin movimientos nuevos, y la comparación da bien: Dux y el depósito coinciden, sin nada pendiente.
+        Assert.Equal(1, await EnBase(db => db.Movimientos.CountAsync()));
+        var despues = await Fila();
+        Assert.Equal((0m, 0m, 0m, false), (despues.GetProperty("pendiente").GetDecimal(), despues.GetProperty("salidaSinRegistrar").GetDecimal(),
+            despues.GetProperty("diferencia").GetDecimal(), despues.GetProperty("conDiferencia").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task Despachado_con_stock_se_registra_la_ubicacion_y_queda_despachado_por_Tienda_Nube()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "BP1027", 1);
+        Cambiar(1001, "delivered");
+        await Leer();
+        var armador = await Persona("armador1", "armador");
+        var p = await PedidoPorNumero(armador, 1);
+        Assert.Equal(("Despachado", true, "delivered"), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean(),
+            p.GetProperty("envioTienda").GetString()));
+        // Sin tomarlo: se escanea de dónde salió.
+        var r = await Cuerpo(await Retirar(armador, p.GetProperty("id").GetGuid(), "P01-E01-N01", "7790000102700"));
+        Assert.Equal(("Despachado", false, "Tienda Nube"), (r.GetProperty("pedido").GetProperty("estado").GetString(),
+            r.GetProperty("pedido").GetProperty("salioSinRegistrar").GetBoolean(), r.GetProperty("pedido").GetProperty("despachadoPor").GetString()));
+    }
+
+    [Fact]
+    public async Task Un_pedido_trabado_que_Tienda_Nube_no_modifico_se_destraba_con_la_relectura_por_Id()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer, envio: "unshipped", productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1003, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "PEL-3", "Pelotas", 1)]);
+        await Activar();
+        await Leer();
+        // Con la regla anterior, el 1 entró embalado y quedó trabado; el 3 se despachó en Tienda Nube antes de publicar esto.
+        // Sin cambiar la fecha de modificación: la revisión por fecha no los vuelve a pedir.
+        tn.Pedidos[1003]["shipping_status"] = "shipped";
+        await EnBase(async db =>
+        {
+            var revision = await db.RevisionesTiendaNube.SingleAsync();
+            revision.RelecturaEn = DateTimeOffset.UtcNow.AddMinutes(-5);
+            var trabado = new Pedido { IdTiendaNube = 1001, Numero = 1, IngresoEn = DateTimeOffset.UtcNow.AddDays(-3), Estado = EstadoPedido.PorPreparar,
+                SalioSinRegistrar = true, PagoTienda = "paid", EstadoTienda = "open", EnvioTienda = "unshipped",
+                CreadoEnTienda = Ayer, ModificadoEnTienda = DateTimeOffset.Parse(tn.Pedidos[1001]["updated_at"]!.GetValue<string>()) };
+            trabado.Lineas.Add(new LineaPedido { IdTiendaNube = 1, Sku = "BP1027", Nombre = "Paleta", Cantidad = 1, Vigente = true,
+                Estado = EstadoLinea.Emparejada, ArticuloId = articulos["BP1027"], Como = ComoSeEmparejo.Codigo });
+            db.Pedidos.Add(trabado);
+            await db.SaveChangesAsync();
+            return 0;
+        });
+        await Guardar("P01-E01-N01", "PEL-3", 1);
+
+        // La revisión por fecha no los trae: Tienda Nube no los modificó.
+        tn.Recibidos.Clear();
+        await Leer();
+        Assert.DoesNotContain(tn.Recibidos, x => x.Ruta.EndsWith("/orders/1001"));
+        Assert.True((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+
+        // Pasó la hora: se releen por Id los que no están despachados, de a uno.
+        await EnBase(db => db.RevisionesTiendaNube.ExecuteUpdateAsync(s => s.SetProperty(r => r.RelecturaEn, DateTimeOffset.UtcNow.AddHours(-2))));
+        tn.Recibidos.Clear();
+        await Leer();
+        Assert.Equal(["/orders/1001", "/orders/1002", "/orders/1003"], tn.Recibidos.Where(x => !x.Ruta.EndsWith("/orders")).Select(x => x.Ruta[x.Ruta.LastIndexOf("/orders", StringComparison.Ordinal)..]).Order());
+        var uno = await PedidoPorNumero(admin, 1);
+        Assert.Equal(("PorPreparar", false), (uno.GetProperty("estado").GetString(), uno.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == "Destrabado: embalado no es despachado")));
+        var tres = await PedidoPorNumero(admin, 3);
+        Assert.Equal(("Despachado", true), (tres.GetProperty("estado").GetString(), tres.GetProperty("salioSinRegistrar").GetBoolean()));
+
+        // La próxima revisión, dentro de la hora, no vuelve a releer.
+        tn.Recibidos.Clear();
+        await Leer();
+        Assert.DoesNotContain(tn.Recibidos, x => !x.Ruta.EndsWith("/orders"));
+    }
+
+    [Fact]
+    public void Revisa_cada_2_minutos_salvo_que_se_configure_y_nunca_mas_seguido_que_30_segundos()
+    {
+        ServicioTiendaNube Con(Dictionary<string, string?> valores) =>
+            new(null!, new ConfigurationBuilder().AddInMemoryCollection(valores).Build(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ServicioTiendaNube>.Instance);
+        Assert.Equal(TimeSpan.FromMinutes(2), Con([]).EntreRevisiones);
+        Assert.Equal(TimeSpan.FromMinutes(5), Con(new() { ["TiendaNube:MinutosEntreRevisiones"] = "5" }).EntreRevisiones);
+        Assert.Equal(TimeSpan.FromSeconds(30), Con(new() { ["TiendaNube:MinutosEntreRevisiones"] = "0.1" }).EntreRevisiones);
+        Assert.Equal(TimeSpan.FromHours(1), Con([]).EntreRelecturas);
+    }
+
+    [Fact]
+    public async Task Actualizar_ahora_lo_usa_quien_arma_y_no_consulta_dos_veces_seguidas()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        await Leer();
+        await EnBase(db => db.RevisionesTiendaNube.ExecuteUpdateAsync(s => s.SetProperty(r => r.UltimaRevisionEn, DateTimeOffset.UtcNow.AddMinutes(-1))));
+        var armador = await Persona("armador1", "armador");
+        var embalador = await Persona("embalador1", "embalador");
+        Assert.Equal(HttpStatusCode.Forbidden, (await embalador.PostAsync("/api/pedidos/actualizar", null)).StatusCode);
+        tn.Recibidos.Clear();
+        var primera = await Cuerpo(await armador.PostAsync("/api/pedidos/actualizar", null));
+        Assert.True(primera.GetProperty("revisado").GetBoolean());
+        Assert.Equal("alDia", primera.GetProperty("tiendaNube").GetProperty("estado").GetString());
+        Assert.True(primera.GetProperty("tiendaNube").GetProperty("ultimaRevision").GetDateTimeOffset() > DateTimeOffset.UtcNow.AddSeconds(-30));
+        var consultas = tn.Recibidos.Count;
+        Assert.True(consultas > 0);
+        var segunda = await Cuerpo(await armador.PostAsync("/api/pedidos/actualizar", null));
+        Assert.False(segunda.GetProperty("revisado").GetBoolean());
+        Assert.Equal(consultas, tn.Recibidos.Count);
     }
 
     // ——— Comparación con Dux ———

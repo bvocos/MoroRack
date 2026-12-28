@@ -23,7 +23,7 @@ export interface PedidoTn {
   numero: number
   productos: ProductoTn[]
   pago?: 'paid' | 'pending' | 'refunded'
-  envio?: 'unpacked' | 'unshipped' | 'shipped' | 'partially_packed' | 'partially_fulfilled'
+  envio?: 'unpacked' | 'unshipped' | 'shipped' | 'delivered' | 'partially_packed' | 'partially_fulfilled'
   estado?: 'open' | 'closed' | 'cancelled'
   retiro?: boolean
   /** «local» (retiro en Empire Padel), «sucursal» (el «Punto de retiro» del correo, un envío) o «domicilio». Sin dato, según retiro. */
@@ -32,6 +32,8 @@ export interface PedidoTn {
   comprador?: string
   /** Horas desde el pago (para la antigüedad). */
   horas?: number
+  /** Horas desde la última modificación en la tienda (sin dato, ahora): uno viejo no entra en la revisión por fecha. */
+  modificadoHace?: number
 }
 
 /** Tienda Nube escribe la zona sin «:». */
@@ -104,7 +106,7 @@ export function arrancarTiendaNubeFalsa(): Promise<Server> {
 
     // ——— Para las pruebas ———
     if (url.pathname === '/__pedidos' && pedido.method === 'POST') {
-      for (const p of JSON.parse(cuerpo) as PedidoTn[]) pedidos.set(p.id, comoTn(p, new Date()))
+      for (const p of JSON.parse(cuerpo) as PedidoTn[]) pedidos.set(p.id, comoTn(p, new Date(Date.now() - (p.modificadoHace ?? 0) * 3600_000)))
       return enviar(200, { cargados: pedidos.size })
     }
     if (url.pathname === '/__tokens' && pedido.method === 'POST') {

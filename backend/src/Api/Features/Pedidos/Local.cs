@@ -79,7 +79,7 @@ public static partial class PedidosEndpoints
                 (p.ArmadoPorId, p.ArmadoPor, p.ArmadoEn) = (yo.IdUsuario(), Nombre(yo), ahora);
                 (p.ArmandoPorId, p.ArmandoPor, p.ArmandoDesde) = (null, null, null);
                 // Si había salido sin registrar, ya salió: queda despachado.
-                if (p.SalioSinRegistrar) (p.Estado, p.SalioSinRegistrar, p.DespachadoEn, p.DespachadoPor) = (EstadoPedido.Despachado, false, ahora, Nombre(yo));
+                if (p.SalioSinRegistrar) Preparacion.YaSalio(p, Nombre(yo), ahora);
                 else p.Estado = EstadoPedido.Armado;
             }
         }
@@ -97,7 +97,7 @@ public static partial class PedidosEndpoints
             else
             {
                 // Deshacer: sólo antes del control.
-                if (p.Cancelado || p.Estado is EstadoPedido.Controlado or EstadoPedido.Despachado || p.EmbalajeJson != null || p.Lineas.Any(x => x.Controlado > 0))
+                if (p.Cancelado || p.Estado == EstadoPedido.Controlado || p.Estado == EstadoPedido.Despachado && !p.SalioSinRegistrar || p.EmbalajeJson != null || p.Lineas.Any(x => x.Controlado > 0))
                     return Conflicto("estado", "Ya se empezó a controlar el pedido: no se deshace la salida del local.");
                 if (p.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando && !p.SalioSinRegistrar &&
                     (p.ArmandoPorId != yo.IdUsuario() || p.ArmandoDesde <= ahora - TomadoSinActividad))
