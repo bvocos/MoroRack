@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accion, accionesLocal, antiguedad, motivoSinPedidos, sobraDelDeposito, textoEntrega, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
+import { accion, accionesLocal, antiguedad, hace, textoEnvioTienda, ultimaRevision, motivoSinPedidos, sobraDelDeposito, textoEntrega, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
 
 const fila = (cambios: Partial<FilaPedido> = {}): FilaPedido => ({
   id: '1', numero: 100, comprador: 'Ana', pagadoEn: null, creadoEnTienda: '2026-12-01T10:00:00Z', retiro: false, estado: 'PorPreparar',
@@ -131,5 +131,29 @@ describe('sale del local', () => {
     expect(sobraDelDeposito(linea({ retirado: 3, delLocal: 2, sobra: 3 }))).toBe(1)
     expect(sobraDelDeposito(linea({ retirado: 3, delLocal: 0, sobra: 2 }))).toBe(2)
     expect(sobraDelDeposito(linea({ retirado: 2, delLocal: 2, sobra: 2 }))).toBe(0)
+  })
+})
+
+describe('el estado sigue a Tienda Nube', () => {
+  it('embalado en Tienda Nube es una marca, no «salió»', () => {
+    expect(marcas(fila({ envioTienda: 'unshipped' }))).toEqual([{ texto: 'Embalado en Tienda Nube', tipo: 'info' }])
+    expect(marcas(fila({ envioTienda: 'unshipped', estado: 'Despachado' }))).toEqual([])
+    expect(marcas(fila({ salioSinRegistrar: true, estado: 'Despachado', envioTienda: 'shipped' }))).toEqual([{ texto: 'Falta registrar de dónde salió', tipo: 'danger' }])
+  })
+  it('dice el envío de Tienda Nube en palabras', () => {
+    expect(['unpacked', 'unshipped', 'shipped', 'delivered', 'partially_packed', 'partially_fulfilled', null].map(textoEnvioTienda))
+      .toEqual(['Sin embalar', 'Embalado', 'Despachado', 'Entregado', 'Embalado en parte', 'Despachado en parte', 'Sin dato'])
+  })
+  it('«hace X» y la última revisión', () => {
+    const ahora = Date.parse('2026-12-28T12:00:00Z')
+    expect(hace('2026-12-28T11:59:30Z', ahora)).toBe('recién')
+    expect(hace('2026-12-28T11:57:00Z', ahora)).toBe('hace 3 min')
+    expect(hace('2026-12-28T09:00:00Z', ahora)).toBe('hace 3 h')
+    expect(hace('2026-12-27T09:00:00Z', ahora)).toBe('hace 1 día')
+    const t = { estado: 'alDia' as const, ultimaExitosa: '2026-12-28T11:50:00Z', ultimaRevision: '2026-12-28T11:58:00Z', error: null }
+    expect(ultimaRevision(t, ahora)).toBe('Última revisión hace 2 min')
+    expect(ultimaRevision({ ...t, ultimaRevision: null }, ahora)).toBe('Última revisión hace 10 min')
+    expect(ultimaRevision({ ...t, estado: 'sinActivar' }, ahora)).toBeNull()
+    expect(ultimaRevision({ ...t, estado: 'sinRevisar', ultimaRevision: null, ultimaExitosa: null }, ahora)).toBe('Todavía no se revisó Tienda Nube')
   })
 })

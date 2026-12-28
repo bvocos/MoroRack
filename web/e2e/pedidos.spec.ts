@@ -182,7 +182,7 @@ test('cancelado después de sacar: avisa y lo sacado vuelve a una ubicación', a
   await expect(page.getByRole('button', { name: /Devolver/ })).toHaveCount(0)
 })
 
-test('salió sin registrar: no descuenta solo y pregunta de dónde salió', async ({ page }) => {
+test('despachado en Tienda Nube con stock ubicado: no descuenta solo y pregunta de dónde salió', async ({ page }) => {
   const api = await apiDe('armador')
   await guardarPorApi(api, 'P01-E06-N02-C03', BARRAS.bp1028, 1)
   const pedido: PedidoTn = { id: 910106, numero: 106, productos: [{ sku: 'BP1028', nombre: 'Paleta Bullpadel talle 2', cantidad: 1 }] }
@@ -192,9 +192,11 @@ test('salió sin registrar: no descuenta solo y pregunta de dónde salió', asyn
   expect(await saldo(api, 'P01-E06-N02-C03', BARRAS.bp1028)).toBe(1)
 
   await page.goto('/pedidos')
-  await expect(page.locator('[data-numero="106"]')).toContainText('Salió sin registrar')
+  await expect(page.locator('[data-numero="106"]')).toHaveCount(0)
+  await page.locator('[data-prueba="filtro-registrar"]').click()
+  await expect(page.locator('[data-numero="106"]')).toContainText('Falta registrar de dónde salió')
   await abrirPedido(page, id)
-  await expect(page.locator('[data-prueba="sin-registrar"]')).toContainText('ya se despachó')
+  await expect(page.locator('[data-prueba="sin-registrar"]')).toContainText('ya lo despachó')
   await leerEnPedido(page, 'P01-E06-N02-C03')
   await leerEnPedido(page, BARRAS.bp1028)
   await expect(avisoPedido(page)).toHaveText('Listo: quedó registrado de dónde salió el pedido.')

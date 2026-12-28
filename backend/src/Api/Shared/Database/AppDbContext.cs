@@ -240,6 +240,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             if (e.State == EntityState.Added) e.Entity.CreadoEn = DateTimeOffset.UtcNow;
             if (e.State == EntityState.Modified) e.Entity.ModificadoEn = DateTimeOffset.UtcNow;
         }
+        // Cuándo cambió el estado de cada pedido, sin importar quién lo cambió.
+        foreach (var e in ChangeTracker.Entries<Pedido>())
+            if (e.State == EntityState.Added || e.State == EntityState.Modified && e.Property(p => p.Estado).IsModified
+                && !Equals(e.Property(p => p.Estado).OriginalValue, e.Entity.Estado))
+                e.Entity.EstadoDesde = DateTimeOffset.UtcNow;
         Auditar();
         return await base.SaveChangesAsync(ct);
     }

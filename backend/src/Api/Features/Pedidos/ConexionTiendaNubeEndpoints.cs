@@ -315,7 +315,7 @@ public static class ConexionTiendaNubeEndpoints
             : r is null || r.UltimaRevisionEn is null ? "sinRevisar"
             : r.UltimoError is not null || r.UltimaExitosaEn is not { } e || DateTimeOffset.UtcNow - e > Atraso ? "conError"
             : "alDia";
-        return new { estado, ultimaExitosa = r?.UltimaExitosaEn, error = administrador && estado == "conError" ? r?.UltimoError : null };
+        return new { estado, ultimaExitosa = r?.UltimaExitosaEn, ultimaRevision = r?.UltimaRevisionEn, error = administrador && estado == "conError" ? r?.UltimoError : null };
     }
 
     private static async Task<IResult> Revisar(ServicioTiendaNube servicio, CancellationToken ct)

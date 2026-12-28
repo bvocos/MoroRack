@@ -16,6 +16,7 @@ public sealed class ModuloPedidos : IModulo
         new("controlar", "Volver a escanear lo armado antes de embalar", Perfiles.Encargado, Perfiles.Embalador),
         new("resolvercontrol", "Confirmar manualmente y resolver incidencias de embalaje", Perfiles.Encargado),
         new("despachar", "Marcar un pedido controlado como despachado", Perfiles.Encargado, Perfiles.Embalador),
+        new("cerrarsindescontar", "Cerrar sin descontar un pedido despachado en Tienda Nube del que falta registrar de dónde salió", Perfiles.Encargado),
         new("emparejar", "Elegir el artículo de un producto sin emparejar o de un kit, y soltar un pedido tomado", Perfiles.Encargado),
     ];
 

@@ -40,6 +40,8 @@ public static partial class PedidosEndpoints
         g.MapPost("/despachar", DespacharLote).RequerirPermiso("pedidos.despachar");
         g.MapPost("/{id:guid}/despachar", Despachar).RequerirPermiso("pedidos.despachar");
         g.MapPost("/{id:guid}/cerrar", CerrarSinPreparar).RequerirPermiso("pedidos.emparejar");
+        g.MapPost("/{id:guid}/cerrar-sin-descontar", CerrarSinDescontar).RequerirPermiso("pedidos.cerrarsindescontar");
+        g.MapPost("/actualizar", ActualizarAhora).RequerirPermiso("pedidos.armar");
         g.MapGet("/comparacion", Comparacion.Ver).RequerirPermiso("stock.ver");
         g.MapPost("/comparacion/{id:guid}/revision", Comparacion.Revisar).RequerirPermiso("stock.mover");
     }
@@ -76,6 +78,7 @@ public static partial class PedidosEndpoints
             return new
             {
                 p.Id, p.Numero, p.Comprador, p.PagadoEn, p.CreadoEnTienda, p.Retiro, p.FormaEntrega, p.Estado, p.Cancelado, p.SalioSinRegistrar, p.ArmandoPor,
+                p.EnvioTienda, p.EnvioTiendaDesde, estadoDesde = EstadoDesde(p),
                 despacho = ResumenDespacho(p),
                 hayQueDevolver = Preparacion.HayQueDevolver(avance),
                 nadaParaPreparar = p.Estado is EstadoPedido.PorPreparar or EstadoPedido.Armando && !p.Cancelado && !p.SalioSinRegistrar
@@ -121,7 +124,7 @@ public static partial class PedidosEndpoints
         return new
         {
             p.Id, p.Numero, p.Comprador, p.CreadoEnTienda, p.PagadoEn, p.Retiro, p.FormaEntrega, p.TraidoPor, p.Estado, p.Cancelado, p.SalioSinRegistrar,
-            p.EstadoTienda, p.PagoTienda, p.EnvioTienda,
+            p.EstadoTienda, p.PagoTienda, p.EnvioTienda, p.EnvioTiendaDesde, estadoDesde = EstadoDesde(p),
             armandoPor = tomado ? p.ArmandoPor : null, tomadoPorMi = tomado && p.ArmandoPorId == yo.IdUsuario(),
             inicioPicking=inicio, ultimaActividad=p.ArmandoDesde,
             p.ArmadoPor, p.ArmadoEn, armadoPorMi = p.ArmadoPorId == yo.IdUsuario(), p.ControladoPor, p.ControladoEn, p.ControloQuienArmo, p.DespachadoPor, p.DespachadoEn,
@@ -294,7 +297,7 @@ public static partial class PedidosEndpoints
             (p.ArmadoPorId, p.ArmadoPor, p.ArmadoEn) = (yo.IdUsuario(), Nombre(yo), DateTimeOffset.UtcNow);
             (p.ArmandoPorId, p.ArmandoPor, p.ArmandoDesde) = (null, null, null);
             // Si había salido sin registrar, ya salió: queda despachado.
-            if (p.SalioSinRegistrar) (p.Estado, p.SalioSinRegistrar, p.DespachadoEn, p.DespachadoPor) = (EstadoPedido.Despachado, false, DateTimeOffset.UtcNow, Nombre(yo));
+            if (p.SalioSinRegistrar) Preparacion.YaSalio(p, Nombre(yo), DateTimeOffset.UtcNow);
             else p.Estado = EstadoPedido.Armado;
         }
         await db.SaveChangesAsync(ct);
@@ -339,6 +342,56 @@ public static partial class PedidosEndpoints
     /// «Nada para preparar» (no hay nada que sacar del estante y nunca se sacó nada, como un pedido que sólo tiene el envío):
     /// una persona lo cierra. Queda despachado por ella y en la auditoría.
     /// </summary>
+    /// <summary>
+    /// Desde cuándo está en su estado. Los pedidos de antes de guardarlo se estiman con las fechas de cada paso.
+    /// </summary>
+    internal static DateTimeOffset EstadoDesde(Pedido p) => p.EstadoDesde ?? p.Estado switch
+    {
+        EstadoPedido.Despachado => p.DespachadoEn,
+        EstadoPedido.Controlado => p.ControladoEn,
+        EstadoPedido.Armado => p.ArmadoEn,
+        _ => null,
+    } ?? p.IngresoEn;
+
+    public sealed record MotivoCierre(string? Motivo);
+
+    /// <summary>
+    /// Salió en Tienda Nube y no se va a registrar de dónde (por ejemplo, salió del local sin la marca, o de otro depósito):
+    /// el encargado lo cierra sin descontar nada, con el motivo. Queda en la auditoría con lo que faltaba.
+    /// </summary>
+    private static async Task<IResult> CerrarSinDescontar(Guid id, MotivoCierre m, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
+    {
+        if (m.Motivo?.Trim() is not { Length: >= 3 and <= 300 } motivo) return Invalido("motivo", "Escribí el motivo (de 3 a 300 caracteres).");
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await StockEndpoints.Cerrar(db, ct);
+        if (await Buscar(db, id, ct) is not { } p) return Results.NotFound();
+        if (!p.SalioSinRegistrar) return Conflicto("estado", "Este pedido no tiene nada por registrar.");
+        var avance = await Preparacion.Avance(db, p, ct);
+        var faltaban = p.Lineas.Where(l => avance[l.Id].Falta > 0).Select(l => new { l.Sku, falta = avance[l.Id].Falta }).ToList();
+        (p.ArmandoPorId, p.ArmandoPor, p.ArmandoDesde) = (null, null, null);
+        Preparacion.YaSalio(p, Nombre(yo), DateTimeOffset.UtcNow);
+        AuditarPicking(db, yo, p, "Cerrado sin descontar", new { p.Numero, motivo, faltaban });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(await Detalle(db, p, yo, ct));
+    }
+
+    /// <summary>
+    /// «Actualizar ahora»: revisa Tienda Nube enseguida. Si la última revisión fue hace menos de 30 segundos, no vuelve a
+    /// consultar (el límite de consultas de Tienda Nube es para toda la tienda).
+    /// </summary>
+    private static async Task<IResult> ActualizarAhora(ServicioTiendaNube servicio, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
+    {
+        var r = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
+        var reciente = r?.UltimaRevisionEn is { } u && DateTimeOffset.UtcNow - u < ServicioTiendaNube.MinimoEntreRevisiones;
+        if (!reciente)
+        {
+            try { await servicio.Ciclo(forzarRevision: true, ct); }
+            catch (TiendaNube.TiendaNubeException) { }
+        }
+        return Results.Ok(new { tiendaNube = await ConexionTiendaNubeEndpoints.EstadoLectura(db, yo.IsInRole(Perfiles.Administrador), ct), revisado = !reciente });
+    }
+
     private static async Task<IResult> CerrarSinPreparar(Guid id, ClaimsPrincipal yo, AppDbContext db, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);

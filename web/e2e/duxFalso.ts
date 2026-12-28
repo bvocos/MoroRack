@@ -40,6 +40,13 @@ export const ITEMS: Item[] = [
   { cod: 'ABC-COMP', nombre: 'Rotación ABC Computadora', stock: 50, barras: ['7790000120901'] },
   { cod: 'ABC-TAB', nombre: 'Rotación ABC Tablet', stock: 50, barras: ['7790000120902'] },
   { cod: 'ABC-CEL', nombre: 'Rotación ABC Celular', stock: 50, barras: ['7790000120903'] },
+  // Sólo para «el estado sigue a Tienda Nube» (tiendanube-estados.spec.ts), uno por caso.
+  { cod: 'EST-EMB', nombre: 'Estado Embalado', stock: 5, barras: ['7790000130001'] },
+  { cod: 'EST-SIN', nombre: 'Estado Sin Stock Ubicado', stock: 5, barras: ['7790000130002'] },
+  { cod: 'EST-CON', nombre: 'Estado Con Stock Ubicado', stock: 4, barras: ['7790000130003'] },
+  { cod: 'EST-REG', nombre: 'Estado Registrar Ubicación', stock: 5, barras: ['7790000130004'] },
+  { cod: 'EST-TRABA', nombre: 'Estado Trabado de Antes', stock: 5, barras: ['7790000130005'] },
+  { cod: 'EST-LISTA', nombre: 'Estado Lista Sola', stock: 5, barras: ['7790000130006'] },
   // Sólo para la prueba de ocupación: mide el volumen de un producto que nadie más guarda.
   { cod: 'OCUP-1', nombre: 'Caja para Ocupación', stock: 10, barras: ['7790000120401'] },
   // Sólo para los ajustes de pedidos: un código con dos talles, un producto real y un servicio que traba pedidos.

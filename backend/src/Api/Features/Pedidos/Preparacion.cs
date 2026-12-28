@@ -64,7 +64,7 @@ public static class Preparacion
     /// <summary>Los pedidos sin armar que tienen alguno de estos artículos (también los que salieron sin registrar).</summary>
     public static Task<List<Pedido>> AbiertosCon(AppDbContext db, IReadOnlyCollection<Guid> articulos, CancellationToken ct) =>
         db.Pedidos.Include(p => p.Lineas)
-            .Where(p => (p.Estado == EstadoPedido.PorPreparar || p.Estado == EstadoPedido.Armando) && !p.Cancelado
+            .Where(p => (p.Estado == EstadoPedido.PorPreparar || p.Estado == EstadoPedido.Armando || p.SalioSinRegistrar) && !p.Cancelado
                 && p.Lineas.Any(l => l.ArticuloId != null && articulos.Contains(l.ArticuloId.Value)))
             .ToListAsync(ct);
 
@@ -80,7 +80,7 @@ public static class Preparacion
     {
         foreach (var p in pedidos)
         {
-            if (p.Estado is not (EstadoPedido.PorPreparar or EstadoPedido.Armando) || p.Cancelado) continue;
+            if (p.Estado is not (EstadoPedido.PorPreparar or EstadoPedido.Armando) && !p.SalioSinRegistrar || p.Cancelado) continue;
             var avance = await Avance(db, p, ct);
             if (!Completo(p, avance) || HayQueDevolver(avance)) continue;
             var ultimo = await UltimoRetiro(db, p, ct);
@@ -90,7 +90,7 @@ public static class Preparacion
                 // Ya salió de la tienda y no queda nada por registrar: queda despachado.
                 if (ultimo is not null) (p.ArmadoPorId, p.ArmadoPor, p.ArmadoEn) = (ultimo.Value.Id, ultimo.Value.Nombre, ahora);
                 (p.ArmandoPorId, p.ArmandoPor, p.ArmandoDesde) = (null, null, null);
-                (p.Estado, p.SalioSinRegistrar, p.DespachadoEn, p.DespachadoPor) = (EstadoPedido.Despachado, false, ahora, quien);
+                YaSalio(p, quien, ahora);
                 Auditar(db, p, quienId, quien, "Salida registrada sin más retiros", new { motivo, armadoPor = ultimo?.Nombre });
                 continue;
             }
@@ -100,6 +100,18 @@ public static class Preparacion
             p.Estado = EstadoPedido.Armado;
             Auditar(db, p, quienId, quien, "Armado sin más retiros", new { motivo, armadoPor = ultimo.Value.Nombre });
         }
+    }
+
+    /// <summary>
+    /// Ya quedó registrado de dónde salió lo que faltaba: queda despachado sin la marca. Si Tienda Nube ya lo había pasado a
+    /// despachado, se conservan la fecha y quién (Tienda Nube).
+    /// </summary>
+    public static void YaSalio(Pedido p, string quien, DateTimeOffset ahora)
+    {
+        if (p.Estado != EstadoPedido.Despachado) (p.DespachadoEn, p.DespachadoPor) = (ahora, quien);
+        (p.Estado, p.SalioSinRegistrar) = (EstadoPedido.Despachado, false);
+        p.DespachadoEn ??= ahora;
+        p.DespachadoPor ??= quien;
     }
 
     private static void Auditar(AppDbContext db, Pedido p, Guid? quienId, string quien, string accion, object detalle) =>
