@@ -189,7 +189,9 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
     private async Task SalioEnTienda(Pedido pedido, IReadOnlyDictionary<Guid, AvanceLinea> avance, CancellationToken ct)
     {
         var faltan = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is not null).Select(l => l.ArticuloId!.Value).Distinct().ToArray();
-        var conStock = faltan.Length > 0 && (await Saldos.Calcular(db, articulos: faltan, ct: ct)).Any(s => s.Cantidad > 0);
+        // Una línea sin emparejar no se sabe qué producto es, ni si tiene stock: la decide una persona, no se cierra a ciegas.
+        var sinEmparejar = pedido.Lineas.Any(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is null);
+        var conStock = sinEmparejar || faltan.Length > 0 && (await Saldos.Calcular(db, articulos: faltan, ct: ct)).Any(s => s.Cantidad > 0);
         var antes = pedido.SalioSinRegistrar;
         (pedido.ArmandoPorId, pedido.ArmandoPor, pedido.ArmandoDesde) = (null, null, null);
         if (pedido.Estado != EstadoPedido.Despachado)

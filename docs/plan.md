@@ -185,12 +185,12 @@ El diagnóstico real de 200 pedidos dio 0 retiros y sólo 107 listos para armar.
 - **Base:** una migración que sólo agrega (`FormaEntregaYTraidos`): `Pedidos.FormaEntrega` y `Pedidos.TraidoPor`.
 - **Pruebas:** xUnit (local, sucursal, domicilio, sin órdenes de despacho, parciales, A206/A314/B100 con candidatos y sugerencia, elegir antes y después de que lleguen pedidos, traer por número, los estados de la lista vacía), vitest y Playwright (`tiendanube-ajustes.spec.ts`). Los dos Tienda Nube falsos devuelven órdenes de despacho sólo con `aggregates` y buscan con `q`. Todos los datos son inventados.
 
-### El estado de los pedidos sigue a Tienda Nube (rama `tn-estados`; en revisión)
+### El estado de los pedidos sigue a Tienda Nube (rama `tn-estados`; unido a develop el 28/12, PR #20)
 
 Pedidos que quedaban trabados en «Por preparar» porque en Tienda Nube ya figuraban embalados o despachados.
 
 - **Embalado no es «salió»:** `unshipped` deja el pedido en su estado, con la marca «Embalado en Tienda Nube», y se arma normalmente. Lo embalado antes de la carga inicial sigue sin entrar (ya estaba hecho).
-- **Despachado o entregado sin retiro en MoroRack** (`ImportadorPedidos.SalioEnTienda`): pasa a Despachado («Tienda Nube»). Si ninguno de los productos que faltan tiene stock ubicado, no hay nada que descontar y se cierra solo (auditoría «se cerró solo»). Si alguno tiene, queda `SalioSinRegistrar` («Falta registrar de dónde salió», con su filtro en la lista y sin límite de fecha): se registra la ubicación o «Sale del local» sin tomarlo, o el encargado lo cierra sin descontar con el motivo (`POST /api/pedidos/{id}/cerrar-sin-descontar`, permiso nuevo `pedidos.cerrarsindescontar`, sólo Encargado; auditado con lo que faltaba). Nunca se descuenta solo. Al terminar de registrar se conserva que lo despachó Tienda Nube.
+- **Despachado o entregado sin retiro en MoroRack** (`ImportadorPedidos.SalioEnTienda`): pasa a Despachado («Tienda Nube»). Si ninguno de los productos que faltan tiene stock ubicado, no hay nada que descontar y se cierra solo (auditoría «se cerró solo»). Si alguno tiene, o si queda una línea sin emparejar (no se sabe qué producto es), queda `SalioSinRegistrar` («Falta registrar de dónde salió», con su filtro en la lista y sin límite de fecha): se registra la ubicación o «Sale del local» sin tomarlo, o el encargado lo cierra sin descontar con el motivo (`POST /api/pedidos/{id}/cerrar-sin-descontar`, permiso nuevo `pedidos.cerrarsindescontar`, sólo Encargado; auditado con lo que faltaba). Nunca se descuenta solo. Al terminar de registrar se conserva que lo despachó Tienda Nube.
 - **Conciliación:** mientras falta registrar, lo que falta cuenta como «salida sin registrar» (no se suma a Dux). Al cerrarse solo o sin descontar deja de contar: Dux ya lo descontó y el depósito no cambió, así que si salió del local la diferencia da cero.
 - **Los trabados de antes** no se volvían a leer porque Tienda Nube no los modificó. `LecturaTiendaNube.Releer` vuelve a leer por Id los no despachados (y los que falta registrar), de a uno y respetando el límite de consultas: una vez al publicar (`RevisionesTiendaNube.RelecturaEn` vacío) y después cada hora (`TiendaNube:MinutosEntreRelecturas`). Uno que quedó trabado por «embalado» se destraba (auditoría «Destrabado: embalado no es despachado»).
 - **Revisión cada 2 minutos** (`TiendaNube:MinutosEntreRevisiones`, nunca menos de 30 segundos): es una sola consulta paginada por fecha.
@@ -198,6 +198,28 @@ Pedidos que quedaban trabados en «Por preparar» porque en Tienda Nube ya figur
 - **Los dos estados:** en la lista y en el pedido, el de MoroRack y el de Tienda Nube (sin embalar, embalado, despachado, entregado, en parte), con desde cuándo. `Pedidos.EstadoDesde` lo pone `AppDbContext` cada vez que cambia el estado (para los de antes se estima con las fechas de cada paso); `Pedidos.EnvioTiendaDesde` es la fecha de modificación de la lectura que trajo el cambio.
 - **Base:** una migración que sólo agrega (`EstadosTiendaNube`): `Pedidos.EstadoDesde`, `Pedidos.EnvioTiendaDesde` (se completa para los que ya estaban) y `RevisionesTiendaNube.RelecturaEn`.
 - **Pruebas:** xUnit (embalado se arma, despachado sin stock se cierra solo, con stock falta registrar y se cierra sin descontar con la comparación antes y después, registrar la ubicación, trabado de antes que se destraba con la relectura y no se relee dentro de la hora, revisión cada 2 minutos y mínimo, «Actualizar ahora» con permisos y sin consultar dos veces) y Playwright (`tiendanube-estados.spec.ts` en computadora y `dispositivos-estados.spec.ts` en computadora, tablet y celular).
+
+### Minimapa al preparar un pedido (rama `pedidos-minimapa`; unido a develop el 28/12, PR #21)
+
+Al abrir un pedido, incluso antes de tomarlo, se ve dónde está cada producto (`MinimapaPedido.vue`).
+
+- **Un solo mapa** del depósito visto desde arriba: es `PlanoSvg` sin cambios (el editor de José no se tocó), con la zona y el mueble resaltados y, encima, una capa con los puntos numerados en el orden sugerido (`paradasDelPedido` en `pedidos.ts`: el más cercano a la entrada primero y después el más cercano al anterior). Si un producto está en varios lugares, primero el reservado o sugerido, después el que más tiene.
+- **Al tocar un producto** el mapa se centra en su lugar y abajo se ve el frente del mueble (`armarFrente`) con el nivel, nicho o cajón marcado. Al lado, en grande, el código y en palabras: sector, pasillo, mueble y nivel, y «Sacá N».
+- **Sin mapa** lo que está en el local («Está en el LOCAL») o sin ubicar («Sin ubicar»), dicho con claridad. Quien no puede ver el depósito ve el código y las palabras, sin plano.
+- **La pistola manda:** los botones del mapa no toman el foco y el campo de lectura sigue arriba; en el celular el mapa va debajo y no lo tapa. El 3D sigue en su botón.
+- **Permiso:** `GET /api/stock/lugares` (el frente de cada mueble) pasa de `stock.mover` a `stock.ver`, porque quien arma o consulta también lo necesita. No cambia nada más.
+- **Pruebas:** vitest (orden de las paradas) y Playwright (`dispositivos-minimapa.spec.ts` en computadora, tablet y celular: orden, frente marcado, foco y campo sin tapar).
+
+### El local, fácil de usar (rama `stock-local`; en revisión)
+
+Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se calcula con Dux. Esto lo hace fácil de usar (`LocalStock.cs`, `LocalView.vue`).
+
+- **Guardar en el LOCAL:** en Stock > Guardar, un botón grande «LOCAL» como destino. Se elige una vez y cada producto escaneado queda marcado «en el local», sin pedir ubicación ni cantidad (`POST /api/stock/local/marcar`). Va por la misma cola de lecturas; un reintento con el mismo identificador no se registra dos veces. «Guardados en el local» tiene Deshacer (`POST /api/stock/local/deshacer`): quita la marca sólo si la puso esa lectura y nadie la cambió después. Escanear una ubicación vuelve a guardar en el depósito.
+- **Pasar al local** desde una ubicación (en la consulta del producto o de la ubicación), con cantidad: en una sola operación retira del depósito (un movimiento «Retirar», nota «Pasó al local») y marca Local (`POST /api/stock/local/pasar`). Si se corta el wifi, se reintenta con el mismo identificador y no se retira dos veces. Lo contrario es guardar en el depósito: si después de guardar ya no queda ninguno en el local según Dux, se ofrece quitar la marca.
+- **Sección «Local»** en el menú (`/local`, `stock.ver`; `GET /api/stock/local`): los productos marcados, la cantidad según Dux, si también hay en el depósito y dónde, y desde cuándo. Con búsqueda (texto o código de barras), marca, categoría y «también en el depósito» / «sólo en el local».
+- **«Falta ubicar» hasta N unidades:** filtro `hasta` en la carga inicial y «Elegir los de la página», para revisar y mandar al local de a varios los que tienen pocas.
+- **Base:** una migración que sólo agrega (`LocalDesde`): `Articulos.EnLocalDesde`, completada desde la auditoría para los que ya estaban marcados.
+- **Pruebas:** xUnit (marcar de corrido con reintentos y Deshacer, pasar al local con dos reintentos a la vez, la sección con filtros, «hasta N») y Playwright (`dispositivos-local.spec.ts` en computadora, tablet y celular, con un corte de wifi en «Pasar al local»).
 
 ### Fase 6. Recepción y cuarentena
 

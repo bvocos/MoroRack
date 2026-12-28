@@ -7,7 +7,7 @@ import { abrirPedido, avisoPedido, enLaBase, leerEnPedido, llega, revisar } from
 /**
  * El estado de los pedidos sigue a Tienda Nube: embalado no es «salió»; despachado sin retiro acá pasa a despachado (se
  * cierra solo si no hay stock ubicado, o queda «falta registrar de dónde salió»); los trabados de antes se destraban con la
- * relectura; la lista se actualiza sola. Pedidos 701 a 707, cada uno con su producto del Dux falso (EST-*).
+ * relectura; la lista se actualiza sola. Pedidos 761 a 769, cada uno con su producto del Dux falso (EST-*).
  */
 test.use({ storageState: sesionDe('armador') })
 
@@ -27,14 +27,14 @@ async function comparacion(codigo: string) {
 
 test('embalado en Tienda Nube: sigue por preparar, con la marca, y se arma normalmente', async ({ page }) => {
   await guardarPorApi(await apiDe('armador'), 'P01-E06-N02-C02', BARRAS.emb, 1)
-  const pedido: PedidoTn = { id: 910701, numero: 701, productos: [producto('EST-EMB')] }
+  const pedido: PedidoTn = { id: 917601, numero: 761, productos: [producto('EST-EMB')] }
   const id = await llega(pedido)
   await enLaTienda({ ...pedido, envio: 'unshipped' })
   await revisar()
 
   await page.goto('/pedidos')
-  await expect(fila(page, 701)).toContainText('Embalado en Tienda Nube')
-  await expect(fila(page, 701)).not.toContainText('Falta registrar')
+  await expect(fila(page, 761)).toContainText('Embalado en Tienda Nube')
+  await expect(fila(page, 761)).not.toContainText('Falta registrar')
   await abrirPedido(page, id)
   await expect(page.locator('[data-prueba="estado-mororack"]')).toContainText('Por preparar')
   await expect(page.locator('[data-prueba="estado-tienda"]')).toContainText('Embalado')
@@ -47,7 +47,7 @@ test('embalado en Tienda Nube: sigue por preparar, con la marca, y se arma norma
 })
 
 test('despachado en Tienda Nube sin stock ubicado: pasa a despachado solo y la comparación da bien', async ({ page }) => {
-  const pedido: PedidoTn = { id: 910702, numero: 702, productos: [producto('EST-SIN')] }
+  const pedido: PedidoTn = { id: 917602, numero: 762, productos: [producto('EST-SIN')] }
   const id = await llega(pedido)
   expect((await comparacion('EST-SIN')).pendiente).toBe(1)
   await enLaTienda({ ...pedido, envio: 'shipped' })
@@ -55,10 +55,10 @@ test('despachado en Tienda Nube sin stock ubicado: pasa a despachado solo y la c
 
   await page.goto('/pedidos')
   await expect(page.locator('h1')).toHaveText('Pedidos')
-  await expect(fila(page, 702)).toHaveCount(0)
+  await expect(fila(page, 762)).toHaveCount(0)
   await page.getByRole('button', { name: /^Despachado/ }).click()
-  await expect(fila(page, 702)).toBeVisible()
-  await expect(fila(page, 702)).not.toContainText('Falta registrar')
+  await expect(fila(page, 762)).toBeVisible()
+  await expect(fila(page, 762)).not.toContainText('Falta registrar')
   await abrirPedido(page, id)
   await expect(page.locator('[data-prueba="estado-mororack"]')).toContainText('Despachado')
   await expect(page.locator('[data-prueba="estado-tienda"]')).toContainText('Despachado')
@@ -71,7 +71,7 @@ test('despachado con stock ubicado: falta registrar, con su filtro; el encargado
   // Dux tiene 4 (ya descontó el pagado) y en el depósito hay 4: salió del local.
   const api = await apiDe('encargado')
   await guardarPorApi(api, 'P01-E06-N02-C03', BARRAS.con, 4)
-  const pedido: PedidoTn = { id: 910703, numero: 703, productos: [producto('EST-CON')] }
+  const pedido: PedidoTn = { id: 917603, numero: 763, productos: [producto('EST-CON')] }
   const id = await llega(pedido)
   await enLaTienda({ ...pedido, envio: 'shipped' })
   await revisar()
@@ -83,7 +83,7 @@ test('despachado con stock ubicado: falta registrar, con su filtro; el encargado
   await page.goto('/pedidos')
   await page.locator('[data-prueba="filtro-registrar"]').click()
   await expect(page).toHaveURL(/registrar=1/)
-  await expect(fila(page, 703)).toContainText('Falta registrar de dónde salió')
+  await expect(fila(page, 763)).toContainText('Falta registrar de dónde salió')
   await abrirPedido(page, id)
   await expect(page.locator('[data-prueba="sin-registrar"]')).toContainText('ya lo despachó')
   await expect(page.locator('[data-prueba="cerrar-sin-descontar"]')).toHaveCount(0)
@@ -96,7 +96,7 @@ test('despachado con stock ubicado: falta registrar, con su filtro; el encargado
   await expect(encargado.getByText('Escribí el motivo.')).toBeVisible()
   await encargado.locator('#motivo-sin-descontar').fill('Salió del local')
   await encargado.locator('[data-prueba="confirmar-sin-descontar"]').click()
-  await expect(avisoPedido(encargado)).toHaveText('El pedido #703 quedó cerrado sin descontar nada del depósito.')
+  await expect(avisoPedido(encargado)).toHaveText('El pedido #763 quedó cerrado sin descontar nada del depósito.')
   await expect(encargado.locator('[data-prueba="estado-mororack"]')).toContainText('Despachado')
   await expect(encargado.locator('[data-prueba="sin-registrar"]')).toHaveCount(0)
   await contexto.close()
@@ -109,7 +109,7 @@ test('despachado con stock ubicado: falta registrar, con su filtro; el encargado
 test('despachado con stock ubicado: se registra de qué ubicación salió, sin tomarlo', async ({ page }) => {
   const api = await apiDe('armador')
   await guardarPorApi(api, 'P01-E06-N01-C03', BARRAS.reg, 1)
-  const pedido: PedidoTn = { id: 910704, numero: 704, productos: [producto('EST-REG')] }
+  const pedido: PedidoTn = { id: 917604, numero: 764, productos: [producto('EST-REG')] }
   const id = await llega(pedido)
   await enLaTienda({ ...pedido, envio: 'delivered' })
   await revisar()
@@ -126,52 +126,52 @@ test('despachado con stock ubicado: se registra de qué ubicación salió, sin t
 
 test('un pedido trabado con la regla anterior, que Tienda Nube no modificó, se destraba con la relectura de cada hora', async ({ page }) => {
   await guardarPorApi(await apiDe('armador'), 'P01-E06-N02-C01', BARRAS.traba, 1)
-  const pedido: PedidoTn = { id: 910706, numero: 706, productos: [producto('EST-TRABA')] }
+  const pedido: PedidoTn = { id: 917606, numero: 766, productos: [producto('EST-TRABA')] }
   await llega(pedido)
   // Como lo dejaba la versión anterior: se embaló en Tienda Nube hace dos días y quedó «salió sin registrar».
   await enLaTienda({ ...pedido, envio: 'unshipped', modificadoHace: 47 })
-  await enLaBase(`UPDATE "Pedidos" SET "SalioSinRegistrar" = true, "EnvioTienda" = 'unshipped', "ModificadoEnTienda" = now() - interval '48 hours' WHERE "Numero" = 706`)
+  await enLaBase(`UPDATE "Pedidos" SET "SalioSinRegistrar" = true, "EnvioTienda" = 'unshipped', "ModificadoEnTienda" = now() - interval '48 hours' WHERE "Numero" = 766`)
   await enLaBase(`UPDATE "RevisionesTiendaNube" SET "RelecturaEn" = now()`)
 
   // La revisión por fecha no lo trae: sigue trabado.
   await revisar()
   await page.goto('/pedidos?registrar=1')
-  await expect(fila(page, 706)).toContainText('Falta registrar de dónde salió')
+  await expect(fila(page, 766)).toContainText('Falta registrar de dónde salió')
 
   // Pasó la hora: se relee por Id y vuelve a «por preparar», con la marca de embalado.
   await enLaBase(`UPDATE "RevisionesTiendaNube" SET "RelecturaEn" = now() - interval '2 hours'`)
   await revisar()
   await page.goto('/pedidos')
-  await expect(fila(page, 706)).toContainText('Embalado en Tienda Nube')
-  await expect(fila(page, 706)).not.toContainText('Falta registrar')
-  const [registro] = await enLaBase(`SELECT count(*)::int AS n FROM "RegistrosAuditoria" WHERE "Accion" = 'Destrabado: embalado no es despachado' AND "Descripcion" = 'Pedido 706'`)
+  await expect(fila(page, 766)).toContainText('Embalado en Tienda Nube')
+  await expect(fila(page, 766)).not.toContainText('Falta registrar')
+  const [registro] = await enLaBase(`SELECT count(*)::int AS n FROM "RegistrosAuditoria" WHERE "Accion" = 'Destrabado: embalado no es despachado' AND "Descripcion" = 'Pedido 766'`)
   expect(registro.n).toBe(1)
 })
 
 test('la lista se actualiza sola cada 30 segundos sin perder filtro, selección ni posición; «Actualizar ahora» lee enseguida', async ({ page }) => {
   await page.clock.install()
-  await llega({ id: 910707, numero: 707, productos: [producto('EST-LISTA')] })
+  await llega({ id: 917607, numero: 767, productos: [producto('EST-LISTA')] })
   await page.goto('/pedidos')
   await expect(page.locator('[data-prueba="ultima-revision"]')).toContainText('Última revisión')
-  await page.getByRole('checkbox', { name: 'Seleccionar pedido 707' }).check()
-  await fila(page, 707).scrollIntoViewIfNeeded()
+  await page.getByRole('checkbox', { name: 'Seleccionar pedido 767' }).check()
+  await fila(page, 767).scrollIntoViewIfNeeded()
   const posicion = await page.evaluate(() => window.scrollY)
 
   // Llega otro a Tienda Nube y alguien revisa: a los 30 segundos aparece solo.
-  await enLaTienda({ id: 910708, numero: 708, productos: [producto('EST-LISTA')] })
+  await enLaTienda({ id: 917608, numero: 768, productos: [producto('EST-LISTA')] })
   await revisar()
-  await expect(fila(page, 708)).toHaveCount(0)
+  await expect(fila(page, 768)).toHaveCount(0)
   await page.clock.runFor(30_000)
-  await expect(fila(page, 708)).toBeVisible()
-  await expect(page.getByRole('checkbox', { name: 'Seleccionar pedido 707' })).toBeChecked()
+  await expect(fila(page, 768)).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'Seleccionar pedido 767' })).toBeChecked()
   await expect(page.getByRole('button', { name: /^Por preparar/ })).toHaveAttribute('aria-pressed', 'true')
   expect(await page.evaluate(() => window.scrollY)).toBe(posicion)
 
   // «Actualizar ahora»: lee Tienda Nube sin esperar (si nadie revisó en los últimos 30 segundos).
-  await enLaTienda({ id: 910709, numero: 709, productos: [producto('EST-LISTA')] })
+  await enLaTienda({ id: 917609, numero: 769, productos: [producto('EST-LISTA')] })
   await enLaBase(`UPDATE "RevisionesTiendaNube" SET "UltimaRevisionEn" = now() - interval '1 minute'`)
   await page.locator('[data-prueba="actualizar"]').click()
-  await expect(fila(page, 709)).toBeVisible()
-  await expect(page.getByRole('checkbox', { name: 'Seleccionar pedido 707' })).toBeChecked()
+  await expect(fila(page, 769)).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'Seleccionar pedido 767' })).toBeChecked()
   await expect(page.locator('[data-prueba="ultima-revision"]')).toContainText('Última revisión recién')
 })
