@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
-import type { DetallePedido } from '@/pedidos'
+import { nombreLinea, type DetallePedido } from '@/pedidos'
 import { sesion } from '@/sesion'
 import { leerCantidad, verCantidad } from '@/stock'
 import { code128, rectangulosDe, SILENCIO } from '@/deposito/code128'
@@ -43,7 +43,7 @@ watch([seleccionado,()=>estado.value.version],()=>{lineaId.value='';cantidad.val
     </div>
     <div class="contenido">
       <div v-for="l in lineas" :key="l.id">
-        <b>{{l.articulo?.codigo}} {{l.articulo?.talle}} {{l.articulo?.color}}</b> {{l.nombre}}
+        <b>{{nombreLinea(l)}}</b>
         <small>En este bulto {{verCantidad(bulto.contenido[l.id]??0)}} · Total controlado {{verCantidad(l.controlado)}} de {{verCantidad(l.retirado)}} retiradas</small>
       </div>
     </div>

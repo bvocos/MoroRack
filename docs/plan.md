@@ -234,12 +234,25 @@ Para saber qué productos con stock nunca pasaron por el local (`NuncaExhibidos.
 - **Base:** una migración que sólo agrega (`PrimeraVezLocal`): las dos columnas y los datos completados desde la auditoría.
 - **Pruebas:** xUnit (las fechas se conservan al quitar la marca y Deshacer no cuenta, deshacer un pase en sus tres casos, un pase con otra entrada posterior deshechos en los dos órdenes, lo completado desde la auditoría sin los pases deshechos, el agrupado por código con filtros y el detalle) y Playwright (`dispositivos-exhibidos.spec.ts` en computadora, tablet y celular: listado, detalle, exportar, pasar al local, deshacerlo desde Stock y volver a pasarlo; `dispositivos-local.spec.ts` suma el corte de wifi al guardar en el LOCAL).
 
-### Tienda Nube: cierre solo de las líneas sin emparejar y resumen de la relectura (rama `tn-cierre-solo`; en revisión)
+### Tienda Nube: cierre solo de las líneas sin emparejar y resumen de la relectura (rama `tn-cierre-solo`; unido a develop el 28/12, PR #24)
 
 - **Línea sin emparejar en un pedido despachado en Tienda Nube:** se busca por su código. Si ningún artículo de Dux con ese código tiene stock ubicado, no hay nada que descontar y se cierra solo, como los demás. Si alguno tiene, o si la línea no trae SKU, queda «Falta registrar de dónde salió» y lo decide una persona.
 - **Conteo de cada revisión:** la revisión pide desde el último pedido modificado menos un margen de 10 minutos, así que ese pedido vuelve siempre. Se sigue recalculando y reemparejando (el stock o Dux pueden haber cambiado), pero si la fecha de modificación es la misma y nada cambió cuenta como «sin cambios», no como actualizado.
 - **Resumen de la relectura:** el registro dice cuántos pedidos se volvieron a leer, cuántos se cerraron solos, cuántos quedan por registrar de dónde salieron (también los que ya estaban marcados) y cuántos volvieron a «Por preparar». La relectura destraba aunque Tienda Nube no los haya modificado.
 - **Pruebas:** xUnit de los tres casos de la línea sin emparejar, del pedido que vuelve por el margen y de la relectura con su resumen.
+
+### Sin SKU a la vista (rama `sin-sku`; en revisión)
+
+El sistema se maneja por código de barras o por nombre del producto; el SKU (código de Dux) deja de mostrarse.
+
+- **Cómo se nombra un producto** (`NombreArticulo.Visible` en la API, `nombreCompleto` en la web): nombre, talle y color, y el código de barras más chico si tiene (el más corto; a igual largo, el primero en orden). En los pedidos, el nombre de Tienda Nube, con la variante sólo si el nombre no la trae.
+- **Si dos productos se ven iguales** en un listado (`nombresDistintos`, `distintivos`) se agrega la marca y después la categoría.
+- **Dónde queda el SKU:** sólo donde se empareja con Dux: el diagnóstico de Tienda Nube y «Elegir el artículo de Dux» en un pedido. Los códigos de ubicación no son SKU y quedan.
+- **Sacado de** avisos, conflictos y la descripción de la auditoría (lo viejo conserva su texto), Stock, Pedidos, Embalaje, Minimapa, Local, Carga inicial, Productos, Conciliación, Nunca exhibidos y sus exportaciones. En las pantallas de José (ABC, inventario cíclico, recepciones, lotes, ocupación, plano) sólo cambian los textos: en ABC e inventario cíclico «SKU» se ve como «Modelo» (el valor de la API sigue igual). El plano suma el nombre en las ubicaciones fijas (un campo que se agrega).
+- **Buscar o escanear el SKU sigue funcionando** en todas las búsquedas, también la de la auditoría, aunque no se muestre.
+- **Productos sin código de barras:** filtro «Sin código de barras (N con stock)» en Productos (`sinBarras` y `sinBarrasConStock` en `GET /api/productos`), para completarlos en Dux.
+- **Base:** sin migraciones.
+- **Pruebas:** xUnit (nombre visible sin el código de Dux y con el código de barras más chico, el filtro y su cantidad, los motivos del emparejador), vitest (`nombreCompleto`, `nombresDistintos`) y Playwright (`sin-sku.spec.ts`: el filtro, dos productos con el mismo nombre que se distinguen por la marca y Consultar por SKU sin mostrarlo; las demás pruebas esperan los nombres nuevos).
 
 ### Fase 6. Recepción y cuarentena
 

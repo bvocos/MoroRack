@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { apiDe, guardarPorApi, idArticulo, saldo } from './ayudas'
+import { visible } from './nombres'
 
 test.use({ storageState: sesionDe('armador') })
 
@@ -36,9 +37,10 @@ test('los que nunca se exhibieron: agrupados por código, con el detalle por var
   // Exportar: una fila por variante.
   const [descarga] = await Promise.all([page.waitForEvent('download'), page.locator('[data-prueba="exportar-exhibidos"]').click()])
   const csv = await readFile((await descarga.path())!, 'utf8')
-  expect(csv).toContain(`"EXH${n}";"S";"Negro"`)
-  expect(csv).toContain(`"EXH${n}";"M";"Negro"`)
-  expect(csv).toContain(`"EXH${n}-SOLO"`)
+  expect(csv).toContain(`"S";"Negro";"77900001600${n}1"`)
+  expect(csv).toContain(`"M";"Negro";"77900001600${n}2"`)
+  expect(csv).not.toContain(`"EXH${n}"`)
+  expect(csv).toContain(`"77900001600${n}3"`)
 
   // El detalle por variante.
   await modelo.locator('[data-prueba="ver-variantes"]').click()
@@ -54,7 +56,7 @@ test('los que nunca se exhibieron: agrupados por código, con el detalle por var
   await expect(dialogo.locator('#pase-lugar')).toContainText(ZONA)
   await dialogo.locator('#pase-cantidad').fill('1')
   await dialogo.locator('[data-prueba="confirmar-pase"]').click()
-  await expect(page.locator('[data-prueba="aviso-exhibidos"]')).toContainText(`Pasaste 1 × EXH${n} S Negro de ${ZONA} al local.`)
+  await expect(page.locator('[data-prueba="aviso-exhibidos"]')).toContainText(`Pasaste 1 × ${visible(`EXH${n}`, { talle: 'S' })} de ${ZONA} al local.`)
   await expect(modelos).toHaveCount(1)
   await expect(modelos.first()).toHaveAttribute('data-codigo', `EXH${n}-SOLO`)
   expect(await saldo(api, ZONA, talleS)).toBe(1)
@@ -62,7 +64,7 @@ test('los que nunca se exhibieron: agrupados por código, con el detalle por var
   // Deshacer ese pase desde Stock: vuelve la unidad, se quita la marca que puso y no cuenta como exhibido.
   await page.goto('/stock')
   const ultimo = page.locator('.recientes').filter({ hasText: 'Lo último que hiciste' }).locator('li').first()
-  await expect(ultimo).toContainText(`EXH${n} S Negro`)
+  await expect(ultimo).toContainText(visible(`EXH${n}`, { talle: 'S' }))
   await ultimo.getByRole('button', { name: 'Deshacer' }).click()
   await expect(page.locator('.aviso[role="status"]')).toContainText('También se quitó la marca «en el local».')
   expect(await saldo(api, ZONA, talleS)).toBe(2)
@@ -76,7 +78,7 @@ test('los que nunca se exhibieron: agrupados por código, con el detalle por var
   await s.locator('[data-prueba="pasar-local"]').click()
   await dialogo.locator('#pase-cantidad').fill('1')
   await dialogo.locator('[data-prueba="confirmar-pase"]').click()
-  await expect(page.locator('[data-prueba="aviso-exhibidos"]')).toContainText(`Pasaste 1 × EXH${n} S Negro de ${ZONA} al local.`)
+  await expect(page.locator('[data-prueba="aviso-exhibidos"]')).toContainText(`Pasaste 1 × ${visible(`EXH${n}`, { talle: 'S' })} de ${ZONA} al local.`)
   await expect(modelos).toHaveCount(1)
   expect(await saldo(api, ZONA, talleS)).toBe(1)
 

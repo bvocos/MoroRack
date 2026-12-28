@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { apiDe, aviso, avisoCola, cambiarModo, enUbicacion, escanear, esPostMovimientos, guardarPorApi, irAStock, retener, saldo } from './ayudas'
+import { visible } from './nombres'
 
 const PELOTAS = '7790000000003'
 
@@ -15,7 +16,7 @@ test.describe('elegir variante', () => {
     await escanear(page, PELOTAS)
     await expect(avisoCola(page)).toHaveText(`Falta elegir el talle o color de JO002. La lectura «${PELOTAS}» no se tomó: repetila después de elegir.`)
     await page.getByRole('button', { name: 'Talle 42, Blanco' }).click()
-    await expect(aviso(page)).toHaveText('Guardaste 1 × JO002 42 Blanco. En P01-E02-N02-C01 quedan 1.')
+    await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('JO002', { talle: '42' })}. En P01-E02-N02-C01 quedan 1.`)
     const api = await apiDe('armador')
     expect(await saldo(api, 'P01-E02-N02-C01', PELOTAS)).toBe(0)
   })
@@ -44,7 +45,7 @@ test.describe('productos distintos en la misma gaveta', () => {
     await irAStock(page, 'guardar')
     await enUbicacion(page, 'P01-E02-N03-C01')
     await escanear(page, '7790000102800')
-    await expect(aviso(page)).toHaveText('Guardaste 1 × BP1028. En P01-E02-N03-C01 quedan 1.')
+    await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('BP1028')}. En P01-E02-N03-C01 quedan 1.`)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     expect(await saldo(api, 'P01-E02-N03-C01', '7790000102700')).toBe(1)
     expect(await saldo(api, 'P01-E02-N03-C01', '7790000102800')).toBe(1)
@@ -74,7 +75,7 @@ test.describe('cortes de red', () => {
     await enUbicacion(page, 'P01-E03-N02-C01')
     const cuerpos = cortar(page, i => i === 1 ? 'guardaYCorta' : 'pasa')
     await escanear(page, PELOTAS)
-    await expect(aviso(page)).toHaveText('Guardaste 1 × PEL-3. En P01-E03-N02-C01 quedan 1.')
+    await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('PEL-3')}. En P01-E03-N02-C01 quedan 1.`)
     expect(cuerpos).toHaveLength(2)
     expect(cuerpos[1]).toEqual(cuerpos[0])
     expect(await saldo(await apiDe('armador'), 'P01-E03-N02-C01', PELOTAS)).toBe(1)
@@ -86,16 +87,16 @@ test.describe('cortes de red', () => {
     let sinRed = true
     const cuerpos = cortar(page, i => !sinRed ? 'pasa' : i === 1 ? 'guardaYCorta' : 'corta')
     await escanear(page, PELOTAS)
-    await expect(aviso(page)).toHaveText('No hay conexión: no se sabe si quedó registrado 1 × PEL-3 a P01-E03-N02-C02.', { timeout: 20_000 })
+    await expect(aviso(page)).toHaveText(`No hay conexión: no se sabe si quedó registrado 1 × ${visible('PEL-3')} a P01-E03-N02-C02.`, { timeout: 20_000 })
     await escanear(page, PELOTAS)
-    await expect(avisoCola(page)).toContainText(`Falta elegir si reintentás 1 × PEL-3 a P01-E03-N02-C02, que no se confirmó. La lectura «${PELOTAS}» no se tomó`)
+    await expect(avisoCola(page)).toContainText(`Falta elegir si reintentás 1 × ${visible('PEL-3')} a P01-E03-N02-C02, que no se confirmó. La lectura «${PELOTAS}» no se tomó`)
 
     await cambiarModo(page, 'Retirar')
     const dialogo = page.getByRole('dialog', { name: 'Hay un movimiento sin confirmar' })
-    await expect(dialogo).toContainText('1 × PEL-3 a P01-E03-N02-C02')
+    await expect(dialogo).toContainText(`1 × ${visible('PEL-3')} a P01-E03-N02-C02`)
     sinRed = false
     await dialogo.getByRole('button', { name: 'Reintentar primero' }).click()
-    await expect(aviso(page)).toHaveText('Guardaste 1 × PEL-3. En P01-E03-N02-C02 quedan 1.')
+    await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('PEL-3')}. En P01-E03-N02-C02 quedan 1.`)
     await expect(page.locator('.modos button[aria-pressed="true"]')).toHaveText('Guardar')
     for (const c of cuerpos) expect(c).toEqual(cuerpos[0])
     expect(await saldo(await apiDe('armador'), 'P01-E03-N02-C02', PELOTAS)).toBe(1)

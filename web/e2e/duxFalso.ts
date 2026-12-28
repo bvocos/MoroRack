@@ -99,6 +99,9 @@ export const ITEMS: Item[] = [
     { id: 72, talle: null, color: 'Blanco', stock: 1, barras: '7790000120802' },
     { id: 73, talle: null, color: 'Rojo', stock: 0, barras: '7790000120803' },
   ] },
+  // Sólo para «sin SKU a la vista» (sin-sku.spec.ts): dos que se ven iguales, sin código de barras; los distingue la marca.
+  { cod: 'SINB-1', nombre: 'Gemelo Sin Barras', stock: 3 },
+  { cod: 'SINB-2', nombre: 'Gemelo Sin Barras', stock: 2 },
   // Sólo para «Sale del local»: Dux atrasado (−1), así lo que sale del local supera lo que Dux dice que hay y avisa.
   { cod: 'LOCAL-SL', nombre: 'Muñequera del Local', stock: -1, barras: ['7790000120701'] },
   { cod: 'TOALLA', nombre: 'Toalla por Pantalla', detalles: [

@@ -19,7 +19,7 @@ import { hace } from '@/dux'
 import LoteStock from './LoteStock.vue'
 import type { Documento } from '@/deposito/modelo'
 import {
-  cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, nuevoIdLectura, pasoInicial,
+  cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, barrasMasChico, nuevoIdLectura, pasoInicial,
   pedidoDe, textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal, type FichaUbicacion, type Lectura, type Modo, type Paso, type ResultadoLectura,
 } from '@/stock'
 
@@ -347,7 +347,7 @@ async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null
   if (donde.modo === 'guardar' && alLocal.value) return guardarEnLocal(a, idLectura)
   if(donde.modo==='guardar' && !donde.destino && !deLaLista.value) {
     previewGuardar.value=a
-    aviso.value={tipo:'info',texto:a.codigo+' · Elegí ubicación y volvé a escanear para guardar.'}
+    aviso.value={tipo:'info',texto:nombreCompleto(a)+' · Elegí ubicación y volvé a escanear para guardar.'}
     return 'bien'
   }
   if (falta(donde)) { aviso.value = { tipo: 'warn', texto: falta(donde)! }; return 'mal' }
@@ -724,7 +724,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       <Button label="Dejarla" severity="secondary" text @mousedown.prevent @click="quitarMarcaDe = null; enfocar(true)" />
     </div>
     <div v-if="variantes.length" class="variantes">
-      <Button v-for="a in variantes" :key="a.id" :label="variante(a) || a.nombre" severity="secondary" outlined @click="elegirVariante(a)" />
+      <Button v-for="a in variantes" :key="a.id" :label="[variante(a) || a.nombre, barrasMasChico(a.codigosBarra)].filter(Boolean).join(' · ')" severity="secondary" outlined @click="elegirVariante(a)" />
       <Button label="Descartar" severity="secondary" text @click="descartarEleccion" />
     </div>
     <div v-if="sinConfirmar" class="variantes">
@@ -755,7 +755,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       <li v-for="c in consulta.contenido" :key="c.articulo.id">
         <button type="button" class="enlace" @click="abrir('articulo', c.articulo.id)">
           <strong>{{ c.articulo.nombre }}</strong>
-          <small>{{ [c.articulo.codigo, variante(c.articulo)].filter(Boolean).join(' · ') }}</small>
+          <small>{{ [variante(c.articulo), barrasMasChico(c.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small>
         </button>
         <Button v-if="puedeMover && c.cantidad > 0 && !c.articulo.noSeGuarda" label="Pasar al local" icon="pi pi-shop" text size="small" data-prueba="pasar-local" @click="pasarAlLocal(c.articulo, consulta.ubicacion, c.cantidad)" />
         <b class="numero">{{ verCantidad(c.cantidad) }}</b>
@@ -767,7 +767,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <header>
       <div>
         <h2>{{ consulta.articulo.nombre }}</h2>
-        <small>{{ [consulta.articulo.codigo, variante(consulta.articulo)].filter(Boolean).join(' · ') }}</small>
+        <small>{{ [variante(consulta.articulo), barrasMasChico(consulta.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small>
       </div>
       <Button label="Ver en 3D" icon="pi pi-box" outlined :disabled="!resaltados.length" @click="ver3D" />
     </header>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cantidadEscrita, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, pasoInicial, pedidoDe, variante, verCantidad,
+  cantidadEscrita, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, nombresDistintos, barrasMasChico, pasoInicial, pedidoDe, variante, verCantidad,
   type FichaUbicacion,
 } from './stock'
 
@@ -84,6 +84,21 @@ describe('pasos', () => {
   it('nombres de artículo con y sin variantes', () => {
     expect(variante({ talle: '41.5', color: 'Blanco' })).toBe('Talle 41.5, Blanco')
     expect(variante({ talle: null, color: null })).toBe('')
-    expect(nombreCompleto({ codigo: 'ULTRA102', talle: null, color: 'Chocolate' })).toBe('ULTRA102 Chocolate')
+    expect(nombreCompleto({ nombre: 'Pelota Ultra', talle: null, color: 'Chocolate' })).toBe('Pelota Ultra Chocolate')
+    // Sin el código de Dux; con el código de barras más chico.
+    expect(nombreCompleto({ nombre: 'Paleta', talle: '41.5', color: 'Blanco', codigosBarra: ['7790000000017', '12345', '99999'] })).toBe('Paleta 41.5 Blanco · 12345')
+    expect(barrasMasChico([])).toBeNull()
+  })
+
+  it('nombres distintos: si dos se ven iguales se agrega la marca y, si hace falta, la categoría', () => {
+    const n = nombresDistintos([
+      { id: '1', nombre: 'Grip', marcaLocal: 'Bullpadel', categoriaLocal: 'Accesorios' },
+      { id: '2', nombre: 'Grip', marcaLocal: 'Head', categoriaLocal: 'Accesorios' },
+      { id: '3', nombre: 'Bolso', marcaLocal: 'Head', categoriaLocal: 'Bolsos' },
+      { id: '4', nombre: 'Bolso', marcaLocal: 'Head', categoriaLocal: 'Mochilas' },
+      { id: '5', nombre: 'Gorra', codigosBarra: ['1'] },
+      { id: '6', nombre: 'Gorra', codigosBarra: ['2'] },
+    ])
+    expect([...n.values()]).toEqual(['Grip · Bullpadel', 'Grip · Head', 'Bolso · Head · Bolsos', 'Bolso · Head · Mochilas', 'Gorra · 1', 'Gorra · 2'])
   })
 })

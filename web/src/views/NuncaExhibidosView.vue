@@ -7,7 +7,7 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
-import { conReintentos, leerCantidad, nombreCompleto, nuevoIdLectura, variante, verCantidad, type ArticuloStock } from '@/stock'
+import { barrasMasChico, conReintentos, leerCantidad, nombreCompleto, nuevoIdLectura, variante, verCantidad, type ArticuloStock } from '@/stock'
 
 /**
  * Los productos con stock que nunca pasaron por el local, agrupados por código: si se exhibió un talle o un color, el modelo
@@ -68,10 +68,10 @@ function celda(v: string | number | null) {
   return '"' + (/^\s*[=+@-]/.test(texto) ? "'" : '') + texto.replaceAll('"', '""') + '"'
 }
 function exportar() {
-  const filas = [['Código', 'Talle', 'Color', 'Nombre', 'Marca', 'Categoría', 'Stock Dux', 'Ubicado', 'Ubicaciones'].map(celda).join(';')]
+  const filas = [['Nombre', 'Talle', 'Color', 'Código de barras', 'Marca', 'Categoría', 'Stock Dux', 'Ubicado', 'Ubicaciones'].map(celda).join(';')]
   for (const m of datos.value?.modelos ?? [])
     for (const v of m.variantes)
-      filas.push([m.codigo, v.articulo.talle, v.articulo.color, v.articulo.nombre, m.marca, m.categoria, v.dux, v.ubicado, lugares(v.ubicaciones)].map(celda).join(';'))
+      filas.push([v.articulo.nombre, v.articulo.talle, v.articulo.color, barrasMasChico(v.articulo.codigosBarra), m.marca, m.categoria, v.dux, v.ubicado, lugares(v.ubicaciones)].map(celda).join(';'))
   const enlace = document.createElement('a')
   enlace.href = URL.createObjectURL(new Blob(['\uFEFF' + filas.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
   enlace.download = `nunca-exhibidos-${new Date().toISOString().slice(0, 10)}.csv`
@@ -122,7 +122,7 @@ async function confirmarPase() {
 <template>
   <h1>Nunca se exhibieron</h1>
   <p class="nota">
-    Productos con stock que nunca pasaron por el local. Se agrupan por código: si se exhibió un talle o un color, el modelo cuenta como exhibido.
+    Productos con stock que nunca pasaron por el local. Se agrupan por modelo: si se exhibió un talle o un color, el modelo cuenta como exhibido.
     <RouterLink to="/local">Volver al local</RouterLink>
   </p>
   <Message v-if="datos" severity="info" data-prueba="registro-desde">
@@ -130,7 +130,7 @@ async function confirmarPase() {
   </Message>
 
   <div class="filtros">
-    <InputText v-model="buscar" placeholder="Buscar por nombre, SKU o código de barras" autocomplete="off" aria-label="Buscar entre los que nunca se exhibieron" data-prueba="buscar-exhibidos" />
+    <InputText v-model="buscar" placeholder="Buscar por nombre o código de barras" autocomplete="off" aria-label="Buscar entre los que nunca se exhibieron" data-prueba="buscar-exhibidos" />
     <select v-model="marca" aria-label="Marca">
       <option value="">Todas las marcas</option>
       <option v-for="m in datos?.marcas ?? []" :key="m" :value="m">{{ m }}</option>
@@ -151,7 +151,7 @@ async function confirmarPase() {
       <div class="fila">
         <div class="producto">
           <strong>{{ m.nombre }}</strong>
-          <small>{{ [m.codigo, m.marca, m.categoria].filter(Boolean).join(' · ') }}</small>
+          <small>{{ [m.marca, m.categoria].filter(Boolean).join(' · ') }}</small>
         </div>
         <div class="numeros">
           <span>Stock: <b>{{ verCantidad(m.cantidad) }}</b></span>
@@ -163,7 +163,7 @@ async function confirmarPase() {
       <ul v-if="abiertos.has(m.codigo)" class="variantes">
         <li v-for="v in m.variantes" :key="v.articulo.id" data-prueba="variante" :data-id="v.articulo.id">
           <div class="producto">
-            <span>{{ variante(v.articulo) || v.articulo.nombre }}</span>
+            <span>{{ [variante(v.articulo) || v.articulo.nombre, barrasMasChico(v.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</span>
             <small>Dux: {{ verCantidad(v.dux) }} · {{ v.ubicaciones.length ? lugares(v.ubicaciones) : 'sin ubicar' }}</small>
           </div>
           <Button v-if="puedeMover" label="Pasar al local" icon="pi pi-shop" size="small" outlined data-prueba="pasar-local" @click="pasar(v)" />

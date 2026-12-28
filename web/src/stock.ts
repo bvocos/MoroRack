@@ -74,8 +74,52 @@ export function variante(a: Pick<ArticuloStock, 'talle' | 'color'>): string {
   return [a.talle && `Talle ${a.talle}`, a.color].filter(Boolean).join(', ')
 }
 
-export function nombreCompleto(a: Pick<ArticuloStock, 'codigo' | 'talle' | 'color'>): string {
-  return [a.codigo, a.talle, a.color].filter(Boolean).join(' ')
+/** Lo que hace falta para nombrar un producto en pantalla. El código de Dux (SKU) no se muestra: sólo sirve para emparejar. */
+export interface Nombrable {
+  nombre?: string | null
+  talle?: string | null
+  color?: string | null
+  codigosBarra?: readonly string[] | null
+  marcaLocal?: string | null
+  categoriaLocal?: string | null
+}
+
+/** El código de barras más chico (el más corto; entre iguales, el primero en orden), o null si no tiene. */
+export function barrasMasChico(barras?: readonly string[] | null): string | null {
+  const lista = (barras ?? []).map((b) => b.trim()).filter(Boolean)
+  if (!lista.length) return null
+  return [...lista].sort((x, y) => x.length - y.length || x.localeCompare(y))[0]!
+}
+
+/** «Paleta Serie Blue 41.5 Blanco · 7790001»: nombre, talle y color, y el código de barras más chico si tiene. */
+export function nombreCompleto(a: Nombrable): string {
+  const base = [a.nombre?.trim() || 'Producto sin nombre', a.talle, a.color].filter(Boolean).join(' ')
+  const barras = barrasMasChico(a.codigosBarra)
+  return barras ? `${base} · ${barras}` : base
+}
+
+/**
+ * Los nombres de una lista, distintos entre sí: si dos se ven iguales (sin código de barras que los separe), se agrega la
+ * marca y, si hace falta, la categoría.
+ */
+export function nombresDistintos<T extends Nombrable & { id: string }>(lista: readonly T[]): Map<string, string> {
+  const nombres = new Map(lista.map((a) => [a.id, nombreCompleto(a)]))
+  for (const extra of [(a: T) => a.marcaLocal, (a: T) => a.categoriaLocal]) {
+    const cuenta = new Map<string, number>()
+    for (const n of nombres.values()) cuenta.set(n, (cuenta.get(n) ?? 0) + 1)
+    for (const a of lista) {
+      const n = nombres.get(a.id)!
+      const mas = extra(a)?.trim()
+      if ((cuenta.get(n) ?? 0) > 1 && mas) nombres.set(a.id, `${n} · ${mas}`)
+    }
+  }
+  return nombres
+}
+
+/** Lo que hay que agregar a cada nombre para que no se confunda con otro de la lista (vacío si ya se distingue). */
+export function distintivos<T extends Nombrable & { id: string }>(lista: readonly T[]): Map<string, string> {
+  const nombres = nombresDistintos(lista)
+  return new Map(lista.map((a) => [a.id, nombres.get(a.id)!.slice(nombreCompleto(a).length).replace(/^ · /, '')]))
 }
 
 // ——— Los pasos ———

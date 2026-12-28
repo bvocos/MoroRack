@@ -57,10 +57,11 @@ public sealed class EmparejadorTests
     {
         var sinVariante = Emparejador.Emparejar(L("JO002"), [Jo415, Jo42, Jo45], null);
         Assert.Equal(EstadoLinea.SinEmparejar, sinVariante.Estado);
-        Assert.Contains("3 artículos", sinVariante.Motivo);
+        Assert.Contains("3 variantes", sinVariante.Motivo);
+        Assert.DoesNotContain("JO002", sinVariante.Motivo);
         Assert.Equal(EstadoLinea.SinEmparejar, Emparejador.Emparejar(L("JO002", "43"), [Jo415, Jo42, Jo45], null).Estado);
-        Assert.Contains("No hay ningún artículo", Emparejador.Emparejar(L("NOEXISTE"), [], null).Motivo);
-        Assert.Contains("No tiene SKU", Emparejador.Emparejar(L(null), [], null).Motivo);
+        Assert.Equal("No se encontró ese producto en Dux.", Emparejador.Emparejar(L("NOEXISTE"), [], null).Motivo);
+        Assert.Equal("Tienda Nube no dice qué producto de Dux es.", Emparejador.Emparejar(L(null), [], null).Motivo);
         Assert.Contains("deshabilitado", Emparejador.Emparejar(L("VIEJO"), [A("VIEJO", activo: false)], null).Motivo);
     }
 

@@ -3,6 +3,7 @@ import { sesionDe } from './entorno'
 import { apiDe, guardarPorApi, saldo } from './ayudas'
 import { enLaTienda, type PedidoTn } from './tiendaNubeFalsa'
 import { abrirPedido, armarPorApi, avisoPedido, BARRAS, campo, detalle, leerEnPedido, llega, revisar } from './pedidos'
+import { visible } from './nombres'
 
 /**
  * Los pedidos de Tienda Nube en pantalla. Cada prueba trae su pedido a la tienda falsa (con su número) y usa sus propias
@@ -65,7 +66,7 @@ test('lista, detalle y armado: ubicación y producto, frena si no coincide y uno
   await leerEnPedido(page, '*2')
   await expect(avisoPedido(page)).toHaveText('El próximo producto va por 2.')
   await leerEnPedido(page, BARRAS.joma415)
-  await expect(avisoPedido(page)).toHaveText('Sacaste 2 × JO002 (41,5 / Blanco) de P01-E06-N01-C01.')
+  await expect(avisoPedido(page)).toHaveText('Sacaste 2 × Zapatilla Joma Slam (41,5, Blanco) de P01-E06-N01-C01.')
   await leerEnPedido(page, BARRAS.joma415)
   await expect(avisoPedido(page)).toHaveText(`De «${BARRAS.joma415}» ya se retiró todo lo del pedido.`)
   await leerEnPedido(page, 'P01-E06-N01-C02')
@@ -150,7 +151,7 @@ test('sin emparejar: el encargado elige el artículo y se recuerda por la varian
   await dialogo.getByRole('button', { name: /ULTRA102 Vainilla/ }).click()
   await expect(avisoPedido(page)).toHaveText('Listo. Se recuerda para los próximos pedidos con esa variante.')
   await expect(linea).not.toContainText('Sin emparejar')
-  await expect(linea).toContainText('Dux: ULTRA102 Vainilla')
+  await expect(linea).toContainText(`Dux: ${visible('ULTRA102', { color: 'Vainilla' })}`)
   await expect(linea.locator('.ubicacion.sin')).toContainText('Sin ubicar')
   await contexto.close()
 
@@ -177,7 +178,7 @@ test('cancelado después de sacar: avisa y lo sacado vuelve a una ubicación', a
   await page.fill('#d-ubicacion', 'P01-E06-N02-C02')
   await expect(page.locator('#d-cantidad')).toHaveValue('1')
   await page.getByRole('dialog').getByRole('button', { name: 'Devolver' }).click()
-  await expect(avisoPedido(page)).toHaveText('Devolviste 1 × PEL-3 a P01-E06-N02-C02.')
+  await expect(avisoPedido(page)).toHaveText('Devolviste 1 × Pelotas x3 a P01-E06-N02-C02.')
   expect(await saldo(api, 'P01-E06-N02-C02', BARRAS.pelotas)).toBe(1)
   await expect(page.getByRole('button', { name: /Devolver/ })).toHaveCount(0)
 })
@@ -214,7 +215,8 @@ test('comparación con Dux: suma lo pagado que falta sacar', async ({ browser })
   await page.getByLabel('Buscar').fill('BP1027')
   // Dux 3 + 1 pagado sin sacar = 4 esperados; la diferencia es lo esperado menos lo ubicado (otras pruebas guardan BP1027).
   const fila = page.locator('tr[data-codigo="BP1027"] td')
-  await expect(fila.nth(0)).toContainText('BP1027')
+  await expect(fila.nth(0)).toContainText('Paleta Bullpadel talle 1')
+  await expect(fila.nth(0)).not.toContainText('BP1027')
   await expect(fila.nth(1)).toHaveText('3')
   await expect(fila.nth(2)).toHaveText('Pagado sin retirar 1')
   await expect(fila.nth(3)).toHaveText('4')

@@ -181,7 +181,7 @@ public static partial class PedidosEndpoints
         db.RegistrosAuditoria.Add(new RegistroAuditoria
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = yo.IdUsuario(), Usuario = Nombre(yo), Accion = e.NoSeArma ? "No se arma" : "Emparejar",
-            Entidad = "LineaPedido", EntidadId = l.Id.ToString(), Descripcion = $"Pedido {p.Numero}: {l.Sku ?? l.Nombre}{(l.Variante is null ? "" : $" ({l.Variante})")}",
+            Entidad = "LineaPedido", EntidadId = l.Id.ToString(), Descripcion = $"Pedido {p.Numero}: {l.Nombre}{(l.Variante is null ? "" : $" ({l.Variante})")}",
             DetalleJson = JsonSerializer.Serialize(new { l.IdVariante, articulo = articulo?.Codigo, articulo?.Talle, articulo?.Color }, Json),
         });
         // Si era lo único que faltaba, el pedido queda armado (con quien hizo los retiros).
@@ -280,7 +280,7 @@ public static partial class PedidosEndpoints
             return Conflicto("noCoincide", esDelPedido ? $"De «{codigo}» ya se retiró todo lo del pedido." : $"«{codigo}» no es de este pedido: no lo saques.");
         }
         if (r.Cantidad > avance[linea.Id].Falta)
-            return Conflicto("deMas", $"Del pedido falta sacar {avance[linea.Id].Falta:0.###} de {linea.Sku}, no {r.Cantidad:0.###}.");
+            return Conflicto("deMas", $"Del pedido falta sacar {avance[linea.Id].Falta:0.###} de {linea.Nombre}, no {r.Cantidad:0.###}.");
         var articulo = await db.Articulos.SingleAsync(a => a.Id == linea.ArticuloId, ct);
         if(!p.SalioSinRegistrar && reservas.Disponible(linea.Id,articulo.Id,r.UbicacionId)<r.Cantidad &&
             saldos.Any(s=>s.UbicacionId==r.UbicacionId && s.ArticuloId==articulo.Id && s.Cantidad>=r.Cantidad))

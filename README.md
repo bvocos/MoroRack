@@ -57,6 +57,7 @@ En un endpoint nuevo: `.RequerirPermiso("modulo.accion")`. Todo pide sesión, sa
 - **Todo o nada:** si falla una página de Dux, no cambia nada. Si vinieran menos de la mitad de los artículos que había, tampoco: hay que aceptarlo a mano.
 - **Lo que deja de venir queda inactivo, nunca se borra:** ubicaciones y movimientos lo van a referenciar.
 - **Se actualiza solo** cada 10 minutos (configurable), de a una lectura por vez aunque haya varias instancias.
+- **Sin SKU a la vista:** los productos se muestran por nombre, talle, color y el código de barras más chico; el SKU sólo aparece al emparejar con Dux (diagnóstico de Tienda Nube y «Elegir el artículo de Dux»). Buscarlo o escanearlo sigue funcionando. El filtro «Sin código de barras» dice cuántos tienen stock, para completarlos en Dux.
 - **La pistola:** en Productos, el campo de búsqueda queda enfocado. Un código exacto muestra sólo ese producto, aunque no tenga stock, y la lectura siguiente reemplaza a la anterior.
 
 `DuxCliente` y `TraductorDux` vienen de TiendaEmpire. Si Dux cambia su formato, se corrige en `TraductorDux` y conviene llevar el arreglo a los dos proyectos.

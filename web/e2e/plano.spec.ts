@@ -57,7 +57,7 @@ test('quitar un nivel con stock no se guarda; renumerar el pasillo mantiene el s
   await page.getByRole('button', { name: 'Guardar', exact: true }).click()
   const bloqueo = page.getByRole('dialog', { name: 'Hay mercadería en ubicaciones que se quitan' })
   await expect(bloqueo).toContainText('P02-E01-N03')
-  await expect(bloqueo).toContainText('PEL-3')
+  await expect(bloqueo).toContainText('Pelotas x3')
   await bloqueo.getByRole('button', { name: 'Entendido' }).click()
   expect(await saldo(api, 'P02-E01-N03', '7790000000003')).toBe(2)
 
@@ -67,7 +67,7 @@ test('quitar un nivel con stock no se guarda; renumerar el pasillo mantiene el s
   await page.locator('#e-pasillo').press('Tab')
   await page.getByRole('button', { name: 'Guardar', exact: true }).click()
   const revisar = page.getByRole('dialog', { name: 'Revisá las ubicaciones afectadas' })
-  await expect(revisar).toContainText('P02-E01-N03 → P03-E01-N03: 2 × PEL-3')
+  await expect(revisar).toContainText('P02-E01-N03 → P03-E01-N03: 2 × Pelotas x3')
   await revisar.getByRole('button', { name: 'Guardar igual' }).click()
   await expect(page.getByText('Plano guardado')).toBeVisible()
 
