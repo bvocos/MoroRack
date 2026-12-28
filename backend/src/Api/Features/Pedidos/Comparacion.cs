@@ -56,7 +56,7 @@ public static class Comparacion
         var pedidos = await db.Pedidos.AsNoTracking().Include(p => p.Lineas)
             .Where(p => p.Estado != EstadoPedido.Despachado || p.SalioSinRegistrar).ToListAsync(ct);
         var lineas = pedidos.SelectMany(p => p.Lineas).Where(l => l.ArticuloId is not null).ToList();
-        var retirado = await Preparacion.Retirado(db, lineas.Select(l => l.Id).ToList(), ct);
+        var retirado = await Preparacion.Retirado(db, lineas, ct);
         var articulos = await Preparacion.Articulos(db, lineas, ct);
         return pedidos.SelectMany(p => p.Lineas.Where(l => l.ArticuloId is not null)
                 .Select(l => (Articulo: l.ArticuloId!.Value, p.SalioSinRegistrar,
