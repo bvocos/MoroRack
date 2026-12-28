@@ -199,6 +199,17 @@ Pedidos que quedaban trabados en «Por preparar» porque en Tienda Nube ya figur
 - **Base:** una migración que sólo agrega (`EstadosTiendaNube`): `Pedidos.EstadoDesde`, `Pedidos.EnvioTiendaDesde` (se completa para los que ya estaban) y `RevisionesTiendaNube.RelecturaEn`.
 - **Pruebas:** xUnit (embalado se arma, despachado sin stock se cierra solo, con stock falta registrar y se cierra sin descontar con la comparación antes y después, registrar la ubicación, trabado de antes que se destraba con la relectura y no se relee dentro de la hora, revisión cada 2 minutos y mínimo, «Actualizar ahora» con permisos y sin consultar dos veces) y Playwright (`tiendanube-estados.spec.ts` en computadora y `dispositivos-estados.spec.ts` en computadora, tablet y celular).
 
+### Minimapa al preparar un pedido (rama `pedidos-minimapa`; en revisión)
+
+Al abrir un pedido, incluso antes de tomarlo, se ve dónde está cada producto (`MinimapaPedido.vue`).
+
+- **Un solo mapa** del depósito visto desde arriba: es `PlanoSvg` sin cambios (el editor de José no se tocó), con la zona y el mueble resaltados y, encima, una capa con los puntos numerados en el orden sugerido (`paradasDelPedido` en `pedidos.ts`: el más cercano a la entrada primero y después el más cercano al anterior). Si un producto está en varios lugares, primero el reservado o sugerido, después el que más tiene.
+- **Al tocar un producto** el mapa se centra en su lugar y abajo se ve el frente del mueble (`armarFrente`) con el nivel, nicho o cajón marcado. Al lado, en grande, el código y en palabras: sector, pasillo, mueble y nivel, y «Sacá N».
+- **Sin mapa** lo que está en el local («Está en el LOCAL») o sin ubicar («Sin ubicar»), dicho con claridad. Quien no puede ver el depósito ve el código y las palabras, sin plano.
+- **La pistola manda:** los botones del mapa no toman el foco y el campo de lectura sigue arriba; en el celular el mapa va debajo y no lo tapa. El 3D sigue en su botón.
+- **Permiso:** `GET /api/stock/lugares` (el frente de cada mueble) pasa de `stock.mover` a `stock.ver`, porque quien arma o consulta también lo necesita. No cambia nada más.
+- **Pruebas:** vitest (orden de las paradas) y Playwright (`dispositivos-minimapa.spec.ts` en computadora, tablet y celular: orden, frente marcado, foco y campo sin tapar).
+
 ### Fase 6. Recepción y cuarentena
 
 Ingreso de mercadería, etiqueta para lo que no tiene código, sugerencia de ubicación y estante de cuarentena para devoluciones, fallados o sin identificar.
