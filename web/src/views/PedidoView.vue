@@ -505,6 +505,10 @@ const estadoLinea = (l: LineaDetalle) =>
     </section>
     <Message v-else-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
 
+    <!-- Quién controló, y si era quien lo armó (sólo puede el administrador): queda registrado y se ve antes del despacho. -->
+    <p v-if="pedido.controladoPor && (pedido.estado === 'Controlado' || pedido.estado === 'Despachado')" class="ayuda" data-prueba="controlado-por">
+      Controlado por {{ pedido.controladoPor }}{{ pedido.controloQuienArmo ? ' (lo había armado la misma persona: quedó registrado)' : '' }}.
+    </p>
     <DespachoPedidos v-if="pedido.despacho" :pedidos="[pedido]" individual @actualizado="salidaRegistrada" @recargar="cargar"/>
     <p v-else-if="pedido.estado==='Controlado'">Falta validar los bultos para despachar.</p>
 

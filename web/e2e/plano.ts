@@ -1,7 +1,8 @@
 /**
  * El plano de las pruebas. Cada prueba usa sus propias ubicaciones, así no dependen del orden:
  * - P01-E01 rack 3 × 2, P01-E02 modular 3 × 3, P01-E03 cajones 3 × 2, P01-E04 mesa: guardar, mover, retirar, elegir.
- * - P01-E05 rack de 4 niveles: uno por tamaño de pantalla (computadora, tablet, celular).
+ * - P01-E05 rack de 4 niveles: uno por tamaño de pantalla (computadora, tablet, celular); N04 es de la clasificación ABC en el celular.
+ * - P01-E02-N01-C02 y P01-E02-N03-C02: la clasificación ABC en computadora y tablet.
  * - P01-E06 rack 3 × 3: los pedidos de Tienda Nube (armar, devolver, salió sin registrar; N03, uno por pantalla).
  * - P02-E01 rack de 3 niveles: los cambios de plano con stock (quitar un nivel, renumerar el pasillo).
  * - P07-E01 rack con dos tramos y doble acceso (N01-C01 sólo desde A, B01-C01 sólo desde B) y P07-E02 modular con nichos
