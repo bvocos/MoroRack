@@ -458,7 +458,7 @@ async function deshacerLocal(g: GuardadoLocal) {
     g.deshecho = true
     aviso.value = data.quitada
       ? { tipo: 'success', texto: `Deshecho: ${nombreCompleto(g.articulo)} ya no está marcado en el local.` }
-      : { tipo: 'info', texto: `${nombreCompleto(g.articulo)} sigue marcado en el local: alguien cambió la marca después.` }
+      : { tipo: 'info', texto: `${nombreCompleto(g.articulo)} sigue marcado en el local: ya estaba de antes o se cambió después.` }
     alDia()
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
@@ -815,7 +815,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <ul class="lista">
       <li v-for="g in guardadosLocal" :key="g.idLectura" :class="{ deshecho: g.deshecho }" :data-codigo="g.articulo.codigo">
         <div><span>{{ nombreCompleto(g.articulo) }}</span><small>{{ g.yaEstaba ? 'ya estaba en el local' : g.deshecho ? 'deshecho' : 'en el local' }}</small></div>
-        <Button v-if="!g.yaEstaba && !g.deshecho" label="Deshacer" icon="pi pi-undo" text size="small" @mousedown.prevent @click="deshacerLocal(g)" />
+        <Button v-if="!g.deshecho" label="Deshacer" icon="pi pi-undo" text size="small" @mousedown.prevent @click="deshacerLocal(g)" />
       </li>
     </ul>
   </section>

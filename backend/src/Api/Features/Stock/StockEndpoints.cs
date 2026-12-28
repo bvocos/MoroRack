@@ -430,6 +430,7 @@ public static partial class StockEndpoints
         var cambiados = 0;
         foreach (var a in articulos.Except(omitidos).Where(a => a.EnLocal != p.EnLocal))
         {
+            var (primeraAntes, ultimaAntes) = (a.PrimeraVezLocal, a.UltimaVezLocal);
             if (p.EnLocal) LocalStock.Poner(a, ahora);
             else (a.EnLocal, a.EnLocalDesde) = (false, null);
             cambiados++;
@@ -443,7 +444,10 @@ public static partial class StockEndpoints
                 Entidad = "Articulo",
                 EntidadId = a.Id.ToString(),
                 Descripcion = string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x))),
-                DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?> { ["EnLocal"] = new { antes = !p.EnLocal, ahora = p.EnLocal } }, Json),
+                DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["EnLocal"] = new { antes = !p.EnLocal, ahora = p.EnLocal }, ["primeraAntes"] = primeraAntes, ["ultimaAntes"] = ultimaAntes,
+                }, Json),
             });
         }
         await db.SaveChangesAsync(ct);
