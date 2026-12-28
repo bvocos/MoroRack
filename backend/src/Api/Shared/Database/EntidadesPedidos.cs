@@ -216,6 +216,21 @@ public sealed class LineaPedido
     public decimal DelLocal { get; set; }
 }
 
+/// <summary>
+/// La dirección de la foto de un producto de Tienda Nube (sólo la dirección: la imagen queda en Tienda Nube). Una fila por
+/// variante con su foto, o la del producto si la variante no tiene, y otra con <see cref="IdVariante"/> 0 para el producto.
+/// Se actualiza una vez por día.
+/// </summary>
+public sealed class FotoTiendaNube
+{
+    public long IdProducto { get; set; }
+    /// <summary>0: el producto.</summary>
+    public long IdVariante { get; set; }
+    /// <summary>Null: Tienda Nube no tiene foto, o ya no tiene el producto.</summary>
+    public string? Url { get; set; }
+    public DateTimeOffset ActualizadaEn { get; set; }
+}
+
 /// <summary>El artículo que alguien eligió para una variante de Tienda Nube: la próxima vez se empareja solo.</summary>
 public sealed class EleccionVariante
 {

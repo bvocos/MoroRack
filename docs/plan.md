@@ -241,7 +241,7 @@ Para saber qué productos con stock nunca pasaron por el local (`NuncaExhibidos.
 - **Resumen de la relectura:** el registro dice cuántos pedidos se volvieron a leer, cuántos se cerraron solos, cuántos quedan por registrar de dónde salieron (también los que ya estaban marcados) y cuántos volvieron a «Por preparar». La relectura destraba aunque Tienda Nube no los haya modificado.
 - **Pruebas:** xUnit de los tres casos de la línea sin emparejar, del pedido que vuelve por el margen y de la relectura con su resumen.
 
-### Sin SKU a la vista (rama `sin-sku`; en revisión)
+### Sin SKU a la vista (rama `sin-sku`; unido a develop el 28/12, PR #25)
 
 El sistema se maneja por código de barras o por nombre del producto; el SKU (código de Dux) deja de mostrarse.
 
@@ -253,6 +253,19 @@ El sistema se maneja por código de barras o por nombre del producto; el SKU (c�
 - **Productos sin código de barras:** filtro «Sin código de barras (N con stock)» en Productos (`sinBarras` y `sinBarrasConStock` en `GET /api/productos`), para completarlos en Dux.
 - **Base:** sin migraciones.
 - **Pruebas:** xUnit (nombre visible sin el código de Dux y con el código de barras más chico, el filtro y su cantidad, los motivos del emparejador), vitest (`nombreCompleto`, `nombresDistintos`) y Playwright (`sin-sku.spec.ts`: el filtro, dos productos con el mismo nombre que se distinguen por la marca y Consultar por SKU sin mostrarlo; las demás pruebas esperan los nombres nuevos).
+
+### Foto del producto (rama `foto-producto`; en revisión)
+
+La foto de Tienda Nube al armar y embalar un pedido, y en Stock al guardar, mover, retirar y consultar (`Fotos.cs`, `FotoProducto.vue`).
+
+- **Sólo lectura y sólo la dirección:** la tabla `FotosTiendaNube` guarda la dirección de la imagen por producto (`IdVariante` 0) y por variante; la imagen la sirve Tienda Nube.
+- **De dónde sale:** `GET /products?ids=…&fields=id,images,variants`, de a 30 productos por consulta (lo que permite la documentación). La de cada variante es su `image_id`; si no tiene, la principal del producto (la de menor `position`). No se usa la imagen que trae la línea del pedido: la documentación no dice si es la de la variante.
+- **Una vez por día:** después de cada revisión de pedidos se leen primero los productos de los pedidos que todavía no tienen foto leída y después los leídos hace más de un día, hasta 10 consultas por vuelta (`TiendaNube:ConsultasDeFotosPorVuelta`), con la misma espera por el límite de Tienda Nube. Si falla, no frena la lectura de pedidos y se reintenta en la vuelta siguiente. Un producto que Tienda Nube ya no devuelve queda sin foto.
+- **En pedidos:** la de la variante, o la del producto si no hay (`GET /api/fotos/pedido/{id}`, aparte del pedido).
+- **En Stock:** por el artículo ya emparejado (`GET /api/fotos/articulo/{id}`): las variantes de Tienda Nube emparejadas con él. Si el emparejado es dudoso no se muestra ninguna: si esas variantes dan fotos distintas, o si alguna también está emparejada o elegida para otro artículo.
+- **No demora a la pistola:** la dirección se pide después de mostrar lo escaneado, la imagen carga diferida y el botón de la foto no toma el foco. Sin foto, un ícono. Se agranda al tocarla.
+- **Base:** una migración que sólo agrega (`FotosTiendaNube`).
+- **Pruebas:** xUnit (variante o producto, una vez por día, producto que ya no está, emparejado dudoso por fotos distintas y por una elección para otro artículo, falla de Tienda Nube que no frena los pedidos, direcciones aceptadas) y Playwright (`dispositivos-fotos.spec.ts` en computadora, tablet y celular: armar, embalar, consultar, guardar con la foto demorada sin frenar la pistola, retirar sin foto).
 
 ### Fase 6. Recepción y cuarentena
 

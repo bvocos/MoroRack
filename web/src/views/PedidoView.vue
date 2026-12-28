@@ -12,6 +12,8 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Tag from 'primevue/tag'
 import { http, mensajeError } from '@/shared/api/httpClient'
+import FotoProducto from './FotoProducto.vue'
+import { fotosDelPedido } from '@/fotos'
 import { sesion } from '@/sesion'
 import type { Documento } from '@/deposito/modelo'
 import {
@@ -27,6 +29,13 @@ const props=defineProps<{pedidoId?:string}>()
 const emitir=defineEmits<{actualizado:[pedido:DetallePedido]}>()
 const id = computed(() => props.pedidoId??String(ruta.params.id))
 const pedido = ref<DetallePedido | null>(null)
+/** Las fotos de las líneas, de Tienda Nube: se piden aparte y después del pedido, para no demorarlo. */
+const fotos = ref<Record<string, string>>({})
+watch(() => [id.value, pedido.value?.lineas.map(l => l.id).join(',') ?? ''] as const, async ([pedidoId, lineasIds], antes) => {
+  if (!lineasIds || (antes && antes[0] === pedidoId && antes[1] === lineasIds)) return
+  const leidas = await fotosDelPedido(pedidoId)
+  if (pedidoId === id.value) fotos.value = leidas
+})
 watch(pedido,p=>{if(p) emitir('actualizado',p)})
 const sugerida=computed(()=>pedido.value?recorrido([pedido.value])[0]:null)
 const reservado=(l:LineaDetalle)=>l.ubicaciones.reduce((n,u)=>n+(u.reservado??0),0)
@@ -502,7 +511,7 @@ const estadoLinea = (l: LineaDetalle) =>
     <Message v-else-if="pedido.nadaParaPreparar" severity="info">Nada para preparar: lo cierra el encargado.</Message>
 
     <p v-if="controlBloqueado" class="ayuda" data-prueba="quien-armo">Lo armaste vos: lo tiene que controlar otra persona.</p>
-    <ControlEmbalaje v-if="pedido.embalaje && ((controlando && !controlBloqueado) || pedido.estado==='Controlado')" v-model="bulto" :pedido="pedido"
+    <ControlEmbalaje v-if="pedido.embalaje && ((controlando && !controlBloqueado) || pedido.estado==='Controlado')" v-model="bulto" :pedido="pedido" :fotos="fotos"
       :bloqueado="enControl || !!sinRespuesta" @accion="controlar" />
     <section v-if="escaneando && !controlBloqueado" class="panel lector" :class="{ control: controlando }">
       <p v-if="controlando && pedido.embalaje?.pausado">Embalaje pausado. Reanudá para continuar.</p>
@@ -547,7 +556,9 @@ const estadoLinea = (l: LineaDetalle) =>
 
     <ul class="lineas">
       <li v-for="l in lineas" :key="l.id" :class="{ completa: l.falta === 0 && l.requerido > 0, fuera: !l.vigente }" :data-sku="l.sku ?? ''">
-        <div class="producto">
+        <div class="producto con-foto">
+          <FotoProducto :url="fotos[l.id] ?? null" :nombre="l.nombre" />
+          <div class="texto">
           <strong>{{ l.nombre }}</strong>
           <small v-if="l.variante">{{ l.variante }}</small>
           <small v-if="!l.vigente">Ya no está en el pedido.</small>
@@ -557,6 +568,7 @@ const estadoLinea = (l: LineaDetalle) =>
           <small v-if="l.requerido>0 && !pedido.cancelado && !pedido.salioSinRegistrar && pedido.estado!=='Despachado'">
             Reservado {{verCantidad(reservado(l))}} · Por extraer {{verCantidad(l.falta)}} · Extraído pendiente de despacho {{verCantidad(Math.min(l.requerido,l.retirado))}}
           </small>
+          </div>
         </div>
         <div class="cantidades">
           <span><small>Pide</small><b>{{ verCantidad(l.cantidad) }}</b></span>
@@ -677,6 +689,8 @@ const estadoLinea = (l: LineaDetalle) =>
 .lineas li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(12rem, 22rem); gap: .5rem 1.25rem; align-items: start; padding: .75rem 0; border-bottom: 1px solid var(--linea); }
 .lineas li.completa .producto strong { text-decoration: line-through; color: var(--suave); }
 .lineas li.fuera { opacity: .75; }
+.producto.con-foto { display: flex; gap: .75rem; align-items: start; }
+.producto.con-foto > .texto { display: grid; gap: .1rem; min-width: 0; }
 .producto { display: grid; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
 .producto strong { font-size: 1.1rem; }
 .producto small { color: var(--suave); }

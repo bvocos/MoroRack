@@ -13,6 +13,7 @@ import ClasificacionAbc from './ClasificacionAbc.vue'
 import InventarioCiclico from './InventarioCiclico.vue'
 import SelectorUbicacion from '@/views/SelectorUbicacion.vue'
 import CargaInicial from '@/views/CargaInicial.vue'
+import FotoProducto from '@/views/FotoProducto.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { hace } from '@/dux'
@@ -159,6 +160,8 @@ async function confirmarCarga() {
 }
 
 const previewGuardar=ref<ArticuloStock|null>(null)
+/** El producto del último aviso (guardar, mover, retirar): su foto va al lado. */
+const fotoDe=ref<ArticuloStock|null>(null)
 function limpiar() {
   previewGuardar.value=null
   alLocal.value = false
@@ -278,6 +281,7 @@ async function conLugar(u: FichaUbicacion): Promise<ResultadoLectura> {
   if(enCarga.value && paso.value.destino?.id!==u.id) listo.value=true
   if (paso.value.modo === 'consultar') { await consultarUbicacion(u.id); return 'bien' }
   previewGuardar.value=null
+  fotoDe.value=null
   paso.value = conUbicacion(paso.value, u)
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
   // Se había tocado «Guardar» en la lista antes de elegir dónde: ahora que hay lugar, se guarda.
@@ -344,6 +348,7 @@ async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null
     return listo.value?'bien':'mal'
   }
   if (donde.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
+  fotoDe.value = a
   if (donde.modo === 'guardar' && alLocal.value) return guardarEnLocal(a, idLectura)
   if(donde.modo==='guardar' && !donde.destino && !deLaLista.value) {
     previewGuardar.value=a
@@ -716,7 +721,10 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <small v-else-if="alLocal" class="ayuda">Cada producto escaneado queda marcado «en el local», sin ubicación ni cantidad: lo que hay ahí se calcula con Dux. Escaneá una ubicación para volver a guardar en el depósito.</small>
     <small v-else-if="paso.modo !== 'consultar'" class="ayuda">Cada lectura de un producto suma la cantidad (1 si no la cambiás). También podés escanear y escribir «*3» para que el próximo vaya por 3.</small>
 
-    <Message v-if="aviso" :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
+    <div v-if="aviso" class="con-foto">
+      <FotoProducto v-if="fotoDe" :articulo-id="fotoDe.id" :nombre="nombreCompleto(fotoDe)" @cerrada="enfocar(true)" />
+      <Message :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
+    </div>
     <Message v-if="avisoCola" severity="warn" class="aviso" role="alert">{{ avisoCola }}</Message>
     <div v-if="quitarMarcaDe" class="variantes" data-prueba="ofrecer-quitar-marca">
       <span>{{ nombreCompleto(quitarMarcaDe) }} está marcado «en el local», pero según Dux ya no queda ninguno ahí.</span>
@@ -765,6 +773,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 
   <section v-else-if="consulta?.tipo === 'articulo'" class="consulta">
     <header>
+      <FotoProducto :articulo-id="consulta.articulo.id" :nombre="nombreCompleto(consulta.articulo)" @cerrada="enfocar(true)" />
       <div>
         <h2>{{ consulta.articulo.nombre }}</h2>
         <small>{{ [variante(consulta.articulo), barrasMasChico(consulta.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small>
@@ -878,9 +887,12 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 .cantidad :deep(input) { font-size: 1.2rem; padding: .7rem .8rem; text-align: right; font-variant-numeric: tabular-nums; }
 .ayuda { color: var(--suave); }
 .aviso { margin: 0; }
+.con-foto { display: flex; gap: .6rem; align-items: center; }
+.con-foto .aviso { flex: 1; min-width: 0; }
 .variantes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .consulta, .recientes { margin-top: 1.5rem; }
 .consulta header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .5rem 1rem; }
+.consulta header > div { flex: 1; min-width: 12rem; }
 h2 { font-size: 1.25rem; margin: 0; }
 header small { color: var(--suave); }
 .totales,.progresivo { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; margin:.75rem 0; }

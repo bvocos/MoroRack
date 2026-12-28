@@ -279,6 +279,10 @@ public sealed class ServicioTiendaNube(IServiceScopeFactory scopes, IConfigurati
             try { resumen = await lectura.Revisar(ct); }
             finally { ultimaRevision = DateTimeOffset.UtcNow; }
             if (resumen is not null && !resumen.CargaInicial && await RelecturaPendiente(scope, ct)) await lectura.Releer(ct);
+            // Las fotos van al final y no frenan nada: si Tienda Nube falla, se reintenta en la vuelta siguiente.
+            if (resumen is not null)
+                try { await scope.ServiceProvider.GetRequiredService<FotosTiendaNube>().Actualizar(ct); }
+                catch (TiendaNubeException ex) { log.LogWarning("No se pudieron leer las fotos de Tienda Nube: {Motivo}", ex.Message); }
             return resumen;
         }
         finally { uno.Release(); }

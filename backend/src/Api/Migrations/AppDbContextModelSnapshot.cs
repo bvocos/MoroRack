@@ -487,6 +487,27 @@ namespace Api.Migrations
                     b.ToTable("Estanterias");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.FotoTiendaNube", b =>
+                {
+                    b.Property<long>("IdProducto")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("IdVariante")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("ActualizadaEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Url")
+                        .HasColumnType("text");
+
+                    b.HasKey("IdProducto", "IdVariante");
+
+                    b.HasIndex("ActualizadaEn");
+
+                    b.ToTable("FotosTiendaNube", (string)null);
+                });
+
             modelBuilder.Entity("Api.Shared.Database.JornadaCiclica", b =>
                 {
                     b.Property<Guid>("Id")

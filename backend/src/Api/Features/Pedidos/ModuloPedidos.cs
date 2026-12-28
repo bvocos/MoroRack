@@ -32,6 +32,7 @@ public sealed class ModuloPedidos : IModulo
         });
         servicios.AddScoped<ImportadorPedidos>();
         servicios.AddScoped<LecturaTiendaNube>();
+        servicios.AddScoped<FotosTiendaNube>();
         servicios.AddSingleton<ServicioTiendaNube>();
         servicios.AddHostedService(sp => sp.GetRequiredService<ServicioTiendaNube>());
     }
@@ -41,5 +42,6 @@ public sealed class ModuloPedidos : IModulo
         ConexionTiendaNubeEndpoints.Mapear(rutas);
         WebhooksTiendaNube.Mapear(rutas);
         PedidosEndpoints.Mapear(rutas);
+        FotosTiendaNube.Mapear(rutas);
     }
 }
