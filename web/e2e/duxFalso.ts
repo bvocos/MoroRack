@@ -47,6 +47,11 @@ export const ITEMS: Item[] = [
   { cod: 'EST-REG', nombre: 'Estado Registrar Ubicación', stock: 5, barras: ['7790000130004'] },
   { cod: 'EST-TRABA', nombre: 'Estado Trabado de Antes', stock: 5, barras: ['7790000130005'] },
   { cod: 'EST-LISTA', nombre: 'Estado Lista Sola', stock: 5, barras: ['7790000130006'] },
+  // Sólo para el minimapa del pedido (dispositivos-minimapa.spec.ts): dos en el depósito, uno del local y uno sin ubicar.
+  { cod: 'MAPA-1', nombre: 'Minimapa Uno', stock: 30, barras: ['7790000140001'] },
+  { cod: 'MAPA-2', nombre: 'Minimapa Dos', stock: 30, barras: ['7790000140002'] },
+  { cod: 'MAPA-LOC', nombre: 'Minimapa del Local', stock: 30, barras: ['7790000140003'] },
+  { cod: 'MAPA-SIN', nombre: 'Minimapa Sin Ubicar', stock: 30, barras: ['7790000140004'] },
   // Sólo para la prueba de ocupación: mide el volumen de un producto que nadie más guarda.
   { cod: 'OCUP-1', nombre: 'Caja para Ocupación', stock: 10, barras: ['7790000120401'] },
   // Sólo para los ajustes de pedidos: un código con dos talles, un producto real y un servicio que traba pedidos.

@@ -1036,6 +1036,8 @@ public sealed class StockTests : IAsyncLifetime
         // Quien sólo consulta no lo pide.
         var consulta = await Persona("consulta-plano", "consulta");
         Assert.Equal(HttpStatusCode.Forbidden, (await consulta.GetAsync("/api/stock/plano")).StatusCode);
+        // El frente de un mueble sí: es sólo lectura (stock.ver) y lo usa el minimapa del pedido.
+        Assert.Equal(6, (await consulta.GetFromJsonAsync<JsonElement[]>($"/api/stock/lugares?estanteriaId={Modular}"))!.Length);
     }
 
     [Fact]

@@ -20,7 +20,8 @@ public static class CargaInicial
         grupo.MapGet("/carga/avance", Avance).RequerirPermiso("stock.ver");
         // Quien guarda, mueve o retira elige la ubicación en el plano: lo ve aunque no tenga «deposito.ver», y nunca lo edita.
         grupo.MapGet("/plano", Plano).RequerirPermiso("stock.mover");
-        grupo.MapGet("/lugares", Lugares).RequerirPermiso("stock.mover");
+        // El frente de un mueble con lo que tiene: también para ver dónde está cada producto de un pedido (sólo lectura).
+        grupo.MapGet("/lugares", Lugares).RequerirPermiso("stock.ver");
     }
 
     /// <summary>Lo mínimo de cada artículo para calcular lo que falta: así entran los 21.000 sin cargar todo.</summary>
