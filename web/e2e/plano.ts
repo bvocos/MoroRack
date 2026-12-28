@@ -8,6 +8,7 @@
  * - P07-E01 rack con dos tramos y doble acceso (N01-C01 sólo desde A, B01-C01 sólo desde B) y P07-E02 modular con nichos
  *   irregulares: elegir en el frente de la carga inicial.
  * - Zonas CUARENTENA, RECEPCION y PALLET-1 (piso o pallet); el sector Calzado se guarda como SEC-CALZADO.
+ * - Zona PISO-LOCAL: lo que se pasa al local (dispositivos-local y dispositivos-exhibidos, con productos propios por pantalla).
  */
 export const SECTOR = '00000000-0000-0000-0000-0000000e2e01'
 export const IDS = {
@@ -21,6 +22,7 @@ export const IDS = {
   cuarentena: '00000000-0000-0000-0000-0000000e2e31',
   recepcion: '00000000-0000-0000-0000-0000000e2e32',
   pallet: '00000000-0000-0000-0000-0000000e2e33',
+  pisoLocal: '00000000-0000-0000-0000-0000000e2e34',
   tramos: '00000000-0000-0000-0000-0000000e2e17',
   nichos: '00000000-0000-0000-0000-0000000e2e18',
 }
@@ -72,6 +74,7 @@ export function documento(pasilloPlano = 2, nivelesPlano = 3) {
       { id: IDS.cuarentena, tipo: 'Cuarentena', nombre: 'Cuarentena', codigo: 'CUARENTENA', x: 16, y: 9.5, ancho: 3, largo: 2.5, rotacion: 0 },
       { id: IDS.recepcion, tipo: 'Recepcion', nombre: 'Recepción', codigo: 'RECEPCION', x: 11, y: 9.5, ancho: 3, largo: 2, rotacion: 0 },
       { id: IDS.pallet, tipo: 'Piso', nombre: 'Pallets', codigo: 'PALLET-1', x: LUGARES.pallet.x, y: LUGARES.pallet.y, ancho: 2, largo: 2, rotacion: 0 },
+      { id: IDS.pisoLocal, tipo: 'Piso', nombre: 'Piso del local', codigo: 'PISO-LOCAL', x: 3, y: 10, ancho: 2, largo: 2, rotacion: 0 },
     ],
   }
 }
