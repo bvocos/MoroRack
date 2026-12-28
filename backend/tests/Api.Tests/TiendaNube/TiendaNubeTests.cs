@@ -1212,6 +1212,22 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Despachado_en_Tienda_Nube_con_una_linea_sin_emparejar_no_se_cierra_a_ciegas()
+    {
+        if (!datos.Disponible) return;
+        // BP1027 no tiene stock ubicado, pero la otra línea no se sabe qué producto es: la decide una persona.
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ZZZ-NADA", "Regalo sin código", 1)]);
+        await Activar();
+        await Leer();
+        Cambiar(1002, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 2);
+        Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(0, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
     public async Task Despachado_con_stock_ubicado_falta_registrar_y_el_encargado_lo_cierra_sin_descontar()
     {
         if (!datos.Disponible) return;
