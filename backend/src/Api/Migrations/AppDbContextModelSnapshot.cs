@@ -70,6 +70,9 @@ namespace Api.Migrations
                         .IsRequired()
                         .HasColumnType("citext");
 
+                    b.Property<DateTimeOffset?>("PrimeraVezLocal")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<decimal?>("Stock")
                         .HasColumnType("numeric");
 
@@ -78,6 +81,9 @@ namespace Api.Migrations
 
                     b.Property<Guid?>("UbicacionFijaId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("UltimaVezLocal")
+                        .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 

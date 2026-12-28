@@ -56,7 +56,8 @@ const fecha = (valor: string | null) => valor ? new Date(valor).toLocaleDateStri
 
 <template>
   <h1>Local</h1>
-  <p class="nota">Los productos que están en el local. No son una ubicación del plano: la cantidad sale de Dux, menos lo que está ubicado en el depósito.</p>
+  <p class="nota">Los productos que están en el local. No son una ubicación del plano: la cantidad sale de Dux, menos lo que está ubicado en el depósito.
+    <RouterLink to="/local/nunca-exhibidos" data-prueba="ir-nunca-exhibidos">Productos que nunca se exhibieron</RouterLink></p>
 
   <dl v-if="datos" class="resumen" data-prueba="resumen-local">
     <div><dt>Productos</dt><dd>{{ verCantidad(datos.total) }}</dd></div>

@@ -50,6 +50,27 @@ test('Guardar en el LOCAL de corrido con Deshacer, pasar al local con un corte d
   expect(await enLocal(n, 'B')).toBe(false)
   await expect(page.locator('#s-lectura')).toBeFocused()
 
+  // Un corte de wifi al guardar en el LOCAL: la marca se registra pero la respuesta se pierde. Volver a escanear el producto
+  // reintenta con el mismo identificador: no figura «ya estaba en el local» y se puede deshacer.
+  let sinRed = true
+  await page.route('**/api/stock/local/marcar', async (ruta) => {
+    if (!sinRed) return ruta.fallback()
+    await ruta.fetch()
+    await ruta.abort('internetdisconnected')
+  })
+  await escanear(page, barras(n, 'B'))
+  await expect(aviso(page)).toContainText('No hay conexión', { timeout: 20_000 })
+  expect(await enLocal(n, 'B')).toBe(true)
+  sinRed = false
+  await escanear(page, barras(n, 'B'))
+  await expect(aviso(page)).toContainText(`LOC${n}-B: quedó en el local.`)
+  const otraVez = page.locator(`[data-prueba="guardados-local"] li[data-codigo="LOC${n}-B"]`).first()
+  await expect(otraVez).toContainText('en el local')
+  await expect(otraVez).not.toContainText('ya estaba')
+  await otraVez.getByRole('button', { name: 'Deshacer' }).click()
+  await expect(aviso(page)).toContainText('ya no está marcado en el local')
+  expect(await enLocal(n, 'B')).toBe(false)
+
   // Escanear una ubicación vuelve a guardar en el depósito.
   await enUbicacion(page, ZONA)
   await expect(local).toHaveAttribute('aria-pressed', 'false')

@@ -36,6 +36,10 @@ public sealed class Articulo
     public bool EnLocal { get; set; }
     /// <summary>Desde cuándo está marcado Local (la última vez que se marcó). Vacío si no está marcado.</summary>
     public DateTimeOffset? EnLocalDesde { get; set; }
+    /// <summary>La primera vez que pasó al local. Se conserva aunque después se quite la marca: dice si alguna vez se exhibió.</summary>
+    public DateTimeOffset? PrimeraVezLocal { get; set; }
+    /// <summary>La última vez que pasó al local. Se conserva aunque después se quite la marca.</summary>
+    public DateTimeOffset? UltimaVezLocal { get; set; }
 }
 
 /// <summary>Conexión con Dux: una sola fila.</summary>
