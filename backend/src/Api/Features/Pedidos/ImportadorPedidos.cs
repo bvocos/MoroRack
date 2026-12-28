@@ -151,8 +151,9 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
             pedido.SalioSinRegistrar = true;
         }
         // Un cambio en Tienda Nube (sacaron un producto, cambió la cantidad) puede dejar sin nada por sacar un pedido a medio
-        // armar: pasa a Armado con quien hizo los retiros.
-        if (completo && !leido.EmbaladoEnTienda) await Preparacion.Destrabar(db, [pedido], null, "Tienda Nube", "Cambió en Tienda Nube", ct);
+        // armar: pasa a Armado con quien hizo los retiros. También si en la misma lectura llegó embalado o despachado: así
+        // después puede quedar despachado, en vez de quedar armando para siempre.
+        if (completo) await Preparacion.Destrabar(db, [pedido], null, "Tienda Nube", "Cambió en Tienda Nube", ct);
         if (leido.DespachadoEnTienda && completo && pedido.Estado is EstadoPedido.Armado or EstadoPedido.Controlado)
         {
             pedido.Estado = EstadoPedido.Despachado;

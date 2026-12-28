@@ -104,12 +104,12 @@ public static partial class PedidosEndpoints
                           where p.Estado==EstadoPedido.Armando && !p.Cancelado && !p.SalioSinRegistrar &&
                             p.ArmandoPorId!=null && p.ArmandoDesde>limite && l.Vigente && l.Estado==EstadoLinea.Emparejada &&
                             l.ArticuloId!=null && ids.Contains(l.ArticuloId.Value)
-                          select new {Pedido=p.Id,l.Id,l.ArticuloId,l.Cantidad}).ToListAsync(ct);
+                          select new {Pedido=p.Id,l.Id,l.ArticuloId,l.Cantidad,l.DelLocal}).ToListAsync(ct);
         var claves=lineas.Select(l=>l.Pedido.ToString()).Distinct().ToArray();
         // La hora de actividad cambia al escanear. El orden de asignación se mantiene.
         var prioridad=await db.RegistrosAuditoria.Where(r=>r.Entidad=="Pedido" && r.Accion==Asignacion && claves.Contains(r.EntidadId))
             .GroupBy(r=>r.EntidadId).Select(g=>new {g.Key,Inicio=g.Max(r=>r.Id)}).ToDictionaryAsync(g=>g.Key,g=>g.Inicio,ct);
-        var retirado=await Preparacion.Retirado(db,lineas.Select(l=>l.Id).ToList(),ct);
+        var retirado=await Preparacion.Retirado(db,lineas.Select(l=>new LineaPedido{Id=l.Id,DelLocal=l.DelLocal}).ToList(),ct);
         var porArticulo=saldos.OrderBy(s=>s.UbicacionId).ToLookup(s=>s.ArticuloId);
         foreach(var s in saldos) reservas.Libres[(s.ArticuloId,s.UbicacionId)]=s.Cantidad;
         foreach(var l in lineas.OrderBy(l=>prioridad.GetValueOrDefault(l.Pedido.ToString())).ThenBy(l=>l.Id))

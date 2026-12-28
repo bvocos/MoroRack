@@ -16,7 +16,7 @@ import {
   cantidadEscrita, ColaDeLecturas, conReintentos, leerCantidad, limpiarLectura, nuevoIdLectura, textoLocal, verCantidad,
   type FichaUbicacion, type Lectura, type ResultadoLectura,
 } from '@/stock'
-import { accion, lineasVisibles, marcas, porResolver, textoEstado, ubicacionesPendientes, type DetallePedido, type LineaDetalle } from '@/pedidos'
+import { accion, accionesLocal, lineasVisibles, marcas, porResolver, sobraDelDeposito, textoEstado, ubicacionesPendientes, type AccionLocal, type DetallePedido, type LineaDetalle } from '@/pedidos'
 
 const Vista3D = defineAsyncComponent(() => import('@/deposito/Vista3D.vue'))
 
@@ -262,7 +262,7 @@ const errorDevolucion = ref('')
 
 function abrirDevolucion(l: LineaDetalle) {
   devolviendo.value = l
-  devolucion.value = { ubicacion: '', cantidad: verCantidad(l.sobra), idLectura: nuevoIdLectura() }
+  devolucion.value = { ubicacion: '', cantidad: verCantidad(sobraDelDeposito(l)), idLectura: nuevoIdLectura() }
   errorDevolucion.value = ''
 }
 
@@ -282,6 +282,53 @@ async function devolver() {
     devolviendo.value = null
   } catch (e) {
     errorDevolucion.value = mensajeError(e)
+  } finally {
+    ocupado.value = ''
+  }
+}
+
+// ——— Lo que sale del local (productos marcados Local) ———
+
+const delLocal = ref<{ linea: LineaDetalle; modo: AccionLocal; cantidad: string; propuesta: string; idLectura: string } | null>(null)
+/** La línea como está ahora: si se abrió mientras volvía la lectura anterior, muestra lo que de verdad falta. */
+const lineaLocal = computed(() => delLocal.value && (pedido.value?.lineas.find(x => x.id === delLocal.value!.linea.id) ?? delLocal.value.linea))
+const propuestaLocal = (l: LineaDetalle, modo: AccionLocal) =>
+  verCantidad(modo === 'sale' ? l.falta : modo === 'volver' ? Math.min(l.sobra, l.delLocal ?? 0) : l.delLocal ?? 0)
+// Si cambió lo que falta y la persona no tocó la cantidad, se ajusta la propuesta.
+watch(() => lineaLocal.value && propuestaLocal(lineaLocal.value, delLocal.value!.modo), nueva => {
+  const d = delLocal.value
+  if (!d || !nueva || nueva === d.propuesta) return
+  if (d.cantidad === d.propuesta) d.cantidad = nueva
+  d.propuesta = nueva
+})
+const errorLocal = ref('')
+const titulosLocal: Record<AccionLocal, string> = { sale: 'Sale del local', volver: 'Volvió al local', deshacer: 'Deshacer la salida del local' }
+
+function abrirLocal(l: LineaDetalle, modo: AccionLocal) {
+  const propuesta = propuestaLocal(l, modo)
+  // El identificador es de esta vez: un reintento (se cortó el wifi) no lo cuenta dos veces.
+  delLocal.value = { linea: l, modo, cantidad: propuesta, propuesta, idLectura: nuevoIdLectura() }
+  errorLocal.value = ''
+}
+
+async function confirmarLocal() {
+  const d = delLocal.value
+  if (!d) return
+  const n = leerCantidad(d.cantidad)
+  if (n === null || n <= 0) { errorLocal.value = 'La cantidad no es válida.'; return }
+  ocupado.value = 'local'
+  errorLocal.value = ''
+  try {
+    const r = await conReintentos(() => http.post(`/pedidos/${id.value}/lineas/${d.linea.id}/local`,
+      { cantidad: n, idLectura: d.idLectura, volver: d.modo !== 'sale' }), esDeRed)
+    pedido.value = r.data.pedido
+    const nombre = d.linea.sku ?? d.linea.nombre
+    const texto = d.modo === 'sale' ? `Salió del local ${verCantidad(n)} × ${nombre}.`
+      : d.modo === 'volver' ? `Volvió al local ${verCantidad(n)} × ${nombre}.` : `Se deshizo la salida del local de ${verCantidad(n)} × ${nombre}.`
+    aviso.value = r.data.aviso ? { tipo: 'warn', texto: `${texto} ${r.data.aviso}` } : { tipo: 'success', texto }
+    delLocal.value = null
+  } catch (e) {
+    errorLocal.value = mensajeError(e)
   } finally {
     ocupado.value = ''
   }
@@ -401,9 +448,9 @@ const estadoLinea = (l: LineaDetalle) =>
     </div>
 
     <Message v-if="pedido.cancelado" severity="error">
-      Se canceló en Tienda Nube.<template v-if="pedido.hayQueDevolver"> Lo que ya se sacó tiene que volver a una ubicación: tocá «Devolver» en cada producto.</template>
+      Se canceló en Tienda Nube.<template v-if="pedido.hayQueDevolver"> Lo que ya se sacó tiene que volver: tocá «Devolver» (a una ubicación) o «Volvió al local» en cada producto.</template>
     </Message>
-    <Message v-else-if="pedido.hayQueDevolver" severity="warn">El pedido cambió en Tienda Nube después de sacar mercadería: devolvé lo que sobra a una ubicación.</Message>
+    <Message v-else-if="pedido.hayQueDevolver" severity="warn">El pedido cambió en Tienda Nube después de sacar mercadería: devolvé lo que sobra a una ubicación, o confirmá que volvió al local.</Message>
     <Message v-if="pedido.salioSinRegistrar" severity="error" data-prueba="sin-registrar">
       Tienda Nube dice que ya se {{ pedido.envioTienda === 'shipped' || pedido.envioTienda === 'delivered' ? 'despachó' : 'embaló' }}, pero en MoroRack no se sacó nada.
       Escaneá de qué ubicación salió cada producto. No se descuenta solo.
@@ -490,8 +537,12 @@ const estadoLinea = (l: LineaDetalle) =>
             <span v-if="l.local" class="ubicacion local" data-prueba="local">{{ textoLocal(l.local) }}</span>
             <span v-else-if="!l.ubicaciones.length" class="ubicacion sin">Sin ubicar <small>Dux: {{ l.articulo.stockDux === null ? 's/d' : verCantidad(l.articulo.stockDux) }}</small></span>
           </template>
+          <span v-if="(l.delLocal ?? 0) > 0" class="ubicacion local" data-prueba="del-local">Salió del local: {{ verCantidad(l.delLocal!) }}</span>
+          <Button v-for="a in accionesLocal(pedido, l, sesion.puede)" :key="a" :label="a === 'volver' ? `Volvió al local ${verCantidad(Math.min(l.sobra, l.delLocal ?? 0))}` : titulosLocal[a]"
+            size="small" :severity="a === 'sale' ? undefined : a === 'volver' ? 'warn' : 'secondary'" :outlined="a === 'sale'" :text="a === 'deshacer'"
+            :data-prueba="`local-${a}`" :disabled="!!sinRespuesta" @click="abrirLocal(l, a)" />
           <Button v-if="porResolver(l) && sesion.puede('pedidos.emparejar') && !pedido.cancelado" label="Elegir artículo" size="small" @click="abrirEleccion(l)" />
-          <Button v-if="l.sobra > 0 && sesion.puede('pedidos.armar')" :label="`Devolver ${verCantidad(l.sobra)}`" size="small" severity="warn" @click="abrirDevolucion(l)" />
+          <Button v-if="sobraDelDeposito(l) > 0 && sesion.puede('pedidos.armar')" :label="`Devolver ${verCantidad(sobraDelDeposito(l))}`" size="small" severity="warn" @click="abrirDevolucion(l)" />
         </div>
       </li>
     </ul>
@@ -503,9 +554,26 @@ const estadoLinea = (l: LineaDetalle) =>
     </p>
   </template>
 
+  <Dialog :visible="!!delLocal" modal :header="delLocal ? titulosLocal[delLocal.modo] : ''" :style="{ width: '26rem', maxWidth: '96vw' }" @update:visible="delLocal = null">
+    <form v-if="delLocal && lineaLocal" class="formulario" data-prueba="dialogo-local" @submit.prevent="confirmarLocal">
+      <p class="ayuda">
+        {{ [lineaLocal.sku, lineaLocal.variante].filter(Boolean).join(' ') }}:
+        <template v-if="delLocal.modo === 'sale'">faltan {{ verCantidad(lineaLocal.falta) }}. {{ textoLocal(lineaLocal.local) }}. No se descuenta de ninguna ubicación del depósito.</template>
+        <template v-else-if="delLocal.modo === 'volver'">sobran {{ verCantidad(lineaLocal.sobra) }}. Confirmá que volvió al local.</template>
+        <template v-else>salieron {{ verCantidad(lineaLocal.delLocal ?? 0) }} del local. Se puede deshacer porque todavía no se controló.</template>
+      </p>
+      <div class="campo">
+        <label for="l-cantidad">Cantidad</label>
+        <InputText id="l-cantidad" v-model="delLocal.cantidad" inputmode="decimal" autocomplete="off" required fluid autofocus />
+      </div>
+      <Message v-if="errorLocal" severity="error">{{ errorLocal }}</Message>
+      <div class="acciones"><Button type="submit" :label="delLocal.modo === 'sale' ? 'Salió del local' : delLocal.modo === 'volver' ? 'Volvió al local' : 'Deshacer'" :loading="ocupado === 'local'" /></div>
+    </form>
+  </Dialog>
+
   <Dialog :visible="!!devolviendo" modal header="Devolver a una ubicación" :style="{ width: '26rem', maxWidth: '96vw' }" @update:visible="devolviendo = null">
     <form v-if="devolviendo" class="formulario" @submit.prevent="devolver">
-      <p class="ayuda">{{ devolviendo.sku }} {{ devolviendo.variante }}: sobran {{ verCantidad(devolviendo.sobra) }}.</p>
+      <p class="ayuda">{{ devolviendo.sku }} {{ devolviendo.variante }}: sobran {{ verCantidad(sobraDelDeposito(devolviendo)) }} del depósito.</p>
       <div class="campo">
         <label for="d-ubicacion">Ubicación</label>
         <InputText id="d-ubicacion" v-model="devolucion.ubicacion" autocomplete="off" autocapitalize="characters" required fluid autofocus />

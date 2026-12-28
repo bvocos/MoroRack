@@ -34,6 +34,7 @@ public static partial class PedidosEndpoints
         g.MapPost("/{id:guid}/soltar", Soltar).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/retiros", Retirar).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/devoluciones", Devolver).RequerirPermiso("pedidos.armar");
+        g.MapPost("/{id:guid}/lineas/{linea:guid}/local", DelLocal).RequerirPermiso("pedidos.armar");
         g.MapPost("/{id:guid}/controles", Controlar).RequerirPermiso("pedidos.controlar");
         g.MapPost("/{id:guid}/despachar", Despachar).RequerirPermiso("pedidos.despachar");
         g.MapPost("/{id:guid}/cerrar", CerrarSinPreparar).RequerirPermiso("pedidos.emparejar");
@@ -62,7 +63,7 @@ public static partial class PedidosEndpoints
         var pedidos = await db.Pedidos.AsNoTracking().Include(p => p.Lineas)
             .Where(p => p.Estado != EstadoPedido.Despachado || p.DespachadoEn > semana || p.SalioSinRegistrar).ToListAsync(ct);
         var todas = pedidos.SelectMany(p => p.Lineas).Select(l => l.Id).ToList();
-        var retirado = await Preparacion.Retirado(db, todas, ct);
+        var retirado = await Preparacion.Retirado(db, pedidos.SelectMany(p => p.Lineas).ToList(), ct);
         var articulos = await Preparacion.Articulos(db, pedidos.SelectMany(p => p.Lineas), ct);
         // Las líneas que tuvieron algún movimiento (aunque después se haya devuelto): para «nada para preparar».
         var conMovimientos = (await db.Movimientos.AsNoTracking().Where(m => m.LineaPedidoId != null && todas.Contains(m.LineaPedidoId.Value))
@@ -109,7 +110,7 @@ public static partial class PedidosEndpoints
         var incidencias=(await db.RegistrosAuditoria.Where(r=>r.Entidad=="Pedido" && r.EntidadId==p.Id.ToString() && r.Accion=="Faltante de picking")
             .OrderByDescending(r=>r.Id).Select(r=>r.DetalleJson).ToListAsync(ct))
             .Select(j=>JsonSerializer.Deserialize<Incidencia>(j,Json)!).DistinctBy(i=>i.LineaId).ToDictionary(i=>i.LineaId);
-        // Lo del local: «Local: 4 (según Dux)». Retirarlo del local al armar queda para después (ver docs/plan.md).
+        // Lo del local: «Local: 4 (según Dux)», y lo que ya salió de ahí para este pedido («Sale del local», en Local.cs).
         var locales = await Existencias.De(db, articulos.Values.Where(a => a.EnLocal), ct);
         var tomado = p.ArmandoPorId is not null && p.ArmandoDesde > DateTimeOffset.UtcNow - TomadoSinActividad;
         return new
@@ -129,7 +130,7 @@ public static partial class PedidosEndpoints
                 var av = avance[l.Id];
                 return new
                 {
-                    l.Id, l.Sku, l.Nombre, l.Variante, l.Cantidad, l.Vigente, l.Estado, l.Como, l.Motivo, l.Controlado, l.IdVariante,
+                    l.Id, l.Sku, l.Nombre, l.Variante, l.Cantidad, l.Vigente, l.Estado, l.Como, l.Motivo, l.Controlado, l.IdVariante, l.DelLocal,
                     av.Requerido, av.Retirado, av.Falta, av.Sobra,
                     faltante=av.Falta>0 ? incidencias.GetValueOrDefault(l.Id)?.Nota : null,
                     articulo = a is null ? null : StockEndpoints.Datos(a),
@@ -175,7 +176,7 @@ public static partial class PedidosEndpoints
                 // Los otros pedidos sin terminar con la misma variante, si no tienen nada retirado.
                 var otras = await db.LineasPedido.Where(o => o.IdVariante == variante && o.Id != l.Id && o.Estado != EstadoLinea.NoSeArma && o.Como != ComoSeEmparejo.Elegido)
                     .Join(db.Pedidos.Where(x => x.Estado == EstadoPedido.PorPreparar || x.Estado == EstadoPedido.Armando), o => o.PedidoId, x => x.Id, (o, x) => o).ToListAsync(ct);
-                var conRetiro = (await Preparacion.Retirado(db, otras.Select(o => o.Id).ToList(), ct)).Where(r => r.Value != 0).Select(r => r.Key).ToHashSet();
+                var conRetiro = (await Preparacion.Retirado(db, otras, ct)).Where(r => r.Value != 0).Select(r => r.Key).ToHashSet();
                 foreach (var o in otras.Where(o => !conRetiro.Contains(o.Id))) (o.Estado, o.ArticuloId, o.Como, o.Motivo) = (EstadoLinea.Emparejada, art.Id, ComoSeEmparejo.Elegido, null);
             }
         }

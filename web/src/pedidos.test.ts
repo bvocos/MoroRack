@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accion, antiguedad, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
+import { accion, accionesLocal, antiguedad, sobraDelDeposito, marcas, recorrido, ubicacionesPendientes, type DetallePedido, type FilaPedido, type LineaDetalle } from './pedidos'
 
 const fila = (cambios: Partial<FilaPedido> = {}): FilaPedido => ({
   id: '1', numero: 100, comprador: 'Ana', pagadoEn: null, creadoEnTienda: '2026-12-01T10:00:00Z', retiro: false, estado: 'PorPreparar',
@@ -83,5 +83,35 @@ describe('ubicaciones para el 3D', () => {
       linea({ id: 'c', ubicaciones: [u('P01-E01')] }),
     ] })
     expect(ubicacionesPendientes(p)).toEqual(['P01-E01', 'P01-E02'])
+  })
+})
+
+describe('sale del local', () => {
+  const todo = () => true
+  const local = { cantidad: 3, sobrante: 0, sinDato: false }
+  it('sólo para productos marcados Local, emparejados y con permiso de armar', () => {
+    const p = detalle({ estado: 'Armando', tomadoPorMi: true })
+    expect(accionesLocal(p, linea({ local }), todo)).toEqual(['sale'])
+    expect(accionesLocal(p, linea(), todo)).toEqual([])
+    expect(accionesLocal(p, linea({ local, estado: 'SinEmparejar' }), todo)).toEqual([])
+    expect(accionesLocal(p, linea({ local }), () => false)).toEqual([])
+  })
+  it('lo usa quien tiene tomado el pedido, o cuando salió sin registrar', () => {
+    expect(accionesLocal(detalle({ estado: 'Armando', tomadoPorMi: false }), linea({ local }), todo)).toEqual([])
+    expect(accionesLocal(detalle({ salioSinRegistrar: true }), linea({ local }), todo)).toEqual(['sale'])
+    expect(accionesLocal(detalle({ estado: 'Armando', tomadoPorMi: true, cancelado: true }), linea({ local }), todo)).toEqual([])
+  })
+  it('se deshace antes del control y, si sobra, se confirma que volvió', () => {
+    const salio = linea({ local, retirado: 1, delLocal: 1, falta: 0 })
+    expect(accionesLocal(detalle({ estado: 'Armado' }), salio, todo)).toEqual(['deshacer'])
+    expect(accionesLocal(detalle({ estado: 'Armado', lineas: [linea({ controlado: 1 })] }), salio, todo)).toEqual([])
+    expect(accionesLocal(detalle({ estado: 'Controlado' }), salio, todo)).toEqual([])
+    const sobra = linea({ local, retirado: 1, delLocal: 1, falta: 0, sobra: 1 })
+    expect(accionesLocal(detalle({ estado: 'Armado', cancelado: true }), sobra, todo)).toEqual(['volver'])
+  })
+  it('lo que sobra del depósito no incluye lo que salió del local', () => {
+    expect(sobraDelDeposito(linea({ retirado: 3, delLocal: 2, sobra: 3 }))).toBe(1)
+    expect(sobraDelDeposito(linea({ retirado: 3, delLocal: 0, sobra: 2 }))).toBe(2)
+    expect(sobraDelDeposito(linea({ retirado: 2, delLocal: 2, sobra: 2 }))).toBe(0)
   })
 })
