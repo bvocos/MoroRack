@@ -45,6 +45,8 @@ public static partial class StockEndpoints
         grupo.MapPut("/articulos/{id:guid}/configuracion", Configurar).RequerirPermiso("stock.configurar");
         grupo.MapPut("/articulos/local", MarcarLocal).RequerirPermiso("stock.mover");
         grupo.MapPut("/articulos/no-se-guarda", MarcarNoSeGuarda).RequerirPermiso("stock.configurar");
+        AbcEndpoints.Mapear(grupo);
+        MapearCiclicos(grupo);
         CargaInicial.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapGet("/recepciones", Recepciones).RequerirPermiso("stock.mover");

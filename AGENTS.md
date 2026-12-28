@@ -11,17 +11,20 @@
 ## Implementación y pruebas
 
 - Aplicá el cambio mínimo de forma incremental con Clean Code y SOLID. Reutilizá componentes y funciones. Evitá duplicaciones y refactorizaciones no solicitadas.
-- Revisá solo el diff generado y las dependencias afectadas. Ejecutá [pruebas específicas](README.md#pruebas) sin repetir resultados aún válidos. Ampliá la cobertura ante riesgo real de regresión en contratos, persistencia o componentes compartidos.
+- Revisá solo el diff generado y las dependencias afectadas. Ejecutá únicamente las [pruebas relacionadas](README.md#pruebas) sin repetir resultados aún válidos. Justificá cualquier ampliación por riesgo de regresión u otra necesidad concreta.
+- Usá Playwright para pruebas funcionales y E2E. Reutilizá la configuración y los fixtures existentes. No sustituyas Playwright por verificaciones manuales en Chrome.
+- Cubrí flujos exitosos, errores y casos límite. Validá escritorio y móvil cuando corresponda.
+- Conservá las pruebas unitarias y de integración existentes. Evitá refactorizaciones de pruebas fuera de alcance y dependencias redundantes.
 
 ## Seguridad e integridad
 
 - Preservá datos, identificadores, códigos, ubicaciones, etiquetas, saldos e historial. Cambiá el esquema solo mediante migraciones EF Core versionadas y no destructivas.
-- Mantené Dux en solo lectura. Usá servicios simulados y bases aisladas para pruebas. Protegé credenciales y datos personales.
+- Mantené Dux en solo lectura. Usá servicios simulados, bases y datos de prueba aislados. Protegé credenciales y datos personales.
 - Trabajá localmente. Cada push o despliegue requiere autorización expresa para esa entrega.
 
 ## Respuesta
 
-Respondé en español rioplatense. Informá únicamente cambios, pruebas, errores y pendientes en un máximo de 10 líneas, salvo que un problema requiera mayor explicación.
+Respondé en español rioplatense. Informá únicamente cambios, resultados de pruebas, errores y pendientes, sin omitir fallos. Usá un máximo de 10 líneas, salvo que un problema requiera mayor explicación.
 
 ## Mapa de consulta
 

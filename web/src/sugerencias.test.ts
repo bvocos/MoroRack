@@ -13,6 +13,16 @@ function datos():DatosGuardar {
     medidas:[{id:'a',ancho:50,alto:10,fondo:50,giro:false,capas:1,pesoKg:null,origen:'Medida'}]
   }
 }
+it('ABC favorece clases compatibles sin reemplazar los filtros ni las prioridades',()=>{
+  const d=datos()
+  d.saldos[0]!.articuloId='b'
+  d.abc={a:'A',b:'A'}
+  const opciones=sugerir(d,'a',1,'',prioridades)
+  expect(opciones[0]?.motivos).toContain('Comparte rotación A')
+  expect(sugerir(d,'a',1,'',{...prioridades,ABC:0})[0]?.motivos).not.toContain('Comparte rotación A')
+  d.reservadas=['1']
+  expect(sugerir(d,'a',1,'',prioridades).map(o=>o.id)).toEqual(['0'])
+})
 it('prioriza variante, respeta prioridades configuradas y filtra el sector',()=>{
   const d=datos()
   expect(sugerir(d,'a',1,'s',prioridades).map(o=>o.id)).toEqual(['1','0'])

@@ -15,7 +15,7 @@ public sealed class ModuloStock : IModulo
         new("configurar", "Ubicación fija y «no se guarda en el depósito»", Perfiles.Encargado),
     ];
 
-    public void Registrar(IServiceCollection servicios, IConfiguration configuracion) { }
+    public void Registrar(IServiceCollection servicios, IConfiguration configuracion) => servicios.AddHostedService<ProgramadorAbc>();
 
     public void Mapear(IEndpointRouteBuilder rutas) => StockEndpoints.Mapear(rutas.MapGroup("/api/stock").WithTags("Stock"));
 }

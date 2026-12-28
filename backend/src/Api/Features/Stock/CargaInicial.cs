@@ -134,8 +134,9 @@ public static class CargaInicial
                 .Select(a => a.UbicacionFijaId!.Value).Distinct().ToListAsync(ct);
             var medidas = await db.MedidasArticulos.Where(m => ids.Contains(m.Id))
                 .Select(m => new { m.Id, m.Ancho, m.Alto, m.Fondo, m.PesoKg, m.Origen, m.Giro, m.Capas }).ToListAsync(ct);
+            var abc = await RotacionAbc.Clases(db, ids, ct);
             await lectura!.CommitAsync(ct);
-            return Results.Ok(new { documento, ubicaciones, saldos, medidas, fijas, reservadas, productos });
+            return Results.Ok(new { documento, ubicaciones, saldos, medidas, fijas, reservadas, productos, abc });
         }
         var ocupadas = await Saldos.Ocupadas(db, ct);
         return Results.Ok(new { documento, ubicaciones = ubicaciones.Select(u => new { u.Id, u.Codigo, u.EstanteriaId, u.ZonaId, u.sectorId, u.Nivel, u.Posicion, u.CaraB, ocupada = ocupadas.Contains(u.Id) }) });

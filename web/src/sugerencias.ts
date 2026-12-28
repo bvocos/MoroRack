@@ -7,12 +7,13 @@ type Producto = Pick<ArticuloStock,'id'|'codigo'|'marcaLocal'|'categoriaLocal'> 
   ubicacionFijaId:string|null; activo:boolean; noSeGuarda:boolean
 }
 export type DatosGuardar = Omit<Inventario,"ubicaciones"> & {
+  abc?:Record<string,string|null>
   documento:Documento
   reservadas:string[]
   productos:Producto[]
   ubicaciones:(Inventario['ubicaciones'][number] & {codigo:string;sectorId:string|null})[]
 }
-export const prioridades = { variante:100, producto:50, fija:40, sector:20, marca:10, categoría:8, capacidad:25, vacía:4 }
+export const prioridades = { variante:100, producto:50, fija:40, sector:20, marca:10, categoría:8, capacidad:25, vacía:4, ABC:6 }
 export type Pesos = typeof prioridades
 export interface Opcion { id:string; codigo:string; puntos:number; motivos:string[]; desconocida:boolean }
 
@@ -65,6 +66,9 @@ export function sugerir(datos:DatosGuardar,id:string,cantidad:number,sector:stri
     if(l.sector && (sector || sectores.has(l.sector))) sumar('sector','Sector del producto o seleccionado')
     if(p.marcaLocal && vecinos.some(v=>v?.marcaLocal===p.marcaLocal)) sumar('marca','Misma marca')
     if(p.categoriaLocal && vecinos.some(v=>v?.categoriaLocal===p.categoriaLocal)) sumar('categoría','Misma categoría')
+    const clase=datos.abc?.[id]
+    if(clase && contenido.some(s=>s.articuloId!==id && datos.abc?.[s.articuloId]===clase))
+      sumar('ABC','Comparte rotación '+clase)
     if(!contenido.length) sumar('vacía','Vacía')
     if(!desconocida) puntos+=pesos.capacidad
     motivos.push(capacidad)

@@ -325,6 +325,152 @@ public sealed class StockTests : IAsyncLifetime
         Assert.Equal(2,(await Contenido("P01-E01-N01"))[articuloId]);
     }
 
+    [Fact]
+    public async Task Ciclico_ciego_recuenta_movimientos_y_aprueba_sin_ajuste()
+    {
+        if(!datos.Disponible) return;
+        const string url="/api/stock/ciclicos", lugar="P01-E01-N01";
+        await MoverBien(admin,"PELOTAS",3,null,lugar);
+        var operador=await Persona("ciclos","armador");
+        var lista=await admin.GetFromJsonAsync<JsonElement>(url);
+        var usuario=lista.GetProperty("opciones").GetProperty("operarios").EnumerateObject().Single(x=>x.Value.GetString()=="ciclos").Name;
+        var plan=new {criterio="Ubicación",valor=lugar,operarioId=usuario,fecha=lista.GetProperty("hoy").GetString(),dias=7};
+        Assert.Equal(HttpStatusCode.Forbidden,(await operador.PostAsJsonAsync(url,plan)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,(await admin.PostAsJsonAsync(url,plan with {valor="CUARENTENA"})).StatusCode);
+        var creado=await admin.PostAsJsonAsync(url,plan);
+        creado.EnsureSuccessStatusCode();
+        var ruta=url+"/"+(await Cuerpo(creado)).GetProperty("id").GetGuid();
+        async Task<JsonElement> Ver(HttpClient cliente)=>await cliente.GetFromJsonAsync<JsonElement>(ruta);
+        async Task Paso(HttpClient cliente,string accion,decimal? cantidad=null,string? nota=null,string? codigo=null,HttpStatusCode estado=HttpStatusCode.OK)
+        {
+            var j=await Ver(cliente);
+            var lineas=j.GetProperty("lineas");
+            Guid? lineaId=lineas.GetArrayLength()==0?null:lineas[0].GetProperty("id").GetGuid();
+            var respuesta=await cliente.PostAsJsonAsync(ruta,new {accion,lineaId,cantidad,nota,codigo,version=j.GetProperty("version").GetInt32()});
+            Assert.True(respuesta.StatusCode==estado,accion+" "+respuesta.StatusCode+" "+await respuesta.Content.ReadAsStringAsync());
+        }
+        await Paso(operador,"iniciar");
+        Assert.Equal(JsonValueKind.Null,(await Ver(operador)).GetProperty("lineas")[0].GetProperty("saldo").ValueKind);
+        await Paso(operador,"parcial",1,codigo:"OTRO",estado:HttpStatusCode.Conflict);
+        await Paso(operador,"parcial",1,codigo:"779000000003");
+        await Paso(operador,"pausar");
+        await Paso(operador,"reanudar");
+        Assert.Equal(1,(await Ver(operador)).GetProperty("lineas")[0].GetProperty("cantidad").GetDecimal());
+        await Paso(operador,"contar",3);
+        await Paso(operador,"enviar");
+        await MoverBien(admin,"PELOTAS",1,null,lugar);
+        await Paso(admin,"aprobar",estado:HttpStatusCode.Conflict);
+        Assert.True((await Ver(operador)).GetProperty("lineas")[0].GetProperty("recontar").GetBoolean());
+        await Paso(operador,"contar",2);
+        await Paso(operador,"enviar");
+        await Paso(admin,"recontar");
+        await Paso(operador,"contar",2);
+        await Paso(operador,"enviar");
+        await Paso(operador,"aprobar",estado:HttpStatusCode.Forbidden);
+        await Paso(admin,"aprobar",estado:HttpStatusCode.BadRequest);
+        await Paso(admin,"aprobar",nota:"Faltan dos");
+        var articulo=articulos["PELOTAS"];
+        Assert.Equal(4,(await Contenido(lugar))[articulo]);
+        Assert.Equal(2,(await admin.GetFromJsonAsync<JsonElement>($"/api/stock/articulos/{articulo}")).GetProperty("verificado").GetDecimal());
+        Assert.Equal(2,(await admin.GetFromJsonAsync<JsonElement>(url)).GetProperty("jornadas").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Ciclico_filtra_los_seis_alcances_y_excluye_cuarentena()
+    {
+        if(!datos.Disponible) return;
+        const string url="/api/stock/ciclicos", lugar="P01-E01-N01";
+        var id=articulos["PELOTAS"];
+        await MoverBien(admin,"PELOTAS",2,null,lugar);
+        await MoverBien(admin,"PELOTAS",1,null,"CUARENTENA");
+        (await admin.PutAsJsonAsync($"/api/stock/articulos/{id}/clasificacion",new {marca="Cancha",categoria="Juego"})).EnsureSuccessStatusCode();
+        var lista=await admin.GetFromJsonAsync<JsonElement>(url);
+        var operarioId=lista.GetProperty("opciones").GetProperty("operarios").EnumerateObject().Single(x=>x.Value.GetString()=="admin").Name;
+        foreach(var (criterio,valor) in new[]{("Sector",SectorTenis.ToString()),("Mobiliario",Rack.ToString()),
+            ("Ubicación",lugar),("Marca","Cancha"),("Categoría","Juego"),("SKU","PEL-3")})
+        {
+            var alta=await admin.PostAsJsonAsync(url,new {criterio,valor,operarioId,fecha=lista.GetProperty("hoy").GetString(),dias=0});
+            alta.EnsureSuccessStatusCode();
+            var ruta=url+"/"+(await Cuerpo(alta)).GetProperty("id").GetGuid();
+            (await admin.PostAsJsonAsync(ruta,new {accion="iniciar",version=1})).EnsureSuccessStatusCode();
+            var lineas=(await admin.GetFromJsonAsync<JsonElement>(ruta)).GetProperty("lineas").EnumerateArray().ToArray();
+            Assert.Contains(lineas,l=>l.GetProperty("lugar").GetString()==lugar && l.GetProperty("articuloId").GetString()==id.ToString());
+            Assert.DoesNotContain(lineas,l=>l.GetProperty("lugar").GetString()=="CUARENTENA");
+        }
+    }
+
+    [Fact]
+    public async Task Abc_excluye_traslados_deshacer_y_fuera_de_periodo_conserva_excepciones()
+    {
+        if(!datos.Disponible) return;
+        const string url="/api/stock/abc", lugar="P01-E01-N01";
+        var plan=new {dias=15,metrica="Unidades",minimo=1,hastaA=80,hastaB=95,cadaDias=1,version=0};
+        var lector=await Persona("abc-op","armador");
+        Assert.Equal(HttpStatusCode.Forbidden,(await lector.PostAsJsonAsync(url+"/calcular",plan)).StatusCode);
+        foreach(var clave in new[]{"JO002-41.5","JO002-42"})
+            await MoverBien(admin,clave,10,null,lugar);
+        await using var alcance=api.Services.CreateAsyncScope();
+        var db=alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Movimientos.Add(new Movimiento {FechaHora=DateTimeOffset.UtcNow.AddDays(-30),
+            ArticuloId=articulos["JO002-42"],Cantidad=1,DesdeId=lugares[lugar],Usuario="admin",Motivo=MotivoMovimiento.Retirar});
+        await db.SaveChangesAsync();
+        await MoverBien(admin,"JO002-42",1,lugar,"P01-E01-N02");
+        var retiro=await MoverBien(admin,"JO002-42",1,lugar,null);
+        (await admin.PostAsync($"/api/stock/movimientos/{retiro}/deshacer",null)).EnsureSuccessStatusCode();
+        await MoverBien(admin,"JO002-41.5",5,lugar,null);
+        await MoverBien(admin,"JO002-42",1,lugar,null);
+        var cantidad=db.Movimientos.Count();
+        (await admin.PostAsJsonAsync(url+"/calcular",plan)).EnsureSuccessStatusCode();
+        var sku=(await admin.GetFromJsonAsync<JsonElement>(url+"?nivel=SKU&buscar=JO002")).GetProperty("lista")[0];
+        Assert.Equal(6,sku.GetProperty("unidades").GetDecimal());
+        Assert.Equal(2,sku.GetProperty("salidas").GetInt32());
+        var cambio=new {id="S:JO002",clase="B",motivo="Temporal",version=1};
+        (await admin.PutAsJsonAsync(url+"/excepcion",cambio)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict,(await admin.PutAsJsonAsync(url+"/excepcion",cambio)).StatusCode);
+        (await admin.PostAsJsonAsync(url+"/calcular",plan with {version=2})).EnsureSuccessStatusCode();
+        var variantes=await admin.GetFromJsonAsync<JsonElement>(url+"?clase=Manual");
+        Assert.Equal(2,variantes.GetProperty("total").GetInt32());
+        var id=articulos["JO002-42"];
+        var plano=await lector.GetFromJsonAsync<JsonElement>($"/api/stock/plano?articuloId={id}");
+        Assert.Equal("B",plano.GetProperty("abc").GetProperty(id.ToString()).GetString());
+        Assert.Equal(cantidad,db.Movimientos.Count());
+        Assert.True(db.RegistrosAuditoria.Any(a=>a.Accion=="Excepción ABC" && a.Usuario=="admin"));
+    }
+
+    [Fact]
+    public async Task Abc_periodico_recalcula_solo_al_vencer_y_prioriza_conteos_sin_ajustes()
+    {
+        if (!datos.Disponible) return;
+        const string lugar="P01-E01-N01", ciclos="/api/stock/ciclicos";
+        await MoverBien(admin,"JO002-42",10,null,lugar);
+        await MoverBien(admin,"PELOTAS",10,null,lugar);
+        await MoverBien(admin,"JO002-42",1,lugar,null);
+        (await admin.PostAsJsonAsync("/api/stock/abc/calcular",new {cadaDias=1,minimo=1})).EnsureSuccessStatusCode();
+        await MoverBien(admin,"PELOTAS",9,lugar,null);
+        await using var alcance=api.Services.CreateAsyncScope();
+        var db=alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        var plan=await db.PlanesAbc.SingleAsync();
+        plan.Calculado=DateTimeOffset.UtcNow.AddDays(-2);
+        await db.SaveChangesAsync();
+        var movimientos=await db.Movimientos.CountAsync();
+        for(var i=0;i<2;i++)
+            await Api.Features.Stock.AbcEndpoints.Recalcular(db,null,null,CancellationToken.None);
+        Assert.Equal(2,plan.Version);
+        Assert.Equal(1,await db.RegistrosAuditoria.CountAsync(a=>a.Accion=="Cálculo periódico" && a.Usuario=="Sistema"));
+        Assert.Equal(movimientos,await db.Movimientos.CountAsync());
+        var lista=await admin.GetFromJsonAsync<JsonElement>(ciclos);
+        var operarioId=lista.GetProperty("opciones").GetProperty("operarios").EnumerateObject().Single(x=>x.Value.GetString()=="admin").Name;
+        var alta=await admin.PostAsJsonAsync(ciclos,new {criterio="Ubicación",valor=lugar,operarioId,fecha=lista.GetProperty("hoy").GetString(),dias=0});
+        alta.EnsureSuccessStatusCode();
+        var ruta=ciclos+"/"+(await Cuerpo(alta)).GetProperty("id").GetGuid();
+        (await admin.PostAsJsonAsync(ruta,new {accion="iniciar",version=1})).EnsureSuccessStatusCode();
+        var lineas=(await admin.GetFromJsonAsync<JsonElement>(ruta)).GetProperty("lineas");
+        Assert.Equal(articulos["PELOTAS"],lineas[0].GetProperty("articuloId").GetGuid());
+        Assert.Equal("A",lineas[0].GetProperty("prioridad").GetString());
+        Assert.Equal("B",lineas[1].GetProperty("prioridad").GetString());
+        Assert.Equal(JsonValueKind.Null,lineas[0].GetProperty("saldo").ValueKind);
+    }
+
     private Task<HttpResponseMessage> GuardarPlano(object plano, bool confirmar)
     {
         var p = JsonSerializer.SerializeToNode(plano)!.AsObject();

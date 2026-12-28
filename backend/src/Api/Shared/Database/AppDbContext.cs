@@ -26,6 +26,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Ubicacion> Ubicaciones => Set<Ubicacion>();
     public DbSet<Recepcion> Recepciones => Set<Recepcion>();
     public DbSet<LineaRecepcion> LineasRecepcion => Set<LineaRecepcion>();
+    public DbSet<PlanAbc> PlanesAbc => Set<PlanAbc>();
+    public DbSet<ResultadoAbc> ResultadosAbc => Set<ResultadoAbc>();
+    public DbSet<JornadaCiclica> JornadasCiclicas => Set<JornadaCiclica>();
     public DbSet<Movimiento> Movimientos => Set<Movimiento>();
     public DbSet<ConexionTiendaNube> ConexionesTiendaNube => Set<ConexionTiendaNube>();
     public DbSet<RevisionTiendaNube> RevisionesTiendaNube => Set<RevisionTiendaNube>();
@@ -52,6 +55,14 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
 
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.Entity<PlanAbc>().Property(p=>p.Id).ValueGeneratedNever();
+        b.Entity<ResultadoAbc>().HasIndex(r=>r.ArticuloId);
+        b.Entity<JornadaCiclica>(j =>
+        {
+            j.HasIndex(x => new { x.OperarioId, x.Fecha });
+            j.HasMany(x => x.Lineas).WithOne().HasForeignKey(x => x.JornadaId).OnDelete(DeleteBehavior.Restrict);
+        });
+        b.Entity<ConteoCiclico>().HasIndex(x => new { x.JornadaId, x.UbicacionId, x.ArticuloId }).IsUnique();
         b.HasPostgresExtension("citext");
         b.Entity<Usuario>(u =>
         {

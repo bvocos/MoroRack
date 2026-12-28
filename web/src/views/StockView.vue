@@ -9,6 +9,8 @@ import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
 import Checkbox from 'primevue/checkbox'
 import RecepcionesStock from './RecepcionesStock.vue'
+import ClasificacionAbc from './ClasificacionAbc.vue'
+import InventarioCiclico from './InventarioCiclico.vue'
 import SelectorUbicacion from '@/views/SelectorUbicacion.vue'
 import CargaInicial from '@/views/CargaInicial.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
@@ -48,6 +50,8 @@ function volverDeRecepcion(){
   void cargarRecientes()
   enfocar()
 }
+const ciclos=ref(false)
+const abc=ref(false)
 const puedeMover = computed(() => sesion.puede('stock.mover'))
 const puedeConfigurar = computed(() => sesion.puede('stock.configurar'))
 const modos = computed(() => [
@@ -527,6 +531,14 @@ onMounted(() => { void cargarRecientes(); enfocar() })
   <RecepcionesStock v-if="enRecepcion && puedeMover" @volver="volverDeRecepcion"/>
   <template v-else>
   <h1>Stock</h1>
+  <Button label="Clasificación ABC" icon="pi pi-chart-bar" :disabled="bloqueado || !!deLaLista" @click="abc=true"/>
+  <Dialog v-model:visible="abc" modal header="Clasificación ABC" :style="{width:'54rem',maxWidth:'98vw'}" @hide="enfocar">
+    <ClasificacionAbc v-if="abc" :gestiona="puedeConfigurar"/>
+  </Dialog>
+  <Button v-if="puedeMover || puedeConfigurar" label="Inventarios cíclicos" icon="pi pi-list-check" :disabled="bloqueado || !!deLaLista" @click="ciclos=true"/>
+  <Dialog v-model:visible="ciclos" modal header="Inventarios cíclicos" :style="{width:'48rem',maxWidth:'98vw'}" @hide="enfocar">
+    <InventarioCiclico v-if="ciclos"/>
+  </Dialog>
   <Button v-if="puedeMover" label="Recepciones" icon="pi pi-inbox" :disabled="bloqueado || !!deLaLista" @click="enRecepcion=true" />
   <RouterLink to="/stock/comparacion">Conciliar inventario con Dux</RouterLink>
   <p class="nota">Lo que hay en cada ubicación del depósito, según lo que se guarda y se saca con la pistola.</p>

@@ -256,6 +256,58 @@ namespace Api.Migrations
                     b.ToTable("Contenedores");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.ConteoCiclico", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ArticuloId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal?>("Cantidad")
+                        .HasColumnType("numeric");
+
+                    b.Property<bool>("Completa")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("ContadaEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ContadaPor")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("JornadaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Lugar")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Producto")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<bool>("Recontar")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("Saldo")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("UbicacionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Usuario")
+                        .HasColumnType("citext");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JornadaId", "UbicacionId", "ArticuloId")
+                        .IsUnique();
+
+                    b.ToTable("ConteoCiclico");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.CroquisImagen", b =>
                 {
                     b.Property<Guid>("Id")
@@ -424,6 +476,54 @@ namespace Api.Migrations
                     b.HasIndex("SectorId");
 
                     b.ToTable("Estanterias");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.JornadaCiclica", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Criterio")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Dias")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<DateOnly>("Fecha")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Operario")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<Guid>("OperarioId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Valor")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OperarioId", "Fecha");
+
+                    b.ToTable("JornadasCiclicas");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.LineaPedido", b =>
@@ -753,6 +853,41 @@ namespace Api.Migrations
                     b.ToTable("Pedidos");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.PlanAbc", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CadaDias")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("Calculado")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Dias")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("HastaA")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("HastaB")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Metrica")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Minimo")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PlanesAbc");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Plano", b =>
                 {
                     b.Property<Guid>("Id")
@@ -900,6 +1035,47 @@ namespace Api.Migrations
                     b.HasIndex("FechaHora");
 
                     b.ToTable("RegistrosAuditoria");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.ResultadoAbc", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasColumnType("citext");
+
+                    b.Property<Guid?>("ArticuloId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Clase")
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Excepcion")
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Motivo")
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Salidas")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Sku")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<decimal>("Unidades")
+                        .HasColumnType("numeric");
+
+                    b.Property<bool>("Vigente")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ArticuloId");
+
+                    b.ToTable("ResultadosAbc");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.RevisionTiendaNube", b =>
@@ -1226,6 +1402,15 @@ namespace Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.ConteoCiclico", b =>
+                {
+                    b.HasOne("Api.Shared.Database.JornadaCiclica", null)
+                        .WithMany("Lineas")
+                        .HasForeignKey("JornadaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Api.Shared.Database.EleccionVariante", b =>
                 {
                     b.HasOne("Api.Shared.Database.Articulo", null)
@@ -1348,6 +1533,11 @@ namespace Api.Migrations
                         .WithMany()
                         .HasForeignKey("SectorId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.JornadaCiclica", b =>
+                {
+                    b.Navigation("Lineas");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Pedido", b =>

@@ -477,12 +477,21 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         await Enviar(manual);
         var final=await Enviar(new {accion="finalizar",version=5,idLectura=Guid.NewGuid()});
         Assert.Equal("Controlado",final.GetProperty("estado").GetString());
+        async Task ComprobarAbc(int v,int unidades)
+        {
+            const string abc="/api/stock/abc";
+            (await admin.PostAsJsonAsync(abc+"/calcular",new { version=v,minimo=1 })).EnsureSuccessStatusCode();
+            var filas=await admin.GetFromJsonAsync<JsonElement>(abc+"?nivel=SKU&buscar=BP1027");
+            Assert.Equal(unidades,filas.GetProperty("lista")[0].GetProperty("unidades").GetDecimal());
+        }
+        await ComprobarAbc(0,0);
         const string url="/api/pedidos/despachar";
         object Operar(string accion,int revision,string codigo) => new { accion,transportista="Correo", seguimiento="TR1",motivo="Revisión",
             pedidos=new[]{new {pedidoId=id, version=revision, codigos=new[]{codigo}}} };
         var revision=final.GetProperty("despacho").GetProperty("version").GetInt32();
         Assert.Equal("bulto",await Motivo(await admin.PostAsJsonAsync(url,Operar("salida",revision,"OTRO"))));
         var parcial=await Cuerpo(await admin.PostAsJsonAsync(url,Operar("salida",revision++,bulto!)));
+        await ComprobarAbc(1,2);
         Assert.True(parcial.GetProperty("despacho").GetProperty("parcial").GetBoolean());
         Assert.Equal("bulto",await Motivo(await admin.PostAsJsonAsync(url,Operar("salida",revision,bulto!))));
         await Cuerpo(await admin.PostAsJsonAsync(url,Operar("incidencia",revision++,"")));
@@ -492,6 +501,7 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         Assert.Equal("Despachado",completo.GetProperty("estado").GetString());
         Assert.Equal(HttpStatusCode.Forbidden,(await otro.PostAsJsonAsync(url,Operar("anular",revision,bulto!))).StatusCode);
         var anulado=await Cuerpo(await admin.PostAsJsonAsync(url,Operar("anular",revision,bulto!)));
+        await ComprobarAbc(2,1);
         Assert.True(anulado.GetProperty("despacho").GetProperty("parcial").GetBoolean());
         Assert.Equal(2,final.GetProperty("embalaje").GetProperty("bultos")[1].GetProperty("contenido").GetProperty(lineaId.ToString()).GetDecimal());
         Assert.Equal(movimientos,await EnBase(db=>db.Movimientos.CountAsync()));
