@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AmbientLight, BoxGeometry, BufferGeometry, Color, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, HemisphereLight,
   InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, PlaneGeometry, Path, Plane,
@@ -48,7 +48,8 @@ const dedos=new Set<number>()
 const buscado = ref('')
 const noEncontrado = ref('')
 const pasillo = ref<number | null>(null)
-const elegida = shallowRef<{ titulo: string; detalle: string[] } | null>(null)
+const seleccionLocal = ref<string | null>(null)
+const codigoDetalle = ref<string | null>(null)
 /** Las paredes se pueden ocultar para mirar las estanterías de la orilla. */
 const verParedes = ref(true)
 const forma = computed(() => formaDelPlano(props.documento.plano))
@@ -340,23 +341,43 @@ function marcarEstanteria(id: string | null | undefined) {
   pedirCuadro()
 }
 
-function mostrarMueble(id: string) {
-  const e = estanterias.value.get(id)
-  if (!e) return
-  elegida.value = { titulo: ficha(e).nombre + ' · ' + codigoEstanteria(e),
-    detalle: [...(accesoDe(e) ? ['A · frente oscuro · pasillo ' + e.pasillo, 'B · reverso azul · pasillo ' + accesoDe(e)!.pasilloB] : []), e.distribucion?.nichos ? e.distribucion.nichos.length+' nichos' : e.distribucion?.tramos ? e.distribucion.tramos.length + " tramos" : almacena(e) ? e.niveles + ' niveles, ' + e.posicionesPorNivel + ' por nivel' : 'Superficie de trabajo sin ubicaciones'] }
+// El editor controla la selección. Sólo los visores sin esa prop eligen localmente.
+function mostrarMueble(id: string | null) {
+  if (props.seleccion === undefined) seleccionLocal.value = id
+  codigoDetalle.value = null
 }
 
 function mostrarUbicacion(u: Ubicacion3D) {
+  mostrarMueble(u.estanteriaId)
+  codigoDetalle.value = u.codigo
+}
+
+function mostrarZona(z: Zona | Sector) {
+  mostrarMueble(z.id)
+}
+
+const elegida = computed(() => {
+  const id = props.seleccion === undefined ? seleccionLocal.value : props.seleccion
+  if (!id) return null
+  const u = codigoDetalle.value && escena.value.porCodigo.get(codigoDetalle.value)
+  if (u && u.estanteriaId === id) return fichaUbicacion(u)
+  const zona = sectores.value.get(id) ?? props.documento.zonas.find(z => z.id === id)
+  if (zona) return fichaZona(zona)
+  const e = estanterias.value.get(id)
+  if (!e) return null
+  return { titulo: ficha(e).nombre + ' · ' + codigoEstanteria(e),
+    detalle: [...(accesoDe(e) ? ['A · frente oscuro · pasillo ' + e.pasillo, 'B · reverso azul · pasillo ' + accesoDe(e)!.pasilloB] : []), e.distribucion?.nichos ? e.distribucion.nichos.length+' nichos' : e.distribucion?.tramos ? e.distribucion.tramos.length + " tramos" : almacena(e) ? e.niveles + ' niveles, ' + e.posicionesPorNivel + ' por nivel' : 'Superficie de trabajo sin ubicaciones'] }
+})
+
+function fichaUbicacion(u: Ubicacion3D) {
   const e = estanterias.value.get(u.estanteriaId)
   if(u.contenedor) {
     const c=u.contenedor
-    elegida.value={titulo:c.codigo,detalle:[(c.tipo==='Cajon'?'Cajón':'Contenedor')+' · '+(c.conStock?'Con stock':'Vacío'),
+    return {titulo:c.codigo,detalle:[(c.tipo==='Cajon'?'Cajón':'Contenedor')+' · '+(c.conStock?'Con stock':'Vacío'),
       'Ubicación '+u.padre, c.ancho+' × '+c.alto+' × '+c.fondo+' cm']}
-    return
   }
   const sector = e?.sectorId ? sectores.value.get(e.sectorId)?.nombre : undefined
-  elegida.value = {
+  return {
     titulo: u.codigo,
     detalle: [
       `Sector: ${sector ?? 'sin sector'}`,
@@ -371,9 +392,9 @@ function mostrarUbicacion(u: Ubicacion3D) {
   }
 }
 
-function mostrarZona(z: Zona | Sector) {
+function fichaZona(z: Zona | Sector) {
   const nombre = 'tipo' in z ? `Zona ${z.nombre}` : `Sector ${z.nombre}`
-  elegida.value = { titulo: z.codigo ?? z.nombre, detalle: [nombre, `${z.ancho.toLocaleString('es-AR')} × ${z.largo.toLocaleString('es-AR')} m`] }
+  return { titulo: z.codigo ?? z.nombre, detalle: [nombre, `${z.ancho.toLocaleString('es-AR')} × ${z.largo.toLocaleString('es-AR')} m`] }
 }
 
 // ——— Cámara ———
@@ -594,7 +615,8 @@ function alSoltar(e: PointerEvent) {
     if (z) { resaltar(-1); mostrarZona(z); emit('seleccionar', z.id) }
   } else {
     resaltar(-1)
-    elegida.value = null
+    mostrarMueble(null)
+    emit('seleccionar', null)
   }
 }
 
@@ -693,14 +715,17 @@ watch(() => props.documento, () => {
   espera = window.setTimeout(() => {
     armar()
     marcarEstanteria(props.seleccion)
-    const u = escena.value.porCodigo.get(elegida.value?.titulo ?? '')
-    if (u) mostrarUbicacion(u)
-    else if (props.seleccion && estanterias.value.has(props.seleccion)) mostrarMueble(props.seleccion)
   }, 60)
 }, { deep: true })
 watch(()=>props.conjunto,()=>marcarEstanteria(props.seleccion))
 watch(elegida,()=>{fichaAbierta.value=true})
-watch(() => props.seleccion, (id) => marcarEstanteria(id))
+watch(() => [props.seleccion, codigoDetalle.value] as const, ([id, codigo]) => {
+  marcarEstanteria(id)
+  if (id !== undefined && (!codigo || escena.value.porCodigo.get(codigo)?.estanteriaId !== id)) {
+    codigoDetalle.value = null
+    resaltar(-1)
+  }
+})
 watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion); aplicarResaltados(false); pedirCuadro() })
 // Eligiendo, la cámara se queda donde la dejó la persona: marcar lo elegido no la mueve.
 watch(() => props.resaltados, () => aplicarResaltados(!props.elegir), { deep: true })
