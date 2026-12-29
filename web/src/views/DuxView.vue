@@ -9,6 +9,7 @@ import ToggleSwitch from 'primevue/toggleswitch'
 import { useToast } from 'primevue/usetoast'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { cantidad, resumen, type EstadoDux, type Sincronizacion } from '@/dux'
+import AjustesDux from './AjustesDux.vue'
 
 interface Conexion {
   token: string | null
@@ -84,7 +85,7 @@ const sincronizar = (aceptarFaltantes: boolean) => hacer('sincronizar', async ()
 
 <template>
   <h1>Conexión con Dux</h1>
-  <p class="nota">MoroRack lee de Dux los productos y su stock. Nunca escribe nada en Dux.</p>
+  <p class="nota">MoroRack lee de Dux los productos y su stock. Lo único que escribe son los ajustes de stock que aprueba un Administrador.</p>
   <Message v-if="error" severity="error">{{ error }}</Message>
   <p v-if="!conexion && !error" class="nota">Cargando…</p>
 
@@ -148,6 +149,7 @@ const sincronizar = (aceptarFaltantes: boolean) => hacer('sincronizar', async ()
         </li>
       </ol>
     </section>
+    <AjustesDux v-if="estado?.configurada" />
   </template>
 </template>
 

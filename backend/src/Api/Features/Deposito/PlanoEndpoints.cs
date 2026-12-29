@@ -106,7 +106,7 @@ public static class PlanoEndpoints
             estanterias = await db.Estanterias.Where(x => x.PlantaId == piso).AsNoTracking().Where(e => e.Activa).OrderBy(e => e.Pasillo).ThenBy(e => e.Numero)
                 .Select(e => new DatosEstanteria(e.Id, e.Pasillo, e.Numero, e.X, e.Y, e.Rotacion, e.Ancho, e.Profundidad, e.Alto, e.Niveles, e.PosicionesPorNivel, e.SectorId, e.AnchoUtilCm, e.AlturaUtilCm, DistribucionRack.Leer(e.DistribucionInterna), Mobiliario.Leer(e.ConfiguracionMueble)))
                 .ToListAsync(ct),
-            zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa && z.SectorId == null && z.Tipo != TipoZona.Sector).OrderBy(z => z.Codigo)
+            zonas = await db.Zonas.Where(x => x.PlantaId == piso).AsNoTracking().Where(z => z.Activa && z.SectorId == null && z.Tipo != TipoZona.Sector).OrderBy(z => z.Codigo)
                 .Select(z => new DatosZona(z.Id, z.Tipo, z.Nombre, z.Codigo, z.X, z.Y, z.Ancho, z.Largo, z.Rotacion)).ToListAsync(ct),
         };
     }

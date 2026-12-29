@@ -192,7 +192,7 @@ public static class TraductorDux
         return null;
     }
 
-    private static long? Entero(JsonElement objeto, string campo) => Numero(objeto, campo) is { } n && n == decimal.Truncate(n) && n is >= long.MinValue and <= long.MaxValue
+    internal static long? Entero(JsonElement objeto, string campo) => Numero(objeto, campo) is { } n && n == decimal.Truncate(n) && n is >= long.MinValue and <= long.MaxValue
         ? (long)n : null;
 
     private static bool? Booleano(JsonElement objeto, string campo) => Valor(objeto, campo) switch

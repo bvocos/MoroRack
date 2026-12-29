@@ -39,7 +39,7 @@ Las pruebas usan siempre bases y datos de prueba aislados y servidores falsos. N
 ## Seguridad e integridad
 
 - Preservá datos, identificadores, códigos, ubicaciones, etiquetas, saldos e historial. Cambiá el esquema solo mediante migraciones EF Core versionadas y no destructivas.
-- Mantené Dux en solo lectura. Protegé credenciales y datos personales.
+- Mantené Dux en solo lectura, salvo los ajustes de stock aprobados por un Administrador (ver CLAUDE.md y docs/plan.md). Esta excepción nunca habilita servicios reales en pruebas. Protegé credenciales y datos personales.
 - Trabajá localmente. Cada publicación de una rama y cada despliegue requieren autorización expresa para esa entrega. Respetá la regla 10.
 
 ## Respuesta

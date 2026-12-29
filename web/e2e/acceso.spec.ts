@@ -1,6 +1,7 @@
 ﻿import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { IDS } from './plano'
+import { esGuardadoPlano } from './ayudas'
 
 test.use({ storageState: sesionDe('encargado') })
 
@@ -13,7 +14,7 @@ test('doble acceso comparte por defecto y separa sólo el espacio indicado', asy
     await page.locator(`[data-id="${IDS.rack}"]`).click()
   }
   async function guardar() {
-    const respuesta = page.waitForResponse(r => r.url().endsWith('/api/deposito') && r.request().method() === 'PUT')
+    const respuesta = page.waitForResponse(esGuardadoPlano)
     await page.getByRole('button', { name: 'Guardar', exact: true }).click()
     expect((await respuesta).status()).toBe(200)
   }

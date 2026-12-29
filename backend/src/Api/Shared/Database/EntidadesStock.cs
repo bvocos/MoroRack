@@ -10,6 +10,8 @@ public enum MotivoMovimiento
     Retirar,
     /// <summary>Revierte otro movimiento (<see cref="Movimiento.DeshaceId"/>).</summary>
     Deshacer,
+    /// <summary>Corrige el saldo de una ubicación con lo contado en «Contar todo»: no edita los anteriores. No se deshace.</summary>
+    Ajuste,
 }
 
 /// <summary>

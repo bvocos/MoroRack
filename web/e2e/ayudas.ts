@@ -1,4 +1,4 @@
-import { expect, request, type APIRequestContext, type Page, type Route } from '@playwright/test'
+import { expect, request, type APIRequestContext, type Page, type Response, type Route } from '@playwright/test'
 import { BASE, sesionDe, type Perfil } from './entorno'
 
 /** La API con la sesión de un perfil: para preparar datos y verificar saldos sin pasar por la pantalla. */
@@ -62,6 +62,13 @@ export function retener(page: Page, patron: string | RegExp | ((url: URL) => boo
   })
   return { soltar }
 }
+
+/** El documento del plano: GET o PUT a /api/deposito, con o sin ?plantaId=…. Compara la ruta exacta,
+ *  así no coincide con /api/deposito/plantas, /croquis ni /ubicaciones. */
+export const esPlano = (url: string | URL) => new URL(url).pathname === '/api/deposito'
+
+/** La respuesta al guardado del plano (PUT /api/deposito?plantaId=…). */
+export const esGuardadoPlano = (r: Response) => r.request().method() === 'PUT' && esPlano(r.url())
 
 /** El POST de movimientos (sin el GET de «lo último», que va a la misma ruta con parámetros). */
 export const esPostMovimientos = (u: URL) => u.pathname.endsWith('/api/stock/movimientos') && u.search === ''

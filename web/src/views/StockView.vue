@@ -14,6 +14,7 @@ import InventarioCiclico from './InventarioCiclico.vue'
 import SelectorUbicacion from '@/views/SelectorUbicacion.vue'
 import CargaInicial from '@/views/CargaInicial.vue'
 import FotoProducto from '@/views/FotoProducto.vue'
+import ContarTodo from '@/views/ContarTodo.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { hace } from '@/dux'
@@ -160,6 +161,14 @@ async function confirmarCarga() {
 }
 
 const previewGuardar=ref<ArticuloStock|null>(null)
+/** «Contar todo» del producto consultado. */
+const contando=ref<string|null>(null)
+async function finContar(contado:boolean){
+  const id=contando.value
+  contando.value=null
+  if(contado && id) await consultarArticulo(id)
+  enfocar(true)
+}
 /** El producto del último aviso (guardar, mover, retirar): su foto va al lado. */
 const fotoDe=ref<ArticuloStock|null>(null)
 function limpiar() {
@@ -778,6 +787,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
         <h2>{{ consulta.articulo.nombre }}</h2>
         <small>{{ [variante(consulta.articulo), barrasMasChico(consulta.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small>
       </div>
+      <Button v-if="puedeMover && !consulta.articulo.noSeGuarda" label="Contar todo" icon="pi pi-list-check" outlined data-prueba="contar-todo-abrir" @click="contando = consulta.articulo.id" />
       <Button label="Ver en 3D" icon="pi pi-box" outlined :disabled="!resaltados.length" @click="ver3D" />
     </header>
     <p class="totales">
@@ -862,6 +872,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     </form>
   </Dialog>
 
+  <ContarTodo :articulo-id="contando" @cerrar="finContar" />
   <Dialog v-model:visible="viendo3D" modal :header="resaltados.join(', ')" class="dialogo3d" :style="{ width: '64rem', maxWidth: '98vw' }" @hide="enfocar(true)">
     <div class="marco3d"><Vista3D v-if="documento && viendo3D" :documento="documento" :resaltados="resaltados" /></div>
   </Dialog>

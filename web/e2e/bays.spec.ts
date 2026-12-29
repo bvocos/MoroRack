@@ -1,6 +1,7 @@
 ﻿import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { IDS } from './plano'
+import { esGuardadoPlano } from './ayudas'
 
 test.use({ storageState: sesionDe('encargado') })
 test('tramos, historial, vista frontal y recarga',async ({page})=>{
@@ -9,11 +10,11 @@ test('tramos, historial, vista frontal y recarga',async ({page})=>{
     await page.locator('[data-id="'+IDS.pantallas+'"]').click()
   }
   async function guardar(){
-    const respuesta=page.waitForResponse(r=>r.url().endsWith('/api/deposito') && r.request().method()==='PUT')
+    const respuesta=page.waitForResponse(esGuardadoPlano)
     await page.getByRole('button',{name:'Guardar',exact:true}).click()
     const status=(await respuesta).status()
     if(status===409){
-      const confirmado=page.waitForResponse(r=>r.url().endsWith('/api/deposito') && r.request().method()==='PUT')
+      const confirmado=page.waitForResponse(esGuardadoPlano)
       await page.getByRole('button',{name:'Guardar igual'}).click()
       expect((await confirmado).status()).toBe(200)
     } else expect(status).toBe(200)

@@ -23,7 +23,7 @@ public sealed class DuxException(TipoErrorDux tipo, string mensaje, string? idSo
 /// errores 5xx y de red, y corta enseguida ante 401/403. El token va en cada llamada porque "Probar conexión" puede
 /// usar uno distinto del guardado.
 /// </summary>
-public sealed class DuxCliente(HttpClient http, EsperaDux espera, ILogger<DuxCliente> log)
+public sealed partial class DuxCliente(HttpClient http, EsperaDux espera, ILogger<DuxCliente> log)
 {
     public const string UrlBasePorDefecto = "https://erp.duxsoftware.com.ar/WSERP/rest/services/";
     public const int LimiteMaximo = 50;

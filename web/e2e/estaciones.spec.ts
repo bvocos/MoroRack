@@ -1,13 +1,14 @@
 ﻿import { expect,test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { IDS } from './plano'
+import { esGuardadoPlano } from './ayudas'
 
 test.use({storageState:sesionDe('encargado')})
 test('mesa equipada y movimiento conjunto e individual con recarga',async({page})=>{
   const pieza=(id:string)=>page.locator('[data-id="'+id+'"]').first()
   const boton=(name:string)=>page.getByRole('button',{name,exact:true})
   async function guardar(){
-    const respuesta=page.waitForResponse(r=>r.url().endsWith('/api/deposito')&&r.request().method()==='PUT')
+    const respuesta=page.waitForResponse(esGuardadoPlano)
     await boton('Guardar').click()
     const r=await respuesta
     expect(r.status(),await r.text()).toBe(200)
