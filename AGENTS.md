@@ -19,7 +19,7 @@
 ## Seguridad e integridad
 
 - Preservá datos, identificadores, códigos, ubicaciones, etiquetas, saldos e historial. Cambiá el esquema solo mediante migraciones EF Core versionadas y no destructivas.
-- Mantené Dux en solo lectura. Usá servicios simulados, bases y datos de prueba aislados. Protegé credenciales y datos personales.
+- Mantené Dux en solo lectura, salvo los ajustes de stock aprobados por un Administrador (ver CLAUDE.md y docs/plan.md). Usá servicios simulados, bases y datos de prueba aislados. Protegé credenciales y datos personales.
 - Trabajá localmente. Cada push o despliegue requiere autorización expresa para esa entrega.
 
 ## Respuesta

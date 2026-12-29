@@ -8,7 +8,7 @@ using Api.Features.Productos.Dux;
 namespace Api.Tests.Dux;
 
 /// <summary>Un pedido que recibió el servidor falso.</summary>
-internal sealed record PedidoDux(string Ruta, Dictionary<string, string> Consulta, string? Autorizacion)
+internal sealed record PedidoDux(string Ruta, Dictionary<string, string> Consulta, string? Autorizacion, string Metodo = "GET", string? Cuerpo = null)
 {
     public string? Parametro(string clave) => Consulta.GetValueOrDefault(clave);
     public int Offset => int.Parse(Parametro("offset") ?? "0", CultureInfo.InvariantCulture);
@@ -75,6 +75,184 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
 
     public IEnumerable<PedidoDux> PedidosA(string ruta) { lock (cerrojo) return Pedidos.Where(p => p.Ruta == ruta).ToList(); }
 
+    // ───── Ingresos y egresos de stock (la única escritura de MoroRack en Dux) ─────
+
+    public List<(long Id, string Nombre, string Apellido)> Personales { get; } = [(7, "Bruno", "Depósito"), (8, "José", "Depósito")];
+    public List<MovimientoStockFalso> MovimientosStock { get; } = [];
+    /// <summary>Los POST de ingresos y egresos recibidos.</summary>
+    public IEnumerable<PedidoDux> Posts { get { lock (cerrojo) return Pedidos.Where(p => p.Metodo == "POST").ToList(); } }
+    /// <summary>Los próximos POST se registran igual, pero responden 503 (Dux procesó y la respuesta se perdió).</summary>
+    public int RegistrarYResponder503 { get; set; }
+    /// <summary>El token no tiene el permiso de escritura «Ingresos/egresos de stock»: los POST responden 403.</summary>
+    public bool SinPermisoDeEscritura { get; set; }
+    private long proximoMovimiento = 3000;
+
+    /// <summary>Un ingreso o egreso cargado en Dux por otra persona (por ejemplo, entre el conteo y la aprobación).</summary>
+    public MovimientoStockFalso CargarMovimiento(string codItem, long? idDetItem, string tipo, decimal cantidad, string? codExterno = null, long deposito = 1)
+    {
+        lock (cerrojo) return Aplicar(new MovimientoStockFalso(++proximoMovimiento, DateTimeOffset.UtcNow, deposito, codExterno, [(codItem, idDetItem, tipo, cantidad)]));
+    }
+
+    /// <summary>Cambia el stock disponible de un ítem en el depósito 1 (por ejemplo, una venta).</summary>
+    public void CambiarStock(string codItem, long? idDetItem, decimal delta, long deposito = 1)
+    {
+        lock (cerrojo)
+        {
+            var item = Items.Single(i => i.CodItem == codItem);
+            var i = item.Stock.FindIndex(s => s.Id == deposito && s.IdDetItem == idDetItem);
+            item.Stock[i] = item.Stock[i] with { Disponible = (item.Stock[i].Disponible ?? 0) + delta };
+        }
+    }
+
+    public decimal? StockDe(string codItem, long? idDetItem, long deposito = 1)
+    {
+        lock (cerrojo) return Items.Single(i => i.CodItem == codItem).Stock.Single(s => s.Id == deposito && s.IdDetItem == idDetItem).Disponible;
+    }
+
+    /// <summary>Un ajuste manual de stock cargado en Dux (<c>GET /v2/ajustes-stock</c>): cada ítem con su variación, con signo.</summary>
+    public List<AjusteManualFalso> AjustesManuales { get; } = [];
+
+    public AjusteManualFalso CargarAjusteManual(string codItem, long? idDetItem, decimal variacion, long deposito = 1)
+    {
+        lock (cerrojo)
+        {
+            var a = new AjusteManualFalso(++proximoMovimiento, DateTimeOffset.UtcNow, deposito, [(codItem, idDetItem, variacion)]);
+            foreach (var (cod, det, v) in a.Items) CambiarStockSinCerrojo(cod, det, v, deposito);
+            AjustesManuales.Add(a);
+            return a;
+        }
+    }
+
+    private void CambiarStockSinCerrojo(string codItem, long? idDetItem, decimal delta, long deposito)
+    {
+        var item = Items.Single(i => i.CodItem == codItem);
+        var i = item.Stock.FindIndex(s => s.Id == deposito && s.IdDetItem == idDetItem);
+        item.Stock[i] = item.Stock[i] with { Disponible = (item.Stock[i].Disponible ?? 0) + delta };
+    }
+
+    /// <summary>Dux devuelve las fechas como yyyy-MM-dd, sin hora, en la zona horaria de la cuenta (Argentina).</summary>
+    private static readonly TimeZoneInfo Argentina = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Argentina Standard Time" : "America/Argentina/Buenos_Aires");
+    internal static string Dia(DateTimeOffset f) => TimeZoneInfo.ConvertTime(f, Argentina).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private bool EnElRango(PedidoDux pedido, DateTimeOffset registrado, out HttpResponseMessage? error)
+    {
+        error = null;
+        if (pedido.Parametro("fecha_desde") is not { } d || pedido.Parametro("fecha_hasta") is not { } h)
+        {
+            error = Error(HttpStatusCode.BadRequest, "VALIDACION", "fecha_desde y fecha_hasta son obligatorias.");
+            return false;
+        }
+        var dia = Dia(registrado);
+        return string.CompareOrdinal(dia, d) >= 0 && string.CompareOrdinal(dia, h) <= 0;
+    }
+
+    private HttpResponseMessage ListarAjustesManuales(PedidoDux pedido)
+    {
+        var lista = new List<AjusteManualFalso>();
+        foreach (var a in AjustesManuales)
+        {
+            if (!EnElRango(pedido, a.Registrado, out var error)) { if (error is not null) return error; continue; }
+            lista.Add(a);
+        }
+        IEnumerable<AjusteManualFalso> filtrados = lista;
+        if (pedido.Parametro("producto") is { } p) filtrados = filtrados.Where(a => a.Items.Any(i => i.CodItem.Contains(p, StringComparison.OrdinalIgnoreCase)));
+        if (pedido.Parametro("id_deposito") is { } dep) filtrados = filtrados.Where(a => a.Deposito.ToString(CultureInfo.InvariantCulture) == dep);
+        return Pagina(pedido, filtrados.Select(a => Objeto(("id_ajuste_stock", Num(a.Id)), ("fecha", Dia(a.Registrado)), ("id_deposito", Num(a.Deposito)),
+            ("deposito", "Depósito central"), ("estado", "EMITIDO"), ("cantidad_ingreso", Num(a.Items.Where(i => i.Variacion > 0).Sum(i => i.Variacion))),
+            ("cantidad_egreso", Num(-a.Items.Where(i => i.Variacion < 0).Sum(i => i.Variacion))))));
+    }
+
+    private HttpResponseMessage DetallesAjusteManual(PedidoDux pedido)
+    {
+        var r = pedido.Ruta;
+        var id = long.Parse(r["v2/ajustes-stock/".Length..r.LastIndexOf('/')], CultureInfo.InvariantCulture);
+        return AjustesManuales.SingleOrDefault(a => a.Id == id) is { } a
+            ? Pagina(pedido, a.Items.Select((i, n) => Objeto(("id_det_ajuste_stock", Num(a.Id * 10 + n)), ("cod_item", i.CodItem), ("item", $"Ítem {i.CodItem}"),
+                ("id_det_item", Num(i.IdDetItem)), ("tipo_movimiento", i.Variacion > 0 ? "INGRESO" : "EGRESO"), ("variacion", Num(i.Variacion)))))
+            : Error(HttpStatusCode.NotFound, "NO_ENCONTRADO", "No existe ese ajuste.");
+    }
+
+    private MovimientoStockFalso Aplicar(MovimientoStockFalso m)
+    {
+        foreach (var (cod, det, tipo, cantidad) in m.Items)
+        {
+            var item = Items.Single(i => i.CodItem == cod);
+            var i = item.Stock.FindIndex(s => s.Id == m.Deposito && s.IdDetItem == det);
+            item.Stock[i] = item.Stock[i] with { Disponible = (item.Stock[i].Disponible ?? 0) + (tipo == "INGRESO" ? cantidad : -cantidad) };
+        }
+        MovimientosStock.Add(m);
+        return m;
+    }
+
+    private HttpResponseMessage CrearMovimiento(PedidoDux pedido)
+    {
+        if (SinPermisoDeEscritura) return Error(HttpStatusCode.Forbidden, "PROHIBIDO", "El token no tiene permiso de escritura sobre Ingresos/egresos de stock.");
+        var cuerpo = JsonNode.Parse(pedido.Cuerpo ?? "{}")!.AsObject();
+        foreach (var campo in new[] { "id_sucursal", "id_deposito", "id_personal", "fecha", "items" })
+            if (cuerpo[campo] is null) return Error(HttpStatusCode.BadRequest, "VALIDACION", $"Falta {campo}.");
+        var deposito = cuerpo["id_deposito"]!.GetValue<long>();
+        var items = new List<(string, long?, string, decimal)>();
+        foreach (var n in cuerpo["items"]!.AsArray())
+        {
+            var cod = n!["cod_item"]!.GetValue<string>();
+            var tipo = n["tipo"]!.GetValue<string>();
+            var cantidad = n["cantidad"]!.GetValue<decimal>();
+            long? det = n["id_det_item"]?.GetValue<long>();
+            if (tipo is not ("INGRESO" or "EGRESO") || cantidad <= 0) return Error(HttpStatusCode.BadRequest, "VALIDACION", "Tipo o cantidad inválidos.");
+            var item = Items.SingleOrDefault(i => i.CodItem == cod);
+            if (item is null) return Error(HttpStatusCode.BadRequest, "VALIDACION", $"No existe {cod}.");
+            if (item.Stock.Any(s => s.IdDetItem is not null) && det is null) return Error(HttpStatusCode.BadRequest, "VALIDACION", "id_det_item es obligatorio si el producto tiene variantes.");
+            var fila = item.Stock.SingleOrDefault(s => s.Id == deposito && s.IdDetItem == det);
+            if (fila is null) return Error(HttpStatusCode.BadRequest, "VALIDACION", "El producto no está en ese depósito.");
+            if (tipo == "EGRESO" && (fila.Disponible ?? 0) < cantidad) return Error(HttpStatusCode.Conflict, "STOCK_INSUFICIENTE", "Stock insuficiente para el egreso.");
+            items.Add((cod, det, tipo, cantidad));
+        }
+        var m = Aplicar(new MovimientoStockFalso(++proximoMovimiento, DateTimeOffset.UtcNow, deposito, cuerpo["cod_externo"]?.GetValue<string>(), items));
+        if (RegistrarYResponder503 > 0)
+        {
+            RegistrarYResponder503--;
+            return Error(HttpStatusCode.ServiceUnavailable, "SERVICIO_NO_DISPONIBLE", "Servicio no disponible.", 5);
+        }
+        return new HttpResponseMessage(HttpStatusCode.Created)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { datos = new { id_ingreso_egreso_stock = m.Id }, id_solicitud = $"req_{m.Id}" }), Encoding.UTF8, "application/json"),
+        };
+    }
+
+    private JsonObject MovimientoJson(MovimientoStockFalso m, bool conItems)
+    {
+        var o = Objeto(("id_ingreso_egreso_stock", Num(m.Id)), ("fecha", Dia(m.Registrado)),
+            ("fecha_registro", Dia(m.Registrado)), ("tipo", m.Items[0].Tipo),
+            ("deposito", "Depósito central"), ("cod_externo", m.CodExterno), ("estado", "EMITIDO"));
+        if (conItems)
+            o["items"] = new JsonArray(m.Items.Select(i => (JsonNode?)Objeto(("cod_item", i.CodItem), ("item", $"Ítem {i.CodItem}"), ("tipo", i.Tipo),
+                ("cantidad", Num(i.Cantidad)), ("id_det_item", Num(i.IdDetItem)))).ToArray());
+        return o;
+    }
+
+    private HttpResponseMessage ListarMovimientos(PedidoDux pedido)
+    {
+        var enRango = new List<MovimientoStockFalso>();
+        foreach (var m in MovimientosStock)
+        {
+            if (!EnElRango(pedido, m.Registrado, out var error)) { if (error is not null) return error; continue; }
+            enRango.Add(m);
+        }
+        IEnumerable<MovimientoStockFalso> lista = enRango;
+        if (pedido.Parametro("cod_externo") is { } c) lista = lista.Where(m => m.CodExterno == c);
+        if (pedido.Parametro("producto") is { } p) lista = lista.Where(m => m.Items.Any(i => i.CodItem.Contains(p, StringComparison.OrdinalIgnoreCase)));
+        if (pedido.Parametro("id_deposito") is { } dep) lista = lista.Where(m => m.Deposito.ToString(CultureInfo.InvariantCulture) == dep);
+        return Pagina(pedido, lista.Select(m => MovimientoJson(m, conItems: false)));
+    }
+
+    private HttpResponseMessage UnMovimiento(string ruta)
+    {
+        var id = long.Parse(ruta[(ruta.LastIndexOf('/') + 1)..], CultureInfo.InvariantCulture);
+        return MovimientosStock.SingleOrDefault(m => m.Id == id) is { } m
+            ? Json(new JsonObject { ["datos"] = MovimientoJson(m, conItems: true), ["id_solicitud"] = "req_detalle" }.ToJsonString())
+            : Error(HttpStatusCode.NotFound, "NO_ENCONTRADO", "No existe ese movimiento.");
+    }
+
     /// <summary>Reemplaza (o agrega) un ítem por su cod_item.</summary>
     public void Poner(ItemFalso item)
     {
@@ -136,7 +314,8 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
         ruta = ruta[(ruta.IndexOf("/v2/", StringComparison.Ordinal) + 1)..];
         var consulta = request.RequestUri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p.Length > 1 ? p[1] : ""));
-        var pedido = new PedidoDux(ruta, consulta, request.Headers.Authorization?.ToString());
+        var cuerpo = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+        var pedido = new PedidoDux(ruta, consulta, request.Headers.Authorization?.ToString(), request.Method.Method, cuerpo);
         HttpResponseMessage respuesta;
         lock (cerrojo)
         {
@@ -174,6 +353,12 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
             "v2/depositos" => Pagina(pedido, Depositos.Select(d => Objeto(("id_deposito", Num(d.Id)), ("id_empresa", Num(d.IdEmpresa)), ("deposito", d.Nombre),
                 ("direccion", "Calle Falsa 123"), ("habilitado", d.Habilitado)))),
             "v2/items" => Pagina(pedido, FiltrarItems(pedido).Select(ItemJson)),
+            "v2/personales" => Pagina(pedido, Personales.Select(p => Objeto(("id_personal", Num(p.Id)), ("nombre", p.Nombre), ("apellido_razon_social", p.Apellido), ("correo", "x@ejemplo.com")))),
+            "v2/ingresos-egresos-stock" when pedido.Metodo == "POST" => CrearMovimiento(pedido),
+            "v2/ingresos-egresos-stock" => ListarMovimientos(pedido),
+            var r when r.StartsWith("v2/ingresos-egresos-stock/", StringComparison.Ordinal) => UnMovimiento(r),
+            "v2/ajustes-stock" => ListarAjustesManuales(pedido),
+            var r when r.StartsWith("v2/ajustes-stock/", StringComparison.Ordinal) && r.EndsWith("/detalles", StringComparison.Ordinal) => DetallesAjusteManual(pedido),
             _ => Error(HttpStatusCode.NotFound, "NO_ENCONTRADO", $"No existe {pedido.Ruta}."),
         };
     }
@@ -268,6 +453,11 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
     // El HttpClientFactory rota los manejadores: éste vive lo que dura la prueba.
     protected override void Dispose(bool disposing) { }
 }
+
+internal sealed record AjusteManualFalso(long Id, DateTimeOffset Registrado, long Deposito, List<(string CodItem, long? IdDetItem, decimal Variacion)> Items);
+
+internal sealed record MovimientoStockFalso(long Id, DateTimeOffset Registrado, long Deposito, string? CodExterno,
+    List<(string CodItem, long? IdDetItem, string Tipo, decimal Cantidad)> Items);
 
 /// <summary>EsperaDux que no espera: registra cada espera pedida para verificarla.</summary>
 internal sealed class EsperaRegistrada() : EsperaDux(TimeProvider.System)

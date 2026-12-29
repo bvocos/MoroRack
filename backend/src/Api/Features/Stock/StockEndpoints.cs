@@ -50,6 +50,7 @@ public static partial class StockEndpoints
         CargaInicial.Mapear(grupo);
         LocalStock.Mapear(grupo);
         NuncaExhibidos.Mapear(grupo);
+        MapearContarTodo(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapGet("/recepciones", Recepciones).RequerirPermiso("stock.mover");
         grupo.MapGet("/recepciones/{id:guid}", VerRecepcion).RequerirPermiso("stock.mover");
@@ -269,7 +270,7 @@ public static partial class StockEndpoints
             desde = m.DesdeId is { } d ? new { id = d, codigo = codigos.GetValueOrDefault(d) } : null,
             hacia = m.HaciaId is { } h ? new { id = h, codigo = codigos.GetValueOrDefault(h) } : null,
             deshecho = deshechos.Contains(m.Id),
-            puedeDeshacer = m.UsuarioId == yo && m.Motivo != MotivoMovimiento.Deshacer && !deshechos.Contains(m.Id) && m.FechaHora > limiteDeshacer,
+            puedeDeshacer = m.UsuarioId == yo && m.Motivo != MotivoMovimiento.Deshacer && m.Motivo != MotivoMovimiento.Ajuste && !deshechos.Contains(m.Id) && m.FechaHora > limiteDeshacer,
         }));
     }
 
@@ -334,6 +335,7 @@ public static partial class StockEndpoints
         if (original.RecepcionId != null) return Conflicto("recepcion", "El movimiento pertenece a una recepción.");
         if (original.UsuarioId != persona.IdUsuario()) return Conflicto("ajeno", "Sólo se deshace un movimiento propio.");
         if (original.Motivo == MotivoMovimiento.Deshacer) return Conflicto("deshacer", "Un «deshacer» no se deshace: hacé el movimiento de nuevo.");
+        if (original.Motivo == MotivoMovimiento.Ajuste) return Conflicto("deshacer", "Un ajuste de «Contar todo» no se deshace: contá de nuevo.");
         if (original.FechaHora < DateTimeOffset.UtcNow.AddMinutes(-MinutosParaDeshacer))
             return Conflicto("tarde", $"Pasaron más de {MinutosParaDeshacer} minutos: corregilo con otro movimiento.");
         if (await db.Movimientos.AnyAsync(m => m.DeshaceId == id, ct)) return Conflicto("deshecho", "Ese movimiento ya se deshizo.");

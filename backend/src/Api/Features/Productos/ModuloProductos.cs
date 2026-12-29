@@ -35,6 +35,7 @@ public sealed class ModuloProductos : IModulo
     {
         rutas.MapGet("/api/productos", Listar).WithTags("Productos").RequerirPermiso("productos.ver");
         ConexionDuxEndpoints.Mapear(rutas);
+        AjustesDux.Mapear(rutas);
     }
 
     /// <summary>
