@@ -1,8 +1,6 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
 import { apiDe, idUbicacion } from './ayudas'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { DIR_ESTADO, type Perfil } from './entorno'
+import { baseDePantallas, type Perfil } from './entorno'
 import { enLaTienda, type PedidoTn } from './tiendaNubeFalsa'
 
 /** Códigos de barras del Dux falso. */
@@ -62,11 +60,7 @@ export async function leerEnPedido(page: Page, codigo: string) {
  * conexión sale de TEST_SQL_CONNECTION, como en preparar.ts.
  */
 export async function enLaBase(consulta: string, valores: unknown[] = []) {
-  const { default: pg } = await import('pg')
-  const partes = Object.fromEntries(process.env.TEST_SQL_CONNECTION!.split(';').filter(Boolean).map(p => { const [k, ...v] = p.split('='); return [k!.trim().toLowerCase(), v.join('=')] }))
-  const c = new pg.Client({ host: partes.host, port: Number(partes.port ?? 5432), user: partes.username, password: partes.password,
-    database: readFileSync(join(DIR_ESTADO, 'base.txt'), 'utf8').trim() })
-  await c.connect()
+  const c = await baseDePantallas()
   try { return (await c.query(consulta, valores)).rows } finally { await c.end() }
 }
 
