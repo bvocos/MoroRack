@@ -59,24 +59,34 @@ public static class PlanoEndpoints
 
     public static void Mapear(RouteGroupBuilder grupo)
     {
+        PlantasEndpoints.Mapear(grupo);
         grupo.MapGet("/", Leer).RequerirPermiso("deposito.ver");
         grupo.MapPut("/", Guardar).RequerirPermiso("deposito.editar");
         grupo.MapGet("/ubicaciones", Ubicaciones).RequerirPermiso("deposito.ver");
     }
 
-    private static async Task<IResult> Leer(AppDbContext db, CancellationToken ct) => Results.Ok(await Documento(db, ct));
+    private static async Task<IResult> Leer(Guid? plantaId, AppDbContext db, CancellationToken ct)
+    {
+        if (plantaId.HasValue && !await db.Plantas.AnyAsync(p => p.Id == plantaId && !p.Archivada, ct))
+            return Results.NotFound();
+        return Results.Ok(await Documento(db, ct, plantaId));
+    }
 
     /// <summary>El plano como lo arma el editor. También lo usa el selector de ubicaciones de Stock.</summary>
-    internal static async Task<object> Documento(AppDbContext db, CancellationToken ct)
+    internal static async Task<object> Documento(AppDbContext db, CancellationToken ct, Guid? plantaId = null)
     {
-        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
+        var piso = plantaId ?? Plano.IdUnico;
+        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(x => x.Id == piso, ct);
         // La ubicación de cada sector va como una zona propia, que no se dibuja: acá sólo aporta el código.
-        var codigosSectores = await db.Zonas.AsNoTracking().Where(z => z.SectorId != null)
+        var otrosPasillos = await db.Estanterias.Where(e => e.Activa && e.PlantaId != piso)
+            .Select(e => e.Pasillo).Distinct().ToListAsync(ct);
+        var codigosSectores = await db.Zonas.Where(x => x.PlantaId == piso).AsNoTracking().Where(z => z.SectorId != null)
             .ToDictionaryAsync(z => z.SectorId!.Value, z => z.Codigo, ct);
         return new
         {
             version = plano?.Version ?? 0,
-            contenedores = await Contenedores.Leer(db, ct),
+            pasilloLibre = Enumerable.Range(1, 99).Except(otrosPasillos).FirstOrDefault(1),
+            contenedores = await Contenedores.Leer(db, ct, piso),
             plano = plano is null ? null : new
             {
                 plano.Nombre,
@@ -91,9 +101,9 @@ public static class PlanoEndpoints
                 exclusiones = Perimetro.Leer(plano.Exclusiones),
             },
             croquis = plano?.CroquisTipo is null ? null : new { tipo = plano.CroquisTipo, anchoPx = plano.CroquisAnchoPx, altoPx = plano.CroquisAltoPx, huella = plano.CroquisHuella },
-            sectores = (await db.Sectores.AsNoTracking().OrderBy(s => s.Nombre).ToListAsync(ct))
+            sectores = (await db.Sectores.Where(x => x.PlantaId == piso).AsNoTracking().OrderBy(s => s.Nombre).ToListAsync(ct))
                 .Select(s => new DatosSector(s.Id, s.Nombre, s.Color, s.X, s.Y, s.Ancho, s.Largo, s.Rotacion, codigosSectores.GetValueOrDefault(s.Id))).ToList(),
-            estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).OrderBy(e => e.Pasillo).ThenBy(e => e.Numero)
+            estanterias = await db.Estanterias.Where(x => x.PlantaId == piso).AsNoTracking().Where(e => e.Activa).OrderBy(e => e.Pasillo).ThenBy(e => e.Numero)
                 .Select(e => new DatosEstanteria(e.Id, e.Pasillo, e.Numero, e.X, e.Y, e.Rotacion, e.Ancho, e.Profundidad, e.Alto, e.Niveles, e.PosicionesPorNivel, e.SectorId, e.AnchoUtilCm, e.AlturaUtilCm, DistribucionRack.Leer(e.DistribucionInterna), Mobiliario.Leer(e.ConfiguracionMueble)))
                 .ToListAsync(ct),
             zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa && z.SectorId == null && z.Tipo != TipoZona.Sector).OrderBy(z => z.Codigo)
@@ -101,8 +111,8 @@ public static class PlanoEndpoints
         };
     }
 
-    private static async Task<IResult> Ubicaciones(AppDbContext db, CancellationToken ct) =>
-        Results.Ok(await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo)
+    private static async Task<IResult> Ubicaciones(Guid? plantaId, AppDbContext db, CancellationToken ct) =>
+        Results.Ok(await db.Ubicaciones.AsNoTracking().Where(u => u.Activa && (plantaId == null || u.PlantaId == plantaId)).OrderBy(u => u.Codigo)
             .Select(u => new { u.Id, u.Codigo, u.EsContenedor, u.EstanteriaId, u.ZonaId, u.Nivel, u.Posicion, u.CaraB, impresa = u.CodigoImpreso == u.Codigo, u.ImpresaEn })
             .ToListAsync(ct));
 
@@ -218,19 +228,20 @@ public static class PlanoEndpoints
     /// o renombrar el sector no cambia su Id ni su código (el stock sigue ahí). La de un sector quitado queda inactiva, y si
     /// tiene mercadería el guardado se frena como con cualquier ubicación.
     /// </summary>
-    private static void UbicacionesDeSectores(IEnumerable<DatosSector> sectores, List<Zona> zonas, IEnumerable<DatosZona> zonasPedidas, AppDbContext db)
+    private static void UbicacionesDeSectores(IEnumerable<DatosSector> sectores, List<Zona> zonas, IEnumerable<DatosZona> zonasPedidas, AppDbContext db, Guid piso, List<string> reservados)
     {
         var pedidos = sectores.ToList();
         var propias = zonas.Where(z => z.SectorId != null || z.Tipo == TipoZona.Sector).ToList();
         foreach (var z in propias.Where(z => z.Activa && (z.SectorId is not { } id || pedidos.All(s => s.Id != id)))) z.Activa = false;
         // Lo que ya está tomado: los códigos de las zonas y los de los sectores que lo traen o lo conservan.
         var usados = zonasPedidas.Select(z => z.Codigo!.Trim().ToUpperInvariant()).ToHashSet();
+        usados.UnionWith(reservados);
         string? Conservado(DatosSector s) => s.Codigo?.Trim() is { Length: > 0 } c ? c.ToUpperInvariant() : propias.FirstOrDefault(z => z.SectorId == s.Id)?.Codigo;
         foreach (var s in pedidos) if (Conservado(s) is { } c) usados.Add(c);
         foreach (var s in pedidos)
         {
             var zona = propias.FirstOrDefault(z => z.SectorId == s.Id);
-            if (zona is null) { db.Add(zona = new Zona { SectorId = s.Id, Tipo = TipoZona.Sector }); zonas.Add(zona); }
+            if (zona is null) { db.Add(zona = new Zona { PlantaId = piso, SectorId = s.Id, Tipo = TipoZona.Sector }); zonas.Add(zona); }
             zona.Codigo = Conservado(s) ?? CodigosUbicacion.DeSector(s.Nombre!, usados);
             usados.Add(zona.Codigo);
             (zona.Nombre, zona.Activa) = (s.Nombre!.Trim(), true);
@@ -241,7 +252,7 @@ public static class PlanoEndpoints
     /// <summary>Giro entre 0 y 360, sin decimales de más.</summary>
     private static double Giro(double grados) => Math.Round(((grados % 360) + 360) % 360, 2);
 
-    private static async Task<IResult> Guardar(PedidoPlano p, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Guardar(Guid? plantaId, PedidoPlano p, AppDbContext db, CancellationToken ct)
     {
         var errores = Validar(p);
         if (errores.Count > 0) return Results.ValidationProblem(errores);
@@ -249,9 +260,17 @@ public static class PlanoEndpoints
         await using var transaccion = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CerrojoPlano})", ct);
 
-        var plano = await db.Planos.SingleOrDefaultAsync(ct);
+        var piso = plantaId ?? Plano.IdUnico;
+        if (!await db.Plantas.AnyAsync(x => x.Id == piso && !x.Archivada, ct)) return Results.NotFound();
+        var ids = (p.Sectores ?? []).Select(x => x.Id).Concat((p.Estanterias ?? []).Select(x => x.Id))
+            .Concat((p.Zonas ?? []).Select(x => x.Id)).ToArray();
+        if (await db.Sectores.AnyAsync(x => x.PlantaId != piso && ids.Contains(x.Id), ct)
+            || await db.Estanterias.AnyAsync(x => x.PlantaId != piso && ids.Contains(x.Id), ct)
+            || await db.Zonas.AnyAsync(x => x.PlantaId != piso && ids.Contains(x.Id), ct))
+            return Results.Conflict(new { mensaje = "El elemento ya pertenece a otra planta." });
+        var plano = await db.Planos.SingleOrDefaultAsync(x => x.Id == piso, ct);
         if ((plano?.Version ?? 0) != p.Version) return VersionVieja();
-        if (plano is null) db.Add(plano = new Plano { Id = Plano.IdUnico });
+        if (plano is null) db.Add(plano = new Plano { Id = piso });
         var d = p.Plano!;
         plano.Nombre = d.Nombre!.Trim();
         var contorno = d.Contorno is null ? null : Contorno.Redondear(d.Contorno);
@@ -260,18 +279,18 @@ public static class PlanoEndpoints
         (plano.Ancho, plano.Largo, plano.Alto) = contorno is null ? (d.Ancho, d.Largo, d.Alto) : (contorno.Max(c => c.X), contorno.Max(c => c.Y), d.Alto);
         (plano.CroquisEscala, plano.CroquisX, plano.CroquisY, plano.CroquisOpacidad) = (d.CroquisEscala, d.CroquisX, d.CroquisY, d.CroquisOpacidad);
 
-        var sectores = await db.Sectores.ToListAsync(ct);
+        var sectores = await db.Sectores.Where(x => x.PlantaId == piso).ToListAsync(ct);
         var pedidosSectores = (p.Sectores ?? []).ToDictionary(s => s.Id);
         db.Sectores.RemoveRange(sectores.Where(s => !pedidosSectores.ContainsKey(s.Id)));
         foreach (var s in pedidosSectores.Values)
         {
             var sector = sectores.FirstOrDefault(x => x.Id == s.Id);
-            if (sector is null) db.Add(sector = new Sector { Id = s.Id });
+            if (sector is null) db.Add(sector = new Sector { PlantaId = piso, Id = s.Id });
             (sector.Nombre, sector.Color) = (s.Nombre!.Trim(), s.Color!.ToLowerInvariant());
             (sector.X, sector.Y, sector.Ancho, sector.Largo, sector.Rotacion) = (s.X, s.Y, s.Ancho, s.Largo, Giro(s.Rotacion));
         }
 
-        var estanterias = await db.Estanterias.ToListAsync(ct);
+        var estanterias = await db.Estanterias.Where(x => x.PlantaId == piso).ToListAsync(ct);
         var previos = estanterias.Where(e => e.Activa).ToDictionary(e => e.Id, e => Mobiliario.Leer(e.ConfiguracionMueble)?.Acceso);
         var pedidasEstanterias = (p.Estanterias ?? []).ToDictionary(e => e.Id);
         var huellas = pedidasEstanterias.Values.Select(e => e with { Rotacion = Giro(e.Rotacion) });
@@ -283,7 +302,7 @@ public static class PlanoEndpoints
             var estanteria = estanterias.FirstOrDefault(x => x.Id == e.Id);
             if (estanteria != null && (Mobiliario.Leer(estanteria.ConfiguracionMueble)?.Tipo ?? TipoMueble.Rack) != (e.Mueble?.Tipo ?? TipoMueble.Rack))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["estanterias"] = ["El tipo de un mueble existente no se puede cambiar."] });
-            if (estanteria is null) { db.Add(estanteria = new Estanteria { Id = e.Id }); estanterias.Add(estanteria); }
+            if (estanteria is null) { db.Add(estanteria = new Estanteria { PlantaId = piso, Id = e.Id }); estanterias.Add(estanteria); }
             var previa = DistribucionRack.Leer(estanteria.DistribucionInterna);
             if (previa?.Nichos != null && e.Distribucion == null ||
                 (e.Distribucion?.UltimoNicho ?? 0) < (previa?.UltimoNicho ?? 0))
@@ -307,25 +326,25 @@ public static class PlanoEndpoints
             if (e.Distribucion is not null) estanteria.DistribucionInterna = e.Distribucion.Serializar();
         }
 
-        var zonas = await db.Zonas.ToListAsync(ct);
+        var zonas = await db.Zonas.Where(x => x.PlantaId == piso).ToListAsync(ct);
         var pedidasZonas = (p.Zonas ?? []).ToDictionary(z => z.Id);
         foreach (var quitada in zonas.Where(z => z.Activa && z.SectorId == null && z.Tipo != TipoZona.Sector && !pedidasZonas.ContainsKey(z.Id))) quitada.Activa = false;
         foreach (var z in pedidasZonas.Values)
         {
             var zona = zonas.FirstOrDefault(x => x.Id == z.Id);
-            if (zona is null) { db.Add(zona = new Zona { Id = z.Id }); zonas.Add(zona); }
+            if (zona is null) { db.Add(zona = new Zona { PlantaId = piso, Id = z.Id }); zonas.Add(zona); }
             zona.Activa = true;
             (zona.Tipo, zona.Nombre, zona.Codigo) = (z.Tipo, z.Nombre!.Trim(), z.Codigo!.Trim().ToUpperInvariant());
             (zona.X, zona.Y, zona.Ancho, zona.Largo, zona.Rotacion) = (z.X, z.Y, z.Ancho, z.Largo, Giro(z.Rotacion));
         }
-        UbicacionesDeSectores(pedidosSectores.Values, zonas, pedidasZonas.Values, db);
+        var reservados = await db.Ubicaciones.Where(u => u.EsContenedor || (u.Activa && u.PlantaId != piso)).Select(u => u.Codigo).ToListAsync(ct);
+        UbicacionesDeSectores(pedidosSectores.Values, zonas, pedidasZonas.Values, db, piso, reservados);
 
         var deseadas = estanterias.Where(e => e.Activa).SelectMany(CodigosUbicacion.DeEstanteria)
             .Concat(zonas.Where(z => z.Activa).Select(CodigosUbicacion.DeZona)).ToDictionary(u => u.Clave);
-        var existentes = await db.Ubicaciones.Where(u => !u.EsContenedor).ToListAsync(ct);
-        var reservados = await db.Ubicaciones.Where(u => u.EsContenedor).Select(u => u.Codigo).ToListAsync(ct);
+        var existentes = await db.Ubicaciones.Where(u => u.PlantaId == piso && !u.EsContenedor).ToListAsync(ct);
         if (reservados.Intersect(deseadas.Values.Select(u => u.Codigo), StringComparer.OrdinalIgnoreCase).Any())
-            return Results.ValidationProblem(new Dictionary<string, string[]> { ["contenedores"] = ["Un código ya identifica un contenedor."] });
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["contenedores"] = ["Código ocupado por un contenedor u otra planta. Cambiá el pasillo o código."] });
         var cambios = PlanUbicaciones.Calcular(existentes, deseadas);
         // Una celda exclusiva puede conservar el código original. No cambiarla de lado con saldo.
         var sinAcceso = existentes.Where(u =>
@@ -376,9 +395,9 @@ public static class PlanoEndpoints
         await db.SaveChangesAsync(ct);
         foreach (var (ubicacion, codigo, activa) in cambios.Modificadas) (ubicacion.Codigo, ubicacion.Activa) = (codigo, activa);
         var ahora = DateTimeOffset.UtcNow;
-        foreach (var nueva in cambios.Nuevas) { nueva.CreadaEn = ahora; db.Add(nueva); }
+        foreach (var nueva in cambios.Nuevas) { nueva.PlantaId = piso; nueva.CreadaEn = ahora; db.Add(nueva); }
         await db.SaveChangesAsync(ct);
-        if (await Contenedores.Aplicar(db, p, ct) is string errorContenedor)
+        if (await Contenedores.Aplicar(db, p, ct, piso) is string errorContenedor)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["contenedores"] = [errorContenedor] });
         if (p.Contenedores?.Count > 0) await db.SaveChangesAsync(ct);
         await transaccion.CommitAsync(ct);

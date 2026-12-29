@@ -24,6 +24,7 @@ public static partial class PedidosEndpoints
     public static void Mapear(IEndpointRouteBuilder rutas)
     {
         var g = rutas.MapGroup("/api/pedidos").WithTags("Pedidos");
+        g.MapGet("/plantas", Api.Features.Deposito.PlantasEndpoints.Listar).RequerirPermiso("pedidos.ver");
         g.MapGet("/", Listar).RequerirPermiso("pedidos.ver");
         g.MapGet("/{id:guid}", Ver).RequerirPermiso("pedidos.ver");
         g.MapPut("/{id:guid}/lineas/{linea:guid}/articulo", Elegir).RequerirPermiso("pedidos.emparejar");

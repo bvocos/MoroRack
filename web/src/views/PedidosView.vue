@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SelectorPlanta from '@/deposito/SelectorPlanta.vue'
+const pisoPicking=ref('')
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Message from 'primevue/message'
@@ -32,7 +34,7 @@ const aviso=ref('')
 const grupo=ref<DetallePedido[]>([])
 const activo=ref('')
 const detalle=ref<InstanceType<typeof PedidoView>>()
-const rutaPicking=computed(()=>recorrido(grupo.value))
+const rutaPicking=computed(()=>recorrido(grupo.value,pisoPicking.value))
 const asignable=computed(()=>sesion.puede('pedidos.armar') && !registrar.value && ['PorPreparar','Armando'].includes(estado.value))
 watch(estado,()=>{ seleccion.value=[] })
 onMounted(async()=>{
@@ -145,6 +147,7 @@ const elegirRegistrar = () => router.replace({ query: { registrar: '1' } })
     </div>
     <details open>
       <summary>Recorrido sugerido · {{rutaPicking.length}} extracciones</summary>
+      <SelectorPlanta pedidos v-model="pisoPicking"/>
       <div class="paradas">
         <button v-for="u in rutaPicking" :key="u.linea+u.ubicacion.id" @click="cambiarPedido(u.pedido)">
           {{u.ubicacion.codigo}} · #{{u.numero}} · {{u.producto}} × {{verCantidad(u.reservado!)}}

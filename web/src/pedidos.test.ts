@@ -174,6 +174,15 @@ describe('paradas del minimapa', () => {
     expect(r.map(x => [x.linea.id, x.numero, x.tipo])).toEqual([['cerca', 1, 'deposito'], ['lejos', 2, 'deposito'], ['local', null, 'local'], ['sin', null, 'sinUbicar']])
     expect(r[0]!.sacar).toBe(2)
   })
+  it('elige la ubicación del piso filtrado aunque otra tenga más reservas',()=>{
+    const a=u('A',1,8,4), b=u('B',3,2,1)
+    a.ubicacion.plantaId='baja'
+    b.ubicacion.plantaId='alta'
+    const pedido=detalle({lineas:[linea({ubicaciones:[a,b]})]})
+    expect(paradasDelPedido(pedido,'alta')[0]?.principal?.ubicacion.codigo).toBe('B')
+    expect(recorrido([pedido],'alta').map(p=>p.ubicacion.codigo)).toEqual(['B'])
+    expect(paradasDelPedido(pedido,'otra')).toEqual([])
+  })
   it('si está en varios lugares, primero el reservado', () => {
     const r = paradasDelPedido(detalle({ lineas: [linea({ ubicaciones: [u('P01', 1, 9), u('P05', 5, 1, 1)] })] }))
     expect(r[0]!.principal!.ubicacion.codigo).toBe('P05')

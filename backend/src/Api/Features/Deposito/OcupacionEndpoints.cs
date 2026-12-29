@@ -17,16 +17,19 @@ internal static class OcupacionEndpoints
         grupo.MapPut("/medidas/{id:guid}", Guardar).RequerirPermiso("stock.configurar");
     }
 
-    private static async Task<IResult> Leer(Guid? articuloId, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Leer(Guid? plantaId, Guid? articuloId, AppDbContext db, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var version = await db.Planos.Select(p => p.Version).SingleOrDefaultAsync(ct);
+        var version = await db.Planos.Where(x => x.Id == (plantaId ?? Plano.IdUnico)).Select(p => p.Version).SingleOrDefaultAsync(ct);
         var saldos = await Saldos.Calcular(db, ct: ct);
         var fijas = await db.Articulos.Where(a => a.UbicacionFijaId != null && !a.NoSeGuarda && a.Activo)
             .Select(a => a.UbicacionFijaId!.Value).Distinct().ToListAsync(ct);
         var ids = saldos.Select(s => s.UbicacionId).Union(fijas).ToList();
-        var ubicaciones = await db.Ubicaciones.Where(u => ids.Contains(u.Id))
+        var ubicaciones = await db.Ubicaciones.Where(u => u.PlantaId == (plantaId ?? Plano.IdUnico) && ids.Contains(u.Id))
             .Select(u => new { u.Id, u.EstanteriaId, u.Nivel, u.Posicion, u.CaraB, u.EsContenedor, u.ZonaId }).ToListAsync(ct);
+        var delPiso = ubicaciones.Select(u => u.Id).ToHashSet();
+        saldos.RemoveAll(s => !delPiso.Contains(s.UbicacionId));
+        fijas.RemoveAll(id => !delPiso.Contains(id));
         var productos = saldos.Select(s => s.ArticuloId).Distinct().ToList();
         if (articuloId.HasValue) productos.Add(articuloId.Value);
         var medidas = await db.MedidasArticulos.Where(m => productos.Contains(m.Id))

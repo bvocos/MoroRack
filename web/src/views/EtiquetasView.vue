@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { plantaActual } from '@/deposito/plantas'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Button from 'primevue/button'
@@ -27,7 +28,7 @@ const todas = ref<Etiqueta[]>([])
 async function cargar() {
   cargando.value = true
   try {
-    const { data } = await http.get('/deposito/etiquetas')
+    const { data } = await http.get('/deposito/etiquetas',{params:{plantaId:plantaActual()}})
     version.value = data.version
     todas.value = data.etiquetas
     errorCarga.value = ''
@@ -142,7 +143,7 @@ const resultado = ref<{ marcadas: number; noMarcadas: { id: string; codigo: stri
 async function imprimir(prueba = false) {
   // Antes de imprimir, que lo guardado no haya cambiado desde que se abrió esta pantalla.
   try {
-    const { data } = await http.get('/deposito/etiquetas')
+    const { data } = await http.get('/deposito/etiquetas',{params:{plantaId:plantaActual()}})
     if (data.version !== version.value) {
       version.value = data.version
       todas.value = data.etiquetas

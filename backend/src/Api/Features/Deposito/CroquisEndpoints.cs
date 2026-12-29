@@ -19,10 +19,10 @@ public static class CroquisEndpoints
         grupo.MapDelete("/croquis", Quitar).RequerirPermiso("deposito.editar");
     }
 
-    private static async Task<IResult> Ver(HttpContext http, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Ver(Guid? plantaId, HttpContext http, AppDbContext db, CancellationToken ct)
     {
-        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
-        var imagen = await db.CroquisImagenes.AsNoTracking().SingleOrDefaultAsync(ct);
+        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(x => x.Id == (plantaId ?? Plano.IdUnico), ct);
+        var imagen = await db.CroquisImagenes.AsNoTracking().SingleOrDefaultAsync(x => x.Id == (plantaId ?? Plano.IdUnico), ct);
         if (plano?.CroquisHuella is null || imagen is null) return Results.NotFound();
         http.Response.Headers.CacheControl = "private, no-cache";
         http.Response.Headers.XContentTypeOptions = "nosniff";
@@ -39,15 +39,15 @@ public static class CroquisEndpoints
     /// Toma el cerrojo del plano y compara la versión: cambiar el croquis también cambia la escala y la posición, así que
     /// quien tenga el plano abierto con la versión anterior no puede pisarlas sin enterarse.
     /// </summary>
-    private static async Task<(Plano? Plano, IResult? Problema)> Bloquear(AppDbContext db, int version, CancellationToken ct)
+    private static async Task<(Plano? Plano, IResult? Problema)> Bloquear(Guid? plantaId, AppDbContext db, int version, CancellationToken ct)
     {
         await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({PlanoEndpoints.CerrojoPlano})", ct);
-        var plano = await db.Planos.SingleOrDefaultAsync(ct);
+        var plano = await db.Planos.SingleOrDefaultAsync(x => x.Id == (plantaId ?? Plano.IdUnico), ct);
         if (plano is null) return (null, Results.Problem(statusCode: 409, title: "Primero guardá el plano con sus medidas; después se sube el croquis."));
         return plano.Version != version ? (null, PlanoEndpoints.VersionVieja()) : (plano, null);
     }
 
-    private static async Task<IResult> Subir(HttpRequest pedido, int? version, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Subir(Guid? plantaId, HttpRequest pedido, int? version, AppDbContext db, CancellationToken ct)
     {
         const string demasiado = "La imagen pesa más de 10 MB. Exportala con menos resolución o como JPG.";
         if (version is null) return SinVersion();
@@ -70,10 +70,10 @@ public static class CroquisEndpoints
             return Invalido("La foto llegó girada (orientación EXIF). Subila desde el panel, que la endereza, o guardala derecha desde otro programa.");
 
         await using var transaccion = await db.Database.BeginTransactionAsync(ct);
-        var (plano, problema) = await Bloquear(db, version.Value, ct);
+        var (plano, problema) = await Bloquear(plantaId, db, version.Value, ct);
         if (problema is not null) return problema;
-        var imagen = await db.CroquisImagenes.SingleOrDefaultAsync(ct);
-        if (imagen is null) db.Add(imagen = new CroquisImagen());
+        var imagen = await db.CroquisImagenes.SingleOrDefaultAsync(x => x.Id == (plantaId ?? Plano.IdUnico), ct);
+        if (imagen is null) db.Add(imagen = new CroquisImagen { Id = plantaId ?? Plano.IdUnico });
         (imagen.Tipo, imagen.Datos, imagen.SubidaEn) = (formato.Tipo, datos, DateTimeOffset.UtcNow);
         plano!.CroquisTipo = formato.Tipo;
         (plano.CroquisAnchoPx, plano.CroquisAltoPx) = (formato.AnchoPx, formato.AltoPx);
@@ -91,13 +91,13 @@ public static class CroquisEndpoints
         });
     }
 
-    private static async Task<IResult> Quitar(int? version, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Quitar(Guid? plantaId, int? version, AppDbContext db, CancellationToken ct)
     {
         if (version is null) return SinVersion();
         await using var transaccion = await db.Database.BeginTransactionAsync(ct);
-        var (plano, problema) = await Bloquear(db, version.Value, ct);
+        var (plano, problema) = await Bloquear(plantaId, db, version.Value, ct);
         if (problema is not null) return problema;
-        await db.CroquisImagenes.Where(i => i.Id == Plano.IdUnico).ExecuteDeleteAsync(ct);
+        await db.CroquisImagenes.Where(i => i.Id == (plantaId ?? Plano.IdUnico)).ExecuteDeleteAsync(ct);
         (plano!.CroquisTipo, plano.CroquisAnchoPx, plano.CroquisAltoPx, plano.CroquisHuella) = (null, null, null, null);
         plano.Version++;
         await db.SaveChangesAsync(ct);

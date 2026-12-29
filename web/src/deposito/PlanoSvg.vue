@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { plantaActual } from '@/deposito/plantas'
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { encerrados } from './edicion'
 import ControlesTamano from './ControlesTamano.vue'
@@ -66,7 +67,7 @@ const ordenVisual = computed(() => {
 const marcados = computed(() => new Set(props.marcados))
 const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
 const plano = computed(() => props.documento.plano)
-const urlCroquis = computed(() => props.croquis ? `/api/deposito/croquis?h=${props.croquis.huella}` : null)
+const urlCroquis = computed(() => props.croquis ? `/api/deposito/croquis?plantaId=${plantaActual()}&h=${props.croquis.huella}` : null)
 /** La forma del depósito: el contorno, o el rectángulo si no tiene. */
 const forma = computed(() => formaDelPlano(plano.value))
 const conContorno = computed(() => !!plano.value.contorno?.length)

@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { plantaActual } from '@/deposito/plantas'
+import Plantas from '@/deposito/Plantas.vue'
+const plantaId=plantaActual()
+let pasilloLibre=1
 import { errorCambio, espacioMueble, perimetro, preparar, type Espacio } from '@/deposito/perimetro'
 import Ocupacion from '@/deposito/Ocupacion.vue'
 import type { Medidas } from '@/deposito/ocupacion'
@@ -53,6 +57,9 @@ import {
 const toast = useToast()
 const enDesarrollo = import.meta.env.DEV
 
+const plantaLista=ref(false)
+const nombrePlanta=ref('')
+function listarPlanta(lista:boolean,nombre:string){plantaLista.value=lista;nombrePlanta.value=nombre}
 const cargando = ref(true)
 const errorCarga = ref('')
 const version = ref(0)
@@ -106,7 +113,7 @@ const router = useRouter()
 const puedeEtiquetas = computed(() => sesion.puede('deposito.etiquetas'))
 function irAEtiquetas() {
   if (sinGuardar.value) { toast.add({ severity: 'warn', summary: 'Guardá el plano antes de imprimir', detail: 'Las etiquetas salen de lo guardado.', life: 5000 }); return }
-  void router.push('/deposito/etiquetas')
+  void router.push({path:'/deposito/etiquetas',query:{plantaId}})
 }
 const listaAvisos = computed(() => (doc.value ? calcularAvisos(doc.value) : []))
 const conflictoFisico = computed(() => {
@@ -196,7 +203,8 @@ const calculo = computed(() => {
 async function cargar() {
   cargando.value = true
   try {
-    const { data } = await http.get('/deposito')
+    const { data } = await http.get('/deposito',{params:{plantaId}})
+    pasilloLibre=data.pasilloLibre??1
     version.value = data.version
     croquis.value = data.croquis
     doc.value = data.plano ? { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas, contenedores: data.contenedores ?? [] } : null
@@ -225,8 +233,8 @@ function aceptar(antes: Documento, despues: Documento, maniobra = false) {
     (lista.length && errorContenedores(lista, despues.estanterias.flatMap(huecos)))
   return !error || advertir(error)
 }
-function cambiar(accion: (d: Documento) => void, maniobra = false) {
-  if (!editable.value || !doc.value) return
+function cambiar(accion: (d: Documento) => void, maniobra = false, imagen = false) {
+  if (!(imagen ? permiteImagen.value : editable.value) || !doc.value) return
   const antes = copia(doc.value)
   accion(doc.value)
   if (!aceptar(antes, doc.value, maniobra)) {
@@ -548,14 +556,14 @@ function ajustarInterior(e: Estanteria, clave: CampoUtil | 'largoEspacioM', inpu
 
 function insertarPlantilla(t:Plantilla) {
   if(!editable.value || !doc.value) return false
-  const {pieza,contenedores}=instanciar(t,doc.value,rackActual.value?.pasillo??1,lugarLibre())
+  const {pieza,contenedores}=instanciar(t,doc.value,rackActual.value?.pasillo??pasilloLibre,lugarLibre())
   if(pieza.numero>99) return advertir('No quedan números libres en este pasillo.')
   return colocarMueble(pieza,contenedores)
 }
 
 function agregarEstanteria(tipo: TipoMueble = 'Rack') {
   const base = rackActual.value
-  const pasillo = base?.pasillo ?? 1
+  const pasillo = base?.pasillo ?? pasilloLibre
   const e = crearMueble(tipo, {
     id: nuevoId(), pasillo, numero: numeroLibre(doc.value!.estanterias, pasillo),
     ...lugarLibre(), sectorId: base?.sectorId ?? null,
@@ -805,7 +813,7 @@ async function subirCroquis(e: Event) {
     const imagen = await enderezar(f)
     if (imagen.size > MAXIMO_BYTES) { toast.add({ severity: 'warn', summary: 'Aun achicada, la imagen pesa más de 10 MB.', life: 5000 }); return }
     const { data } = await http.put('/deposito/croquis', imagen, {
-      params: { version: version.value }, headers: { 'Content-Type': imagen.type || 'application/octet-stream' }, timeout: 120000,
+      params: { plantaId, version: version.value }, headers: { 'Content-Type': imagen.type || 'application/octet-stream' }, timeout: 120000,
     })
     croquis.value = { tipo: data.tipo, anchoPx: data.anchoPx, altoPx: data.altoPx, huella: data.huella }
     aplicarCambioDeCroquis(data.version, { croquisEscala: data.escala, croquisX: data.x, croquisY: data.y })
@@ -838,7 +846,7 @@ const esVersionVieja = (error: unknown) =>
 async function quitarCroquis() {
   if (!window.confirm('¿Quitar el croquis? Lo dibujado no se toca.')) return
   try {
-    const { data } = await http.delete('/deposito/croquis', { params: { version: version.value } })
+    const { data } = await http.delete('/deposito/croquis', { params: { plantaId, version: version.value } })
     croquis.value = null
     aplicarCambioDeCroquis(data.version)
   } catch (error) {
@@ -983,6 +991,34 @@ function aplicarDxf() {
     dxf.value = undefined
   }
 }
+const ImportarRaster=defineAsyncComponent(()=>import('@/deposito/ImportarRaster.vue'))
+const imagenPlano=shallowRef<HTMLCanvasElement>()
+const paginasRaster=ref<number[]>([])
+const paginaActual=ref(0)
+const archivoRaster=shallowRef<File>()
+const permiteImagen=computed(()=>plantaLista.value && puedeEditar.value && edicion.value && plantaActual()===plantaId)
+async function verPagina(n:number){
+  if(!archivoRaster.value)return
+  try{
+    const {paginaRaster}=await import('@/deposito/pdf')
+    imagenPlano.value=await paginaRaster(archivoRaster.value,n)
+    paginaActual.value=n
+    mostrandoPdf.value=false
+  }catch{advertir('No se pudo leer la imagen de la página.')}
+}
+function aplicarImagen(contorno:Punto[],exclusiones:Punto[][]){
+  if(!permiteImagen.value)return
+  const inicial=!doc.value
+  if(inicial)crearPlano()
+  if(!doc.value)return
+  if(!aplicarContornoImportado(contorno,exclusiones,true)){
+    if(inicial)doc.value=null
+    return
+  }
+  imagenPlano.value=undefined
+  vista.value='2d'
+  if(esCelular.value){modo.value='normal';opcionesMoviles.value=true}
+}
 const entradaPdf = ref<HTMLInputElement>()
 const leyendoPdf = ref(false)
 const figuras = ref<Figura[]>([])
@@ -1009,10 +1045,18 @@ const errorPdf = computed(() => puntosPdf.value.length ? errorContorno(puntosPdf
 async function abrirPdf() {
   const input = entradaPdf.value
   const file = input?.files?.[0]
-  if (!input || !file) return
+  if (!input || !file || !permiteImagen.value) return
   input.value = ''
   leyendoPdf.value = true
   try {
+    paginasRaster.value=[]
+    archivoRaster.value=undefined
+    if(file.size>MAXIMO_ORIGINAL)throw new Error('El archivo supera los 50 MB.')
+    if(/\.(png|jpe?g|webp)$/i.test(file.name)){
+      const {imagenRaster}=await import('@/deposito/raster')
+      imagenPlano.value=await imagenRaster(file)
+      return
+    }
     if (/\.dxf$/i.test(file.name)) {
       if (file.size > 10 * 1024 * 1024) throw new Error('El DXF supera los 10 MB. Exportá solo las capas necesarias.')
       const datos = leerDxf(await file.text())
@@ -1021,9 +1065,13 @@ async function abrirPdf() {
       dxf.value = datos
       return
     }
-    if (file.size > MAXIMO_ORIGINAL) throw new Error('El PDF supera los 50 MB.')
     const { leerPdf } = await import('@/deposito/pdf')
-    figuras.value = await leerPdf(file)
+    figuras.value = await leerPdf(file,paginasRaster.value)
+    if(paginasRaster.value.length){
+      archivoRaster.value=file
+      if(!figuras.value.length || esCelular.value)return await verPagina(paginasRaster.value[0]!)
+    }
+    if(esCelular.value)throw new Error('Para importar un PDF vectorial usá el editor de escritorio o tablet.')
     if (!figuras.value.length) throw new Error('No encontré contornos vectoriales cerrados. Para un escaneo, usá una imagen como croquis.')
     elegirFigura(0)
     mostrandoPdf.value = true
@@ -1071,11 +1119,11 @@ function aplicarPegado() {
   if (!puedeAplicarPegado.value) return
   return aplicarContornoImportado(pegado.value.puntos)
 }
-function aplicarContornoImportado(puntos: Punto[], huecos: Punto[][] = []) {
+function aplicarContornoImportado(puntos: Punto[], huecos: Punto[][] = [], imagen=false) {
   if (!cambiar(d => {
     ponerContorno(d, puntos)
     if (huecos.length) d.plano.exclusiones = [...(d.plano.exclusiones ?? []), ...huecos]
-  })) return
+  },false,imagen)) return
   pegando.value = false
   modo.value = 'contorno'
   seleccion.value = null
@@ -1110,7 +1158,7 @@ async function guardar(confirmarReimpresion = false) {
   const enviado = JSON.stringify(doc.value)
   guardando.value = true
   try {
-    const { data } = await http.put('/deposito', { version: version.value, confirmarReimpresion, ...JSON.parse(enviado) })
+    const { data } = await http.put('/deposito', { version: version.value, confirmarReimpresion, ...JSON.parse(enviado) },{params:{plantaId}})
     version.value = data.version
     guardado.value = enviado
     // Deshacer el alta guardada retira la pieza sin borrar su ubicación ni su saldo.
@@ -1252,6 +1300,7 @@ const rangoCodigos = (e: Estanteria) => {
     <div class="encabezado" v-show="!esCelular || !doc || opcionesMoviles">
       <div>
         <h1>Plano del depósito</h1>
+        <Plantas @lista="listarPlanta" :editar="puedeEditar" :pendiente="sinGuardar"/>
         <p class="nota">
           <template v-if="doc">{{ doc.plano.nombre }} · <span v-if="mostrarMedidas">{{ fmt(doc.plano.ancho) }} × {{ fmt(doc.plano.largo) }} m · </span>{{ doc.estanterias.length }} muebles y {{ totalUbicaciones }} ubicaciones.</template>
           <template v-else-if="!cargando">Todavía no se dibujó el plano.</template>
@@ -1267,8 +1316,9 @@ const rangoCodigos = (e: Estanteria) => {
         <Button v-if="puedeEtiquetas && !cargando && version > 0" label="Etiquetas" icon="pi pi-print" severity="secondary" size="small" @click="irAEtiquetas" />
         <Button v-if="doc && !cargando && !errorCarga" :label="mostrarMedidas ? 'Ocultar medidas' : 'Mostrar medidas'"
           :icon="mostrarMedidas ? 'pi pi-eye-slash' : 'pi pi-eye'" size="small" severity="secondary" @click="alternarMedidas();opcionesMoviles=false" />
-        <input ref="entradaPdf" type="file" accept=".pdf,application/pdf,.dxf,application/dxf" hidden @change="abrirPdf" />
-        <Button v-if="editable && !cargando && !errorCarga && modo === 'normal'" label="Importar PDF / DXF" icon="pi pi-file-pdf" size="small" :loading="leyendoPdf" @click="entradaPdf?.click()" />
+        <Button v-if="esCelular && permiteImagen && sinGuardar" label="Guardar plano" :loading="guardando" :disabled="conflicto || !!bloqueos.length" @click="guardar()"/>
+        <input ref="entradaPdf" type="file" :accept="'.pdf,application/pdf,.png,.jpg,.jpeg,.webp'+(esCelular?'':',.dxf,application/dxf')" hidden @change="abrirPdf" />
+        <Button v-if="(editable || esCelular && puedeEditar) && !cargando && !errorCarga && modo === 'normal'" :label="esCelular?'Importar PDF o imagen':'Importar PDF / DXF'" title="PDF, DXF, PNG, JPG o WebP" :disabled="!plantaLista" icon="pi pi-file-pdf" size="small" :loading="leyendoPdf" @click="entradaPdf?.click()" />
         <Button v-if="enDesarrollo && editable && !cargando" label="Plano de ejemplo" icon="pi pi-star" severity="secondary" size="small" text @click="cargarEjemplo" />
       </div>
     </div>
@@ -1722,7 +1772,9 @@ const rangoCodigos = (e: Estanteria) => {
         <Button label="Aplicar DXF" :disabled="!previoDxf || !!previoDxf.error" @click="aplicarDxf" />
       </template>
     </Dialog>
+    <ImportarRaster v-if="imagenPlano" :key="paginaActual" :imagen="imagenPlano" :planta="nombrePlanta" :existentes="doc?.plano.exclusiones??[]" :paginas="paginasRaster" :pagina="paginaActual" @pagina="verPagina" @cerrar="imagenPlano=undefined" @aplicar="aplicarImagen"/>
     <Dialog v-model:visible="mostrandoPdf" modal header="Importar contorno del PDF" :style="{ width: '38rem', maxWidth: '96vw' }">
+      <Button v-if="paginasRaster.length" label="Usar imagen escaneada" @click="verPagina(paginasRaster[0]!)"/>
       <div class="opciones-pdf">
         <button v-for="(f,i) in figuras" :key="i" type="button" :aria-pressed="i === indiceFigura" @click="elegirFigura(i)">
           <svg :viewBox="'-5 -5 ' + (limites(f.puntos).ancho + 10) + ' ' + (limites(f.puntos).largo + 10)">

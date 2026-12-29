@@ -1,4 +1,5 @@
 ﻿<script setup lang="ts">
+import { plantaActual } from '@/deposito/plantas'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { informe, leyenda, estado, type Inventario, type Medidas, type Indicador } from './ocupacion'
@@ -17,7 +18,7 @@ const seleccionado=ref('')
 async function consultar() {
   const turno=++solicitud
   try {
-    const r=await http.get<Inventario>('/deposito/ocupacion',{params:{articuloId:seleccionado.value||undefined}})
+    const r=await http.get<Inventario>('/deposito/ocupacion',{params:{plantaId:plantaActual(),articuloId:seleccionado.value||undefined}})
     if(turno!==solicitud) return
     datos.value=r.data
     error.value=r.data.version===props.version?'':'Cambió el plano guardado. Recargá para actualizar los saldos.'

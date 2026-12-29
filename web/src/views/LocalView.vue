@@ -14,7 +14,7 @@ interface Fila {
   articulo: ArticuloStock
   local: DatosLocal | null
   ubicado: number
-  ubicaciones: { codigo: string; cantidad: number }[]
+  ubicaciones: { plantaId:string; planta:string; codigo: string; cantidad: number }[]
   desde: string | null
 }
 interface Respuesta { total: number; filas: Fila[]; marcas: string[]; categorias: string[] }
@@ -56,6 +56,7 @@ const fecha = (valor: string | null) => valor ? new Date(valor).toLocaleDateStri
 
 <template>
   <h1>Local</h1>
+  <RouterLink to="/deposito">Ver planta baja en el plano</RouterLink>
   <p class="nota">Los productos que están en el local. No son una ubicación del plano: la cantidad sale de Dux, menos lo que está ubicado en el depósito.</p>
 
   <dl v-if="datos" class="resumen" data-prueba="resumen-local">
@@ -90,7 +91,7 @@ const fecha = (valor: string | null) => valor ? new Date(valor).toLocaleDateStri
       <div class="deposito" data-prueba="en-deposito">
         <template v-if="f.ubicaciones.length">
           También en el depósito: <b>{{ verCantidad(f.ubicado) }}</b>
-          <small>{{ f.ubicaciones.map(u => `${u.codigo} (${verCantidad(u.cantidad)})`).join(', ') }}</small>
+          <small><RouterLink v-for="u in f.ubicaciones" :key="u.codigo" :to="{path:'/deposito',query:{plantaId:u.plantaId}}">{{u.planta}} · {{u.codigo}} ({{verCantidad(u.cantidad)}}) </RouterLink></small>
         </template>
         <small v-else>Nada en el depósito</small>
       </div>

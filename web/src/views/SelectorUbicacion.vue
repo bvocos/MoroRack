@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import SelectorPlanta from '@/deposito/SelectorPlanta.vue'
+import { baja } from '@/deposito/plantas'
+const plantaId=ref(baja)
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import SugerenciasGuardar from './SugerenciasGuardar.vue'
 import type { DatosGuardar } from '@/sugerencias'
@@ -79,11 +82,18 @@ const delPiso = computed(() => {
   return [...sectores, ...zonas].filter((x): x is { nombre: string; ubicacion: UbicacionPlano } => !!x.ubicacion)
 })
 
+watch(plantaId,()=>{
+  datos.value=null
+  frente.value=null
+  recomendada.value=''
+  aviso.value=null
+  if(abierto.value)void cargar()
+})
 async function cargar() {
   if (datos.value || cargando.value) return
   cargando.value = true
   try {
-    const { data } = await http.get('/stock/plano')
+    const { data } = await http.get('/stock/plano',{params:{plantaId:plantaId.value}})
     if(datos.value) return
     const d = data.documento
     datos.value = { documento: d.plano ? { plano: d.plano, sectores: d.sectores, estanterias: d.estanterias, zonas: d.zonas, contenedores:d.contenedores } : null, ubicaciones: data.ubicaciones }
@@ -162,7 +172,8 @@ onMounted(() => {
 
 <template>
   <section class="selector" data-prueba="selector">
-    <SugerenciasGuardar v-if="producto" :producto="producto" :cantidad="cantidad" :sector="sector"
+    <SelectorPlanta v-model="plantaId" :bloqueado="cargando || !!bloqueado"/>
+    <SugerenciasGuardar :planta-id="plantaId" v-if="producto" :producto="producto" :cantidad="cantidad" :sector="sector"
       :bloqueado="!!bloqueado" :revision="revision" @marcar="recomendada=$event" @plano="actualizarPlano" @elegir="elegirPorId" />
     <header>
       <Button :label="abierto ? 'Cerrar el plano' : 'Elegir en el plano'" :icon="abierto ? 'pi pi-chevron-up' : 'pi pi-box'" text size="small"

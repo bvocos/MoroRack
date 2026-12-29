@@ -3,7 +3,7 @@ import {computed, ref, shallowRef, watch} from 'vue'
 import {http} from '@/shared/api/httpClient'
 import {prioridades,sugerir,type DatosGuardar,type Pesos} from '@/sugerencias'
 
-const props=defineProps<{producto:string; cantidad:number; sector:string; bloqueado:boolean; revision:number}>()
+const props=defineProps<{plantaId:string; producto:string; cantidad:number; sector:string; bloqueado:boolean; revision:number}>()
 const emit=defineEmits<{elegir:[id:string]; marcar:[codigo:string]; plano:[datos:DatosGuardar]}>()
 const clave='mororack.guardar.prioridades'
 const pesos=ref<Pesos>({...prioridades})
@@ -16,13 +16,13 @@ try {
 watch(pesos,p=>localStorage.setItem(clave,JSON.stringify(p)),{deep:true})
 const datos=shallowRef<DatosGuardar>()
 const error=ref(false)
-watch(()=>[props.producto,props.revision],async (_,__,limpiar)=>{
+watch(()=>[props.plantaId,props.producto,props.revision],async (_,__,limpiar)=>{
   const controller=new AbortController()
   limpiar(()=>controller.abort())
   datos.value=undefined
   error.value=false
   try {
-    const {data}=await http.get<DatosGuardar>('/stock/plano',{params:{articuloId:props.producto},signal:controller.signal})
+    const {data}=await http.get<DatosGuardar>('/stock/plano',{params:{plantaId:props.plantaId,articuloId:props.producto},signal:controller.signal})
     if(controller.signal.aborted) return
     datos.value=data
     emit('plano',data)

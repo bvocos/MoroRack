@@ -29,7 +29,8 @@ import type { PreviaMovimiento } from './movimiento'
  * ubicación por Id; tocar el piso de una zona o un sector avisa esa ubicación (si hay un mueble encima, gana el mueble). No
  * le saca el foco al campo de la pistola ni mueve la cámara al cambiar lo elegido. idDe: el Id de la ubicación de un código.
  */
-const props = defineProps<{ compacta?:boolean; busquedaMovil?:HTMLElement|null; opcionesMovil?:HTMLElement|null; conjunto?:string[]; fijos?:Set<string>; ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null
+import type { NivelPlano } from './plantas'
+const props = defineProps<{ niveles?:NivelPlano[]; compacta?:boolean; busquedaMovil?:HTMLElement|null; opcionesMovil?:HTMLElement|null; conjunto?:string[]; fijos?:Set<string>; ocupacion?:Map<string,string>; movimiento?: PreviaMovimiento | null; editable?: boolean; documento: Documento; seleccion?: string | null; resaltados?: string[] | null
   elegir?: boolean; idDe?: (codigo: string) => string | undefined }>()
 const emit = defineEmits<{
   arrastreInicio: [id: string]
@@ -61,8 +62,8 @@ function verCara(cara: 'A' | 'B') {
   if (compartida.value) irA({ ...compartida.value, cara })
 }
 const pasillos = computed(() => [...escena.value.estanteriasPorPasillo.keys()].sort((a, b) => a - b))
-const sectores = computed(() => new Map(props.documento.sectores.map((s) => [s.id, s])))
-const estanterias = computed(() => new Map(props.documento.estanterias.map((e) => [e.id, e])))
+const sectores = computed(() => new Map((props.niveles?.flatMap(n=>n.documento.sectores) ?? props.documento.sectores).map((s) => [s.id, s])))
+const estanterias = computed(() => new Map((props.niveles?.flatMap(n=>n.documento.estanterias) ?? props.documento.estanterias).map((e) => [e.id, e])))
 const marcados = computed(() => new Set(props.resaltados ?? []))
 /** Lo que de verdad quedó pintado (códigos que existen en la escena): las pruebas de pantalla lo leen del atributo. */
 const pintadas = ref<string[]>([])
@@ -209,6 +210,34 @@ function armar() {
   suelo.rotation.x = -Math.PI / 2
   agregar(suelo)
   agregar(grilla())
+  const niveles = props.niveles ?? []
+  for (const [i,n] of niveles.entries()) {
+    if (!i) continue
+    const altura=n.elevacion-niveles[0]!.elevacion
+    const doc=n.documento
+    const borde=formaDelPlano(doc.plano)
+    const formaPiso=new Shape(borde.map(p=>new Vector2(p.x,-p.y)))
+    for(const h of doc.plano.exclusiones??[])formaPiso.holes.push(new Path(h.map(p=>new Vector2(p.x,-p.y))))
+    const base=new Mesh(new ShapeGeometry(formaPiso),new MeshLambertMaterial({color:'#c6dedc',transparent:true,opacity:.36,depthWrite:false,side:DoubleSide}))
+    base.rotation.x=-Math.PI/2
+    base.position.y=altura
+    agregar(base)
+    const muebles=doc.estanterias.flatMap(partesDe)
+    const objetos=armarEscena(doc).ubicaciones
+    const estructura=instancias(muebles,new MeshLambertMaterial(),muebles.map(p=>colorParte(p,null)))
+    const contenido=instancias(objetos,new MeshLambertMaterial(),objetos.map(u=>colorDe(u)))
+    const limites=instancias(paredesDe(borde,Math.min(ALTO_PARED,doc.plano.alto)),new MeshLambertMaterial({color:'#a39d8c'}))
+    for(const m of [estructura,contenido,limites]){m.position.y=altura;agregar(m)}
+    for(const s of doc.sectores)agregar(piso(s,s.color,.24,altura+.004))
+    for(const z of doc.zonas)agregar(piso(z,'#ea9545',.36,altura+.008))
+    const salto=n.elevacion-niveles[i-1]!.elevacion
+    if(n.conexionX!=null && n.conexionY!=null && salto>0){
+      const enlace=new Mesh(geometriaCaja,new MeshLambertMaterial({color:'#ec770f'}))
+      enlace.scale.set(.35,salto,.35)
+      enlace.position.set(n.conexionX,altura-salto/2,n.conexionY)
+      agregar(enlace)
+    }
+  }
   // Bajas y transparentes: marcan la forma sin tapar lo que está contra la pared.
   paredes = instancias([forma.value, ...huecos].flatMap(h => paredesDe(h, Math.min(ALTO_PARED, d.plano.alto))), new MeshLambertMaterial({ color: '#a39d8c', transparent: true, opacity: 0.45, depthWrite: false }))
   paredes.visible = verParedes.value
@@ -372,7 +401,8 @@ const aspecto = () => (contenedor.value ? contenedor.value.clientWidth / Math.ma
 function encuadrar(arriba: boolean) {
   const { ancho, largo } = props.documento.plano
   const direccion = arriba ? DESDE_ARRIBA : direccionGeneral(ancho, largo, aspecto())
-  const { ojo, mira } = encuadre(puntosDelDeposito(props.documento, forma.value), direccion, camara?.fov ?? 50, aspecto())
+  const { ojo, mira } = encuadre(props.niveles?.flatMap(n=>puntosDelDeposito(n.documento,formaDelPlano(n.documento.plano))
+    .map(p=>({...p,z:p.z+n.elevacion-props.niveles![0]!.elevacion}))) ?? puntosDelDeposito(props.documento, forma.value), direccion, camara?.fov ?? 50, aspecto())
   return { ojo: aTres(ojo), mira: aTres({ ...mira, z: arriba ? 0 : mira.z }) }
 }
 

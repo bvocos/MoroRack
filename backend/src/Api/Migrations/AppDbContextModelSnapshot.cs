@@ -456,6 +456,9 @@ namespace Api.Migrations
                     b.Property<int>("Pasillo")
                         .HasColumnType("integer");
 
+                    b.Property<Guid>("PlantaId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("PosicionesPorNivel")
                         .HasColumnType("integer");
 
@@ -475,6 +478,8 @@ namespace Api.Migrations
                         .HasColumnType("double precision");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PlantaId");
 
                     b.HasIndex("SectorId");
 
@@ -912,7 +917,6 @@ namespace Api.Migrations
             modelBuilder.Entity("Api.Shared.Database.Plano", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
                     b.Property<double>("Alto")
@@ -970,6 +974,58 @@ namespace Api.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Planos");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Planta", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Archivada")
+                        .HasColumnType("boolean");
+
+                    b.Property<double?>("ConexionX")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("ConexionY")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Elevacion")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Establecimiento")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<string>("FuncionOperativa")
+                        .HasColumnType("citext");
+
+                    b.Property<int>("NivelFisico")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Orden")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Plantas");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("de905170-0000-0000-0000-000000000001"),
+                            Archivada = false,
+                            Elevacion = 0.0,
+                            Establecimiento = "Principal",
+                            NivelFisico = 0,
+                            Nombre = "Planta baja",
+                            Orden = 0
+                        });
                 });
 
             modelBuilder.Entity("Api.Shared.Database.Recepcion", b =>
@@ -1154,6 +1210,9 @@ namespace Api.Migrations
                         .IsRequired()
                         .HasColumnType("citext");
 
+                    b.Property<Guid>("PlantaId")
+                        .HasColumnType("uuid");
+
                     b.Property<double>("Rotacion")
                         .HasColumnType("double precision");
 
@@ -1164,6 +1223,8 @@ namespace Api.Migrations
                         .HasColumnType("double precision");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PlantaId");
 
                     b.ToTable("Sectores");
                 });
@@ -1250,6 +1311,9 @@ namespace Api.Migrations
                     b.Property<int?>("Nivel")
                         .HasColumnType("integer");
 
+                    b.Property<Guid>("PlantaId")
+                        .HasColumnType("uuid");
+
                     b.Property<int?>("Posicion")
                         .HasColumnType("integer");
 
@@ -1261,6 +1325,8 @@ namespace Api.Migrations
                     b.HasIndex("Codigo")
                         .IsUnique()
                         .HasFilter("\"Activa\"");
+
+                    b.HasIndex("PlantaId");
 
                     b.HasIndex("ZonaId")
                         .IsUnique();
@@ -1359,6 +1425,9 @@ namespace Api.Migrations
                         .IsRequired()
                         .HasColumnType("citext");
 
+                    b.Property<Guid>("PlantaId")
+                        .HasColumnType("uuid");
+
                     b.Property<double>("Rotacion")
                         .HasColumnType("double precision");
 
@@ -1377,6 +1446,8 @@ namespace Api.Migrations
                         .HasColumnType("double precision");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PlantaId");
 
                     b.HasIndex("SectorId")
                         .IsUnique()
@@ -1446,6 +1517,12 @@ namespace Api.Migrations
 
             modelBuilder.Entity("Api.Shared.Database.Estanteria", b =>
                 {
+                    b.HasOne("Api.Shared.Database.Planta", null)
+                        .WithMany()
+                        .HasForeignKey("PlantaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("Api.Shared.Database.Sector", null)
                         .WithMany()
                         .HasForeignKey("SectorId")
@@ -1529,11 +1606,29 @@ namespace Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Plano", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Planta", null)
+                        .WithOne()
+                        .HasForeignKey("Api.Shared.Database.Plano", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Recepcion", b =>
                 {
                     b.HasOne("Api.Shared.Database.Ubicacion", null)
                         .WithMany()
                         .HasForeignKey("UbicacionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.Sector", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Planta", null)
+                        .WithMany()
+                        .HasForeignKey("PlantaId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -1545,6 +1640,12 @@ namespace Api.Migrations
                         .HasForeignKey("EstanteriaId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Api.Shared.Database.Planta", null)
+                        .WithMany()
+                        .HasForeignKey("PlantaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("Api.Shared.Database.Zona", null)
                         .WithMany()
                         .HasForeignKey("ZonaId")
@@ -1553,6 +1654,12 @@ namespace Api.Migrations
 
             modelBuilder.Entity("Api.Shared.Database.Zona", b =>
                 {
+                    b.HasOne("Api.Shared.Database.Planta", null)
+                        .WithMany()
+                        .HasForeignKey("PlantaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("Api.Shared.Database.Sector", null)
                         .WithMany()
                         .HasForeignKey("SectorId")

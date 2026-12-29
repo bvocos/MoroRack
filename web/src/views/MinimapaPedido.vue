@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import PlanoSvg from '@/deposito/PlanoSvg.vue'
 import { codigoEstanteria, type Documento } from '@/deposito/modelo'
 import { tipoDe } from '@/deposito/mobiliario'
@@ -15,22 +15,26 @@ import { paradasDelPedido, type DetallePedido, type Parada } from '@/pedidos'
  * mueble con el lugar marcado. Lo del local y lo sin ubicar se dicen sin mapa. No toma el foco: la pistola sigue en el campo
  * de lectura (cada toque avisa «reenfocar»). Usa PlanoSvg y armarFrente tal como están.
  */
-const props = defineProps<{ pedido: DetallePedido }>()
+const props = defineProps<{ planta?:string; pedido: DetallePedido }>()
 const emit = defineEmits<{ reenfocar: [] }>()
 
-const paradas = computed(() => paradasDelPedido(props.pedido))
-const enDeposito = computed(() => paradas.value.filter(p => p.tipo === 'deposito'))
+const paradas = computed(() => paradasDelPedido(props.pedido,props.planta))
+const enDeposito = computed(() => paradas.value.filter(p => p.tipo === 'deposito' && p.principal?.ubicacion.plantaId===pisoActual.value))
 const elegida = ref<string | null>(null)
 const actual = computed<Parada | undefined>(() => paradas.value.find(p => p.linea.id === elegida.value) ?? paradas.value[0])
 
-// El plano se lee una vez por sesión de la página: es el mismo para todos los pedidos.
-let pedidoPlano: Promise<Documento | null> | null = null
-const leerPlano = () => (pedidoPlano ??= http.get('/deposito').then(({ data }) =>
-  data.plano ? { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas } as Documento : null)
-  .catch(() => { pedidoPlano = null; return null }))
+const pisoActual=computed(()=>actual.value?.principal?.ubicacion.plantaId)
 const documento = ref<Documento | null>(null)
-onMounted(async () => { if (enDeposito.value.length) documento.value = await leerPlano() })
-watch(() => enDeposito.value.length, async n => { if (n && !documento.value) documento.value = await leerPlano() })
+watch(pisoActual,async (plantaId,_,limpiar)=>{
+  documento.value=null
+  if(!actual.value?.principal)return
+  const controller=new AbortController()
+  limpiar(()=>controller.abort())
+  try {
+    const {data}=await http.get('/deposito',{params:{plantaId},signal:controller.signal})
+    if(!controller.signal.aborted && data.plano)documento.value=data
+  } catch { /* El listado sigue disponible sin acceso al plano. */ }
+},{immediate:true})
 
 const piezaDe = (p: Parada) => p.principal?.ubicacion.estanteriaId ?? p.principal?.ubicacion.zonaId ?? null
 const conjunto = computed(() => [...new Set(enDeposito.value.map(piezaDe).filter((x): x is string => !!x))])

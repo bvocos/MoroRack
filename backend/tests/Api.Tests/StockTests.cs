@@ -59,6 +59,45 @@ public sealed class StockTests : IAsyncLifetime
 
     // ——— El plano de prueba: un rack, un modular, un mueble de cajones, una mesa y una zona ———
 
+    [Fact]
+    public async Task PlantasAisladasConTraslado()
+    {
+        if (!datos.Disponible) return;
+        var alta = await admin.PostAsJsonAsync("/api/deposito/plantas", new { nombre = "Alta", establecimiento = "Principal", orden = 1, elevacion = 4 });
+        alta.EnsureSuccessStatusCode();
+        var id = (await alta.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var url = $"/api/deposito?plantaId={id}";
+        var editar = await admin.PutAsJsonAsync($"/api/deposito/plantas/{id}", new { nombre = "Entrepiso", establecimiento = "Principal", orden = 2, elevacion = 4.5, conexionX = 2, conexionY = 3 });
+        editar.EnsureSuccessStatusCode();
+        Assert.Equal(4.5, (await editar.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("elevacion").GetDouble());
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.DeleteAsync($"/api/deposito/plantas/{Api.Shared.Database.Plano.IdUnico}")).StatusCode);
+        var pedido = new {
+            version = 0, plano = Plano(), sectores = Array.Empty<object>(), zonas = Array.Empty<object>(),
+            estanterias = new[] { Pieza(Guid.NewGuid(), 1, 1, 1, null, 6, false) }
+        };
+        var respuesta = await admin.PutAsJsonAsync(url, pedido);
+        Assert.True(respuesta.IsSuccessStatusCode, await respuesta.Content.ReadAsStringAsync());
+        const string a = "P01-E01-N01", b = "P06-E01-N01";
+        var anterior = lugares[a];
+        lugares = await Activas();
+        Assert.Equal(anterior, lugares[a]);
+        var piso = await admin.GetFromJsonAsync<JsonElement>(url);
+        Assert.Single(piso.GetProperty("estanterias").EnumerateArray());
+        await MoverBien(admin, "PELOTAS", 3, null, a);
+        await MoverBien(admin, "PELOTAS", 2, a, b);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.DeleteAsync($"/api/deposito/plantas/{id}")).StatusCode);
+        await using var alcance = api.Services.CreateAsyncScope();
+        var db = alcance.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Single(await db.RegistrosAuditoria.Where(x => x.Accion == "Traslado").ToListAsync());
+        Assert.Equal(id, (await db.Ubicaciones.SingleAsync(x => x.Id == lugares[b])).PlantaId);
+        var stock = await admin.GetFromJsonAsync<JsonElement>($"/api/stock/plano?plantaId={id}");
+        Assert.Equal(lugares[b], Assert.Single(stock.GetProperty("ubicaciones").EnumerateArray()).GetProperty("id").GetGuid());
+        var pb = await admin.GetFromJsonAsync<JsonElement>("/api/deposito");
+        Assert.Equal(version, pb.GetProperty("version").GetInt32());
+        Assert.Equal(1m, await Api.Features.Stock.Saldos.De(db, anterior, articulos["PELOTAS"], default));
+        Assert.Equal(2m, await Api.Features.Stock.Saldos.De(db, lugares[b], articulos["PELOTAS"], default));
+    }
+
     private static object Pieza(Guid id, int numero, int niveles, int posiciones, object? mueble, int pasillo = 1, bool conSector = true) => new
     {
         id,

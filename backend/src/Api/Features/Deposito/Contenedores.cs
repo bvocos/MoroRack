@@ -12,12 +12,13 @@ internal static class Contenedores
 {
     private const double Eps = 1e-8;
 
-    internal static async Task<object[]> Leer(AppDbContext db, CancellationToken ct)
+    internal static async Task<object[]> Leer(AppDbContext db, CancellationToken ct, Guid piso)
     {
         var filas = await (from c in db.Contenedores.AsNoTracking()
                            join u in db.Ubicaciones on c.Id equals u.Id
                            join p in db.Ubicaciones on c.NichoId equals p.Id into padres
                            from p in padres.DefaultIfEmpty()
+                           where u.PlantaId == piso
                            orderby u.Codigo
                            select new { c, u.Codigo, padre = p }).ToListAsync(ct);
         if (filas.Count == 0) return [];
@@ -55,9 +56,9 @@ internal static class Contenedores
     }
 
     // Dentro de la transacción del plano. Los movimientos siempre apuntan al mismo Id.
-    internal static async Task<string?> Aplicar(AppDbContext db, PedidoPlano plano, CancellationToken ct)
+    internal static async Task<string?> Aplicar(AppDbContext db, PedidoPlano plano, CancellationToken ct, Guid piso)
     {
-        var actuales = await db.Contenedores.ToDictionaryAsync(c => c.Id, ct);
+        var actuales = await db.Contenedores.Where(c => db.Ubicaciones.Any(u => u.Id == c.Id && u.PlantaId == piso)).ToDictionaryAsync(c => c.Id, ct);
         var lista = plano.Contenedores ?? [];
         if (lista.Count == 0 && actuales.Count == 0) return null;
         if (lista.Count > PlanoEndpoints.MaximoUbicaciones || lista.Any(c => c is null || c.Id == Guid.Empty ||
@@ -70,7 +71,8 @@ internal static class Contenedores
         if (actuales.Keys.Any(id => !ids.Contains(id))) return "Faltan contenedores. Retiralos sin borrar su identidad o recargá el plano.";
 
         var ubicaciones = await db.Ubicaciones.AsNoTracking().ToDictionaryAsync(u => u.Id, ct);
-        var padres = ubicaciones.Values.Where(u => u.Activa && u.EstanteriaId.HasValue)
+        if (ubicaciones.Values.Any(u => u.PlantaId != piso && (ids.Contains(u.Id) || u.Activa && codigos.Contains(u.Codigo)))) return "Contenedor o código usado en otra planta.";
+        var padres = ubicaciones.Values.Where(u => u.PlantaId == piso && u.Activa && u.EstanteriaId.HasValue)
             .ToDictionary(u => new DestinoContenedor(u.EstanteriaId!.Value, u.Nivel!.Value, u.Posicion!.Value, u.CaraB));
         if (ubicaciones.Values.Any(u => !u.EsContenedor && u.Activa && codigos.Contains(u.Codigo)))
             return "El código de un contenedor coincide con una ubicación del plano.";
@@ -98,7 +100,7 @@ internal static class Contenedores
             if (!actuales.TryGetValue(d.Id, out var c))
             {
                 if (ubicaciones.ContainsKey(d.Id)) return "El identificador ya existe.";
-                db.Add(new Ubicacion { Id = d.Id, Codigo = d.Codigo, EsContenedor = true, CreadaEn = DateTimeOffset.UtcNow });
+                db.Add(new Ubicacion { PlantaId = piso, Id = d.Id, Codigo = d.Codigo, EsContenedor = true, CreadaEn = DateTimeOffset.UtcNow });
                 c = new Contenedor { Id = d.Id, Tipo = d.Tipo };
                 db.Add(c);
             }

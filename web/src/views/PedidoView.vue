@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SelectorPlanta from '@/deposito/SelectorPlanta.vue'
+const pisoPicking=ref('')
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { recorrido } from '@/pedidos'
 import DespachoPedidos from './DespachoPedidos.vue'
@@ -28,7 +30,7 @@ const emitir=defineEmits<{actualizado:[pedido:DetallePedido]}>()
 const id = computed(() => props.pedidoId??String(ruta.params.id))
 const pedido = ref<DetallePedido | null>(null)
 watch(pedido,p=>{if(p) emitir('actualizado',p)})
-const sugerida=computed(()=>pedido.value?recorrido([pedido.value])[0]:null)
+const sugerida=computed(()=>pedido.value?recorrido([pedido.value],pisoPicking.value)[0]:null)
 const reservado=(l:LineaDetalle)=>l.ubicaciones.reduce((n,u)=>n+(u.reservado??0),0)
 const manual=ref<LineaDetalle|null>(null)
 const origenManual=ref('')
@@ -398,11 +400,10 @@ const resaltados = computed(() => (pedido.value ? ubicacionesPendientes(pedido.v
 
 async function ver3D() {
   try {
-    if (!documento.value) {
-      const { data } = await http.get('/deposito')
-      if (!data.plano) { aviso.value = { tipo: 'warn', texto: 'Todavía no hay un plano guardado.' }; return }
-      documento.value = { plano: data.plano, sectores: data.sectores, estanterias: data.estanterias, zonas: data.zonas }
-    }
+    const plantaId=pisoPicking.value || sugerida.value?.ubicacion.plantaId || pedido.value?.lineas.find(l=>l.falta>0 && l.ubicaciones.length)?.ubicaciones[0]?.ubicacion.plantaId
+    const { data } = await http.get('/deposito',{params:{plantaId}})
+    if (!data.plano) { aviso.value = { tipo: 'warn', texto: 'Todavía no hay un plano guardado.' }; return }
+    documento.value = data
     viendo3D.value = true
   } catch (e) {
     aviso.value = { tipo: 'error', texto: mensajeError(e) }
@@ -429,7 +430,7 @@ const estadoLinea = (l: LineaDetalle) =>
       <span>{{[manual.articulo.talle,manual.articulo.color,manual.variante].filter(Boolean).join(' · ')}}</span>
       <select v-model="origenManual" required aria-label="Ubicación de retiro">
         <option value="">Elegí ubicación</option>
-        <option v-for="u in manual.ubicaciones" :key="u.ubicacion.id" :value="u.ubicacion.id" :disabled="!u.disponible">{{u.ubicacion.codigo}} · {{verCantidad(u.disponible??0)}} disponibles</option>
+        <option v-for="u in manual.ubicaciones.filter(x=>!pisoPicking||x.ubicacion.plantaId===pisoPicking)" :key="u.ubicacion.id" :value="u.ubicacion.id" :disabled="!u.disponible">{{u.ubicacion.codigo}} · {{verCantidad(u.disponible??0)}} disponibles</option>
       </select>
       <InputText v-model="unidades" inputmode="decimal" aria-label="Cantidad a retirar" placeholder="Cantidad a retirar"/>
       <Button type="submit" label="Confirmar retiro" :disabled="!origenManual || !leerCantidad(unidades) || procesandoManual"/>
@@ -535,7 +536,8 @@ const estadoLinea = (l: LineaDetalle) =>
     <Message v-else-if="aviso" :severity="aviso.tipo" class="aviso" data-prueba="aviso">{{ aviso.texto }}</Message>
 
     <!-- Dónde está cada producto: también antes de tomarlo. Va debajo del campo de lectura y no le saca el foco. -->
-    <MinimapaPedido v-if="!pedido.cancelado && (pedido.estado === 'PorPreparar' || pedido.estado === 'Armando' || pedido.salioSinRegistrar)"
+    <SelectorPlanta pedidos v-model="pisoPicking"/>
+    <MinimapaPedido :planta="pisoPicking" v-if="!pedido.cancelado && (pedido.estado === 'PorPreparar' || pedido.estado === 'Armando' || pedido.salioSinRegistrar)"
       :pedido="pedido" @reenfocar="escaneando && enfocar()" />
 
     <!-- Quién controló, y si era quien lo armó (sólo puede el administrador): queda registrado y se ve antes del despacho. -->

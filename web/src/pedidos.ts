@@ -161,13 +161,14 @@ export interface Parada {
  * Lo que falta sacar del pedido, en el orden sugerido: el vecino más cercano desde la entrada, como el recorrido de varios
  * pedidos. Si un producto está en varios lugares, primero el reservado o sugerido. Después, lo del local y lo sin ubicar.
  */
-export function paradasDelPedido(p: DetallePedido): Parada[] {
+export function paradasDelPedido(p: DetallePedido, planta?:string): Parada[] {
   const deposito: Parada[] = []
   const resto: Parada[] = []
   for (const l of p.lineas) {
     if (!l.vigente || l.estado !== 'Emparejada' || l.falta <= 0) continue
-    const us = [...l.ubicaciones].sort((a, b) => (b.reservado ?? 0) - (a.reservado ?? 0)
+    const us = l.ubicaciones.filter(u=>!planta || u.ubicacion.plantaId===planta).sort((a, b) => (b.reservado ?? 0) - (a.reservado ?? 0)
       || (b.disponible ?? b.cantidad) - (a.disponible ?? a.cantidad) || a.ubicacion.codigo.localeCompare(b.ubicacion.codigo))
+    if(planta && !us.length)continue
     const base = { linea: l, numero: null, sacar: l.falta, tambienLocal: !!l.local }
     if (us.length) deposito.push({ ...base, tipo: 'deposito', principal: us[0]!, otras: us.slice(1) })
     else resto.push({ ...base, tipo: l.local ? 'local' : 'sinUbicar', principal: null, otras: [] })
@@ -190,9 +191,9 @@ export function paradasDelPedido(p: DetallePedido): Parada[] {
   return [...orden, ...resto.sort((a, b) => (a.tipo === b.tipo ? 0 : a.tipo === 'local' ? -1 : 1))]
 }
 
-export function recorrido(pedidos:DetallePedido[]) {
+export function recorrido(pedidos:DetallePedido[], planta?:string) {
   const paradas=pedidos.flatMap(p=>p.lineas.flatMap(l=>l.ubicaciones
-    .filter(u=>l.falta>0 && (u.reservado??0)>0)
+    .filter(u=>l.falta>0 && (u.reservado??0)>0 && (!planta || u.ubicacion.plantaId===planta))
     .map(u=>({pedido:p.id,numero:p.numero,linea:l.id,producto:[l.articulo?.codigo,l.articulo?.talle,l.articulo?.color].filter(Boolean).join(' · '), ...u}))))
   const orden:typeof paradas=[]
   let x=0,y=0

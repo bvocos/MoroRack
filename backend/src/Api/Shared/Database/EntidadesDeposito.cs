@@ -53,6 +53,7 @@ public sealed class CroquisImagen
 
 public sealed class Sector : Entidad
 {
+    public Guid PlantaId { get; set; } = Plano.IdUnico;
     public string Nombre { get; set; } = "";
     /// <summary>#rrggbb.</summary>
     public string Color { get; set; } = "";
@@ -98,6 +99,7 @@ public sealed class Contenedor : Entidad
 /// </summary>
 public sealed class Estanteria : Entidad
 {
+    public Guid PlantaId { get; set; } = Plano.IdUnico;
     public int Pasillo { get; set; }
     public int Numero { get; set; }
     public double X { get; set; }
@@ -127,6 +129,7 @@ public enum TipoZona { Recepcion, Embalaje, Cuarentena, Salon, Piso, Sector }
 /// <summary>Un lugar del piso que no es una estantería, con su propio código escaneable. Al quitarla queda inactiva.</summary>
 public sealed class Zona : Entidad
 {
+    public Guid PlantaId { get; set; } = Plano.IdUnico;
     public TipoZona Tipo { get; set; }
     public string Nombre { get; set; } = "";
     public string Codigo { get; set; } = "";
@@ -152,6 +155,7 @@ public sealed class Zona : Entidad
 /// </summary>
 public sealed class Ubicacion
 {
+    public Guid PlantaId { get; set; } = Plano.IdUnico;
     public bool EsContenedor { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     /// <summary>Único entre las activas.</summary>
@@ -167,4 +171,18 @@ public sealed class Ubicacion
     public string? CodigoImpreso { get; set; }
     public DateTimeOffset? ImpresaEn { get; set; }
     public DateTimeOffset CreadaEn { get; set; }
+}
+
+public sealed class Planta
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Establecimiento { get; set; } = "Principal";
+    public string Nombre { get; set; } = "Planta baja";
+    public int Orden { get; set; }
+    public int NivelFisico { get; set; }
+    public string? FuncionOperativa { get; set; }
+    public double Elevacion { get; set; }
+    public double? ConexionX { get; set; }
+    public double? ConexionY { get; set; }
+    public bool Archivada { get; set; }
 }

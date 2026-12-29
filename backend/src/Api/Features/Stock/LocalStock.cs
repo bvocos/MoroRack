@@ -167,6 +167,7 @@ public static class LocalStock
         var existencias = await Existencias.De(db, articulos, ct);
         var saldos = (await Saldos.Calcular(db, articulos: ids, ct: ct)).Where(s => s.Cantidad > 0).ToList();
         var fichas = await StockEndpoints.Fichas(db, saldos.Select(s => s.UbicacionId).Distinct(), ct);
+        var plantas = await db.Plantas.ToDictionaryAsync(x => x.Id, x => x.Establecimiento + " · " + x.Nombre, ct);
         var donde = saldos.ToLookup(s => s.ArticuloId);
         var filas = articulos.Select(a => new
         {
@@ -174,7 +175,7 @@ public static class LocalStock
             local = existencias[a.Id].DatosLocal(),
             ubicado = existencias[a.Id].Ubicado,
             ubicaciones = donde[a.Id].OrderBy(s => fichas[s.UbicacionId].Codigo, StringComparer.Ordinal)
-                .Select(s => new { codigo = fichas[s.UbicacionId].Codigo, s.Cantidad }).ToList(),
+                .Select(s => new { codigo = fichas[s.UbicacionId].Codigo, plantaId = fichas[s.UbicacionId].PlantaId, planta = plantas.GetValueOrDefault(fichas[s.UbicacionId].PlantaId ?? Plano.IdUnico), s.Cantidad }).ToList(),
             desde = a.EnLocalDesde,
         });
         if (deposito == "con") filas = filas.Where(f => f.ubicado > 0);

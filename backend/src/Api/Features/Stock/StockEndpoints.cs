@@ -62,7 +62,7 @@ public static partial class StockEndpoints
 
     /// <param name="Tipo">rack, modular, cajones, zona, piso (piso o pallet) o sector.</param>
     /// <param name="SectorId">Si es la ubicación de un sector.</param>
-    internal sealed record FichaUbicacion(Guid Id, string Codigo, string Tipo, string Descripcion, bool Activa, Guid? EstanteriaId, Guid? ZonaId, Guid? SectorId = null);
+    internal sealed record FichaUbicacion(Guid Id, string Codigo, string Tipo, string Descripcion, bool Activa, Guid? EstanteriaId, Guid? ZonaId, Guid? SectorId = null, Guid? PlantaId = null);
 
     internal static async Task<Dictionary<Guid, FichaUbicacion>> Fichas(AppDbContext db, IEnumerable<Guid> ids, CancellationToken ct)
     {
@@ -95,14 +95,14 @@ public static partial class StockEndpoints
             {
                 var detalle = movil.Padre == null ? "retirado del plano" : $"en {movil.Padre.Codigo}";
                 return new FichaUbicacion(u.Id, u.Codigo, "contenedor", $"{(movil.Tipo == "Cajon" ? "Cajón" : "Contenedor")} {detalle}",
-                    u.Activa, movil.Padre?.EstanteriaId, null);
+                    u.Activa, movil.Padre?.EstanteriaId, null, PlantaId: u.PlantaId);
             }
             if (u.ZonaId is not null)
                 return f.tipoZona switch
                 {
-                    TipoZona.Sector => new FichaUbicacion(u.Id, u.Codigo, "sector", $"Sector {f.zona}, sin estante exacto", u.Activa, null, u.ZonaId, f.sector),
-                    TipoZona.Piso => new FichaUbicacion(u.Id, u.Codigo, "piso", $"Piso o pallet {f.zona}", u.Activa, null, u.ZonaId),
-                    _ => new FichaUbicacion(u.Id, u.Codigo, "zona", $"Zona {f.zona}", u.Activa, null, u.ZonaId),
+                    TipoZona.Sector => new FichaUbicacion(u.Id, u.Codigo, "sector", $"Sector {f.zona}, sin estante exacto", u.Activa, null, u.ZonaId, f.sector, PlantaId: u.PlantaId),
+                    TipoZona.Piso => new FichaUbicacion(u.Id, u.Codigo, "piso", $"Piso o pallet {f.zona}", u.Activa, null, u.ZonaId, PlantaId: u.PlantaId),
+                    _ => new FichaUbicacion(u.Id, u.Codigo, "zona", $"Zona {f.zona}", u.Activa, null, u.ZonaId, PlantaId: u.PlantaId),
                 };
             var mueble = Mobiliario.Leer(f.mueble);
             var tipo = mueble?.Tipo ?? TipoMueble.Rack;
@@ -119,7 +119,7 @@ public static partial class StockEndpoints
                     "B" => $", cara B, pasillo {acceso.PasilloB}",
                     _ => ", cara A"
                 };
-            return new FichaUbicacion(u.Id, u.Codigo, tipo.ToString().ToLowerInvariant(), $"{nombre}, {lugar}", u.Activa, u.EstanteriaId, null);
+            return new FichaUbicacion(u.Id, u.Codigo, tipo.ToString().ToLowerInvariant(), $"{nombre}, {lugar}", u.Activa, u.EstanteriaId, null, PlantaId: u.PlantaId);
         });
     }
 
@@ -379,6 +379,14 @@ public static partial class StockEndpoints
             IdLectura = idLectura, LineaPedidoId = lineaPedido, RecepcionId = recepcionId,
         };
         db.Movimientos.Add(movimiento);
+        if (desde is Guid origen && hacia is Guid destinoPiso && fichas[origen].PlantaId != fichas[destinoPiso].PlantaId)
+            db.RegistrosAuditoria.Add(new RegistroAuditoria
+            {
+                Entidad = "Movimiento", EntidadId = movimiento.Id.ToString(), Accion = "Traslado",
+                FechaHora = movimiento.FechaHora, Usuario = movimiento.Usuario, UsuarioId = movimiento.UsuarioId,
+                Descripcion = $"Entre plantas: {fichas[origen].Codigo} → {fichas[destinoPiso].Codigo}",
+                DetalleJson = System.Text.Json.JsonSerializer.Serialize(new { desde, hacia, origen = fichas[origen].PlantaId, destinoPiso = fichas[destinoPiso].PlantaId })
+            });
         await db.SaveChangesAsync(ct);
         return new(null, await Respuesta(db, movimiento, repetido: false, ct));
     }

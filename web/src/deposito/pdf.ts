@@ -31,7 +31,7 @@ function poligono(datos: Float32Array, matriz: number[]) {
   return cerrado ? puntos : []
 }
 
-export async function leerPdf(file: Blob): Promise<Figura[]> {
+export async function leerPdf(file: Blob, raster:number[] = []): Promise<Figura[]> {
   const tarea = getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false })
   const figuras: Figura[] = []
   try {
@@ -40,6 +40,7 @@ export async function leerPdf(file: Blob): Promise<Figura[]> {
       const hoja = await pdf.getPage(pagina)
       const vista = hoja.getViewport({ scale: 1 })
       const { fnArray, argsArray } = await hoja.getOperatorList()
+      if(fnArray.some(op=>op===OPS.paintImageXObject || op===OPS.paintInlineImageXObject || op===OPS.paintImageMaskXObject || op===OPS.paintImageXObjectRepeat)) raster.push(pagina)
       let matriz = vista.transform
       const pila: number[][] = []
       const grupos: Punto[][][] = []
@@ -86,4 +87,18 @@ export async function leerPdf(file: Blob): Promise<Figura[]> {
   } finally {
     await tarea.destroy()
   }
+}
+
+export async function paginaRaster(file:Blob,pagina:number){
+  const tarea=getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false})
+  try{
+    const hoja=await (await tarea.promise).getPage(pagina)
+    const original=hoja.getViewport({scale:1})
+    const viewport=hoja.getViewport({scale:1800/Math.max(original.width,original.height)})
+    const canvas=document.createElement('canvas')
+    canvas.width=Math.ceil(viewport.width)
+    canvas.height=Math.ceil(viewport.height)
+    await hoja.render({canvas,canvasContext:canvas.getContext('2d')!,viewport}).promise
+    return canvas
+  }finally{await tarea.destroy()}
 }

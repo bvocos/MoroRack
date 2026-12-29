@@ -5,6 +5,7 @@ export type Modo = 'guardar' | 'mover' | 'retirar' | 'consultar'
 export type TipoUbicacion = 'rack' | 'modular' | 'cajones' | 'zona' | 'piso' | 'sector' | 'contenedor'
 
 export interface FichaUbicacion {
+  plantaId?:string
   id: string
   codigo: string
   tipo: TipoUbicacion

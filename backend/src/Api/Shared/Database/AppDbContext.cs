@@ -16,6 +16,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Articulo> Articulos => Set<Articulo>();
     public DbSet<ConexionDux> ConexionesDux => Set<ConexionDux>();
     public DbSet<SincronizacionDux> SincronizacionesDux => Set<SincronizacionDux>();
+    public DbSet<Planta> Plantas => Set<Planta>();
     public DbSet<Plano> Planos => Set<Plano>();
     public DbSet<CroquisImagen> CroquisImagenes => Set<CroquisImagen>();
     public DbSet<Sector> Sectores => Set<Sector>();
@@ -189,6 +190,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             e.Property(x => x.Usuario).HasColumnType("text");
             e.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
         });
+        b.Entity<Planta>().HasData(new Planta { Id = Plano.IdUnico });
+        b.Entity<Plano>().HasOne<Planta>().WithOne().HasForeignKey<Plano>(x => x.Id).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Sector>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Zona>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Estanteria>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Ubicacion>().HasOne<Planta>().WithMany().HasForeignKey(x => x.PlantaId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Plano>(p =>
         {
             p.Property(x => x.CroquisTipo).HasColumnType("text");

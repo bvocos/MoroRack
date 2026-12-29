@@ -28,9 +28,9 @@ public static class EtiquetasEndpoints
         grupo.MapPost("/etiquetas/impresas", MarcarImpresas).RequerirPermiso("deposito.etiquetas");
     }
 
-    private static async Task<IResult> Leer(AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Leer(Guid? plantaId, AppDbContext db, CancellationToken ct)
     {
-        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(ct);
+        var plano = await db.Planos.AsNoTracking().SingleOrDefaultAsync(x => x.Id == (plantaId ?? Plano.IdUnico), ct);
         var sectores = await db.Sectores.AsNoTracking().ToDictionaryAsync(s => s.Id, s => s.Nombre, ct);
         var estanterias = await db.Estanterias.AsNoTracking().Where(e => e.Activa).ToDictionaryAsync(e => e.Id, ct);
         var nichos = estanterias.Values.ToDictionary(e => e.Id,
@@ -38,7 +38,7 @@ public static class EtiquetasEndpoints
         var accesos = estanterias.ToDictionary(p => p.Key, p => Mobiliario.Leer(p.Value.ConfiguracionMueble)?.Acceso);
         var moviles = await db.Contenedores.AsNoTracking().ToDictionaryAsync(c => c.Id, ct);
         var zonas = await db.Zonas.AsNoTracking().Where(z => z.Activa).ToDictionaryAsync(z => z.Id, ct);
-        var ubicaciones = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa).OrderBy(u => u.Codigo).ToListAsync(ct);
+        var ubicaciones = await db.Ubicaciones.AsNoTracking().Where(u => u.Activa && u.PlantaId == (plantaId ?? Plano.IdUnico)).OrderBy(u => u.Codigo).ToListAsync(ct);
         var porId = ubicaciones.ToDictionary(u => u.Id);
         return Results.Ok(new
         {
