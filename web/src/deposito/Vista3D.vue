@@ -43,7 +43,17 @@ const emit = defineEmits<{
 
 const contenedor = ref<HTMLDivElement | null>(null)
 const sinWebGL = ref(false)
-const fichaAbierta=ref(true)
+export type CamaraMovil = { ojo: number[]; mira: number[]; pasillo: number | null }
+const camaraMovil = defineModel<CamaraMovil>('camaraMovil')
+let encuadreManual = false
+const fichaAbierta = defineModel<boolean>('fichaAbierta', { default: false })
+// Después de orbitar, el navegador puede suprimir el clic sintético del primer toque.
+const toqueFicha = ref(false)
+function terminarToqueFicha(evento: TouchEvent) {
+  if (!toqueFicha.value || evento.touches.length || !evento.cancelable) return
+  evento.preventDefault()
+  fichaAbierta.value = !fichaAbierta.value
+}
 const dedos=new Set<number>()
 const buscado = ref('')
 const noEncontrado = ref('')
@@ -428,12 +438,14 @@ function encuadrar(arriba: boolean) {
 }
 
 function vistaGeneral() {
+  encuadreManual = false
   const { ojo, mira } = encuadrar(false)
   volar(ojo, mira)
   pasillo.value = null
 }
 
 function vistaDeArriba() {
+  encuadreManual = false
   const { ojo, mira } = encuadrar(true)
   volar(ojo, mira)
   pasillo.value = null
@@ -448,12 +460,14 @@ function alternarParedes() {
 function verPasillo(n: number | null) {
   pasillo.value = n
   if (n === null) return
+  encuadreManual = true
   const v = vistaDePasillo(escena.value.estanteriasPorPasillo.get(n) ?? [])
   if (v) volar(new Vector3(v.ojo.x, v.ojo.z, v.ojo.y), new Vector3(v.mira.x, v.mira.z, v.mira.y))
 }
 
 /** Delante del frente, un poco más arriba, mirando la caja. */
 function irA(u: { x: number; y: number; z: number; rotacion: number; cara?: Cara }, distancia = 2.6) {
+  encuadreManual = true
   const a = ((u.rotacion + (u.cara === 'B' ? 180 : 0)) * Math.PI) / 180
   const [fx, fy] = [-Math.sin(a), Math.cos(a)]
   volar(new Vector3(u.x + fx * distancia, u.z + 0.9, u.y + fy * distancia), new Vector3(u.x, u.z, u.y))
@@ -678,13 +692,29 @@ onMounted(() => {
   controles.maxPolarAngle = Math.PI / 2 - 0.02
   controles.minDistance = 0.5
   controles.maxDistance = 600
-  controles.addEventListener('change', pedirCuadro)
+  let gestoActivo = false
+  controles.addEventListener('change', () => {
+    if (gestoActivo) encuadreManual = true
+    pedirCuadro()
+  })
+  controles.addEventListener('end', () => { gestoActivo = false })
   // Pararse antes de una animación de cámara la corta: el que toca manda.
-  controles.addEventListener('start', () => cancelAnimationFrame(animacion))
+  controles.addEventListener('start', () => {
+    gestoActivo = true
+    cancelAnimationFrame(animacion)
+  })
 
-  const inicio = encuadrar(false)
-  camara.position.copy(inicio.ojo)
-  controles.target.copy(inicio.mira)
+  const anterior = props.compacta && camaraMovil.value
+  if (anterior) {
+    encuadreManual = true
+    camara.position.fromArray(anterior.ojo)
+    controles.target.fromArray(anterior.mira)
+    pasillo.value = anterior.pasillo
+  } else {
+    const inicio = encuadrar(false)
+    camara.position.copy(inicio.ojo)
+    controles.target.copy(inicio.mira)
+  }
   controles.update()
   armar()
   marcarEstanteria(props.seleccion)
@@ -696,7 +726,8 @@ onMounted(() => {
     renderer.setSize(div.clientWidth, div.clientHeight)
     camara.aspect = div.clientWidth / div.clientHeight
     camara.updateProjectionMatrix()
-    if(controles && !elegida.value && !pasillo.value && Math.abs(aspectoAnterior-camara.aspect)>.04) {
+    const ajustar = props.compacta ? !encuadreManual : !elegida.value && !pasillo.value
+    if (controles && ajustar && Math.abs(aspectoAnterior - camara.aspect) > .04) {
       const ajuste=encuadrar(camara.position.y-controles.target.y>controles.getDistance()*.99)
       cancelAnimationFrame(animacion)
       camara.position.copy(ajuste.ojo)
@@ -718,7 +749,7 @@ watch(() => props.documento, () => {
   }, 60)
 }, { deep: true })
 watch(()=>props.conjunto,()=>marcarEstanteria(props.seleccion))
-watch(elegida,()=>{fichaAbierta.value=true})
+watch(codigoDetalle, codigo => { if (props.compacta && codigo) fichaAbierta.value = true })
 watch(() => [props.seleccion, codigoDetalle.value] as const, ([id, codigo]) => {
   marcarEstanteria(id)
   if (id !== undefined && (!codigo || escena.value.porCodigo.get(codigo)?.estanteriaId !== id)) {
@@ -731,6 +762,12 @@ watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion); aplicarResalt
 watch(() => props.resaltados, () => aplicarResaltados(!props.elegir), { deep: true })
 
 onBeforeUnmount(() => {
+  // Conservar sólo la pose al volver a 2D. El contexto WebGL se libera como antes.
+  if (props.compacta && camara && controles) {
+    camaraMovil.value = encuadreManual
+      ? { ojo: camara.position.toArray(), mira: controles.target.toArray(), pasillo: pasillo.value }
+      : undefined
+  }
   window.clearTimeout(espera)
   cancelAnimationFrame(cuadroPedido)
   cancelAnimationFrame(animacion)
@@ -780,7 +817,9 @@ onBeforeUnmount(() => {
       </div>
       </Teleport>
       <div v-if="elegida" class="ficha" :class="{inferior:compacta}" role="status">
-        <button v-if="compacta" type="button" class="plegar" :aria-expanded="fichaAbierta" @click="fichaAbierta=!fichaAbierta">
+        <button v-if="compacta" type="button" class="plegar" :aria-expanded="fichaAbierta"
+          @touchstart="toqueFicha = $event.touches.length === 1" @touchmove="toqueFicha = false"
+          @touchcancel="toqueFicha = false" @touchend="terminarToqueFicha" @click="fichaAbierta=!fichaAbierta">
           {{elegida.titulo}} <i :class="fichaAbierta?'pi pi-angle-down':'pi pi-angle-up'"/>
         </button>
         <strong v-else>{{ elegida.titulo }}</strong>
@@ -825,15 +864,15 @@ onBeforeUnmount(() => {
   .ficha { bottom: 3.6rem; }
   .ayuda { display: none; }
 }
-.compacta.vista3d{display:block}
-.compacta .lienzo3d{position:absolute;inset:0}
+.compacta.vista3d{display:flex;flex-direction:column}
+.compacta .lienzo3d{position:relative;inset:auto;min-height:0;flex:1}
 .portatil.buscador{position:relative;inset:auto;width:100%;padding:0;min-width:0}
 .portatil.buscador input{min-width:0;height:40px;font-size:16px;box-shadow:none}
 .portatil .no-encontrado{position:absolute;top:100%;z-index:3}
 .portatil.camaras{position:static;display:grid;grid-template-columns:1fr 1fr;max-width:none;justify-content:stretch;padding:.3rem}
 .portatil.camaras select{grid-column:1/-1;font-size:16px}
 .portatil.camaras>*{min-height:40px}
-.ficha.inferior{inset:auto .5rem .5rem;max-width:none;max-height:38%;overflow:auto;padding:.2rem .65rem .4rem;font-size:.83rem}
-.plegar{display:flex;justify-content:space-between;align-items:center;min-height:36px;border:0;background:white;color:var(--tinta);font:inherit;font-weight:700;text-align:left}
+.ficha.inferior{position:static;flex:none;max-width:none;max-height:max(42px,38%);overflow:auto;overscroll-behavior:contain;touch-action:pan-y;padding:0 .65rem;font-size:.83rem}
+.plegar{position:sticky;top:0;touch-action:manipulation;display:flex;justify-content:space-between;align-items:center;min-height:42px;border:0;background:white;color:var(--tinta);font:inherit;font-weight:700;text-align:left}
 @media(pointer:coarse){.ayuda{display:none}}
 </style>

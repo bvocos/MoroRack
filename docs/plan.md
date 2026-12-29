@@ -68,7 +68,7 @@ Croquis con escala, contorno real, sectores, estanterías y zonas en un editor 2
 
 - **Las etiquetas no van en PDF:** se imprimen desde el navegador, con las medidas en milímetros. No hace falta QuestPDF ni nada del lado del servidor, y sirve igual para la impresora térmica y para hojas A4.
 - **El contorno se sumó al ver el depósito real** (22/12/2026): tiene entrantes por el patio (a la izquierda, entre la sala de arriba y la nave) y por la escalera (a la derecha, arriba). El equipo carga el contorno y las estanterías desde la pantalla.
-- **Fluidez del 3D:** con 2.000 ubicaciones, 60 cuadros por segundo en una notebook (Core i7-1260P, Iris Xe) y 56 simulando un celular con el procesador 4 veces más lento. Falta probarlo en un celular real.
+- **Fluidez del 3D y encuadre móvil.** Con 2.000 ubicaciones se midieron 60 cuadros por segundo en una notebook (Core i7-1260P, Iris Xe) y 56 al simular un celular con el procesador 4 veces más lento. Queda pendiente validar en **Safari con un iPhone físico** la fluidez, los gestos táctiles y las áreas seguras. Al girar la pantalla y plegar o expandir la ficha, verificá que no tape el plano y que se conserven la selección, el zoom y la posición en 2D y 3D.
 
 **Mobiliario modular, planos PDF y perímetro (PR #8, José Moro, 23/12/2026).** Se sumó después de cerrar la fase, sobre la misma colección de estanterías:
 

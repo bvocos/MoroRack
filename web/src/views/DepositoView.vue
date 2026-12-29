@@ -72,6 +72,7 @@ const seleccion = ref<string | null>(null)
 const plano = ref<InstanceType<typeof PlanoSvg> | null>(null)
 /** 2D o 3D sobre el mismo documento: cambiar no pierde cambios, historial ni selección. */
 const vista = ref<'2d' | '3d'>('2d')
+const camaraMovil = shallowRef<import('@/deposito/Vista3D.vue').CamaraMovil>()
 const claveMedidas = 'mororack.deposito.mostrarMedidas'
 const mostrarMedidas = ref(false)
 onMounted(() => {
@@ -134,7 +135,8 @@ const opcionesMoviles=ref(false)
 const inferiorAbierto=ref(false)
 const destinoBuscador=ref<HTMLElement|null>(null)
 const destinoCamaras=ref<HTMLElement|null>(null)
-watch([vista,seleccion,esCelular],()=>{opcionesMoviles.value=false;inferiorAbierto.value=false})
+watch([vista,seleccion,esCelular],()=>{opcionesMoviles.value=false})
+watch([seleccion,esCelular],()=>{inferiorAbierto.value=false})
 function cambiarPantalla() {
   opcionesMoviles.value=false
   completa.value=!completa.value
@@ -1459,7 +1461,7 @@ const rangoCodigos = (e: Estanteria) => {
 
       <div class="area" :class="{ conPanel: modo!=='normal' || (panelVisible && (editable || elegido)) }">
         <div class="lienzo">
-          <PlanoSvg
+          <PlanoSvg :compacta="esCelular"
             :tamano="tamano" :ancla="ancla" @iniciar-tamano="iniciarTamano" @cambiar-tamano="cambiarTamano" @terminar-tamano="terminarTamano"
             :ocupacion="coloresOcupacion" :conjunto="conjunto" :movimiento="movimiento" :nivel-visible="nivelActivo" :mostrar-medidas="mostrarMedidas"
             v-show="vista === '2d'" ref="plano" :documento="doc" :croquis="croquis" :seleccion="seleccion" :editable="editable && modo === 'normal'" :marcados="marcados"
@@ -1467,11 +1469,11 @@ const rangoCodigos = (e: Estanteria) => {
             @seleccionar="elegirPieza" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" @punto="marcarPunto"
             @elegir-vertice="verticeElegido = $event" @vertice-inicio="verticeInicio" @vertice="moverVertice" @vertice-fin="verticeFin" @agregar-vertice="agregarVertice"
           />
-          <Vista3D :compacta="esCelular" :busqueda-movil="destinoBuscador" :opciones-movil="destinoCamaras" :conjunto="conjunto" :fijos="fijos" @contexto="contextual" :ocupacion="coloresOcupacion" :movimiento="movimiento" :editable="editable && modo === 'normal'" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="elegirPieza">
+          <Vista3D v-model:camara-movil="camaraMovil" v-model:ficha-abierta="inferiorAbierto" :compacta="esCelular" :busqueda-movil="destinoBuscador" :opciones-movil="destinoCamaras" :conjunto="conjunto" :fijos="fijos" @contexto="contextual" :ocupacion="coloresOcupacion" :movimiento="movimiento" :editable="editable && modo === 'normal'" @arrastre-inicio="arrastreInicio" @arrastre="arrastre" @arrastre-fin="arrastreFin" v-if="vista === '3d'" :documento="doc" :seleccion="seleccion" @seleccionar="elegirPieza">
             <template #sin-webgl>
               <div class="sin-webgl">
                 <Message severity="warn" :closable="false">Este equipo no puede mostrar la vista 3D (no tiene WebGL). Te muestro el plano en 2D.</Message>
-                <PlanoSvg :ocupacion="coloresOcupacion" :documento="doc" :mostrar-medidas="mostrarMedidas" :croquis="croquis" :seleccion="seleccion" @seleccionar="elegirPieza" />
+                <PlanoSvg :compacta="esCelular" :ocupacion="coloresOcupacion" :documento="doc" :mostrar-medidas="mostrarMedidas" :croquis="croquis" :seleccion="seleccion" @seleccionar="elegirPieza" />
               </div>
             </template>
           </Vista3D>
@@ -1956,8 +1958,8 @@ const rangoCodigos = (e: Estanteria) => {
   padding:.35rem max(.4rem,env(safe-area-inset-right,0px)) max(.4rem,env(safe-area-inset-bottom,0px)) max(.4rem,env(safe-area-inset-left,0px));
 }
 .deposito.movil.completa{position:fixed;height:100vh;height:100dvh;padding-top:max(.35rem,env(safe-area-inset-top,0px))}
-.movil .area,.movil .area.conPanel{position:relative;display:block;flex:1;min-height:0}
-.movil .lienzo{height:100%;min-height:0}
+.movil .area,.movil .area.conPanel{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;gap:0}
+.movil .lienzo{height:auto;flex:1;min-height:0}
 .barra-movil{display:flex;align-items:center;gap:.25rem;min-width:0}
 .barra-movil .alternar{display:flex;flex:none;gap:.12rem}
 .barra-movil :deep(.p-button){height:40px;padding:.45rem}
@@ -1976,10 +1978,10 @@ const rangoCodigos = (e: Estanteria) => {
 .movil .acciones-encabezado{display:flex;flex-wrap:wrap;gap:.3rem}
 .movil .nota{font-size:.82rem;margin:0}
 .fondo-opciones{position:absolute;inset:0;z-index:5;background:#20332922;border:0}
-.movil .panel{position:absolute;inset:auto .5rem .5rem;background:white;max-height:38%;z-index:2;padding:0 .65rem .6rem;display:block;box-shadow:0 2px 10px #0002;border-radius:8px;border-left:4px solid #e8873a;overscroll-behavior:contain}
+.movil .panel{flex:none;min-height:0;background:white;max-height:max(42px,38%);overflow:auto;touch-action:pan-y;padding:0 .65rem .6rem;display:block;box-shadow:0 2px 10px #0002;border-radius:8px;border-left:4px solid #e8873a;overscroll-behavior:contain}
 .movil .panel h2,.movil .panel.plegado>:not(.tirador){display:none}
 .movil .panel.plegado{padding-bottom:0}
-.tirador{display:flex;justify-content:space-between;align-items:center;text-align:left;font:inherit;font-size:.9rem;font-weight:700;position:sticky;top:0;width:100%;min-height:42px;z-index:1}
+.tirador{touch-action:manipulation;display:flex;justify-content:space-between;align-items:center;text-align:left;font:inherit;font-size:.9rem;font-weight:700;position:sticky;top:0;width:100%;min-height:42px;z-index:1}
 .movil :deep(.ocupacion){max-height:34%;overflow:auto;overscroll-behavior:contain}
 @media(pointer:coarse){.barra-vista small:not(.pendiente){display:none}}
 </style>
