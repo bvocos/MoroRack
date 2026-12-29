@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test'
 import {sesionDe} from './entorno'
 import {IDS} from './plano'
+import {esGuardadoPlano} from './ayudas'
 
 test.use({storageState:sesionDe('encargado')})
 test('plantillas independientes del plano, edición, copia, inserción y baja',async({page})=>{
@@ -35,7 +36,7 @@ test('plantillas independientes del plano, edición, copia, inserción y baja',a
   await nueva.getByText('Eliminar',{exact:true}).click()
   await expect(catalogo.locator('article')).toHaveCount(1)
   await page.keyboard.press('Escape')
-  const respuesta=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/api/deposito'))
+  const respuesta=page.waitForResponse(esGuardadoPlano)
   await boton('Guardar').click()
   expect((await respuesta).ok()).toBeTruthy()
   await page.reload()

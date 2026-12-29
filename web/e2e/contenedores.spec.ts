@@ -1,7 +1,7 @@
 ﻿import { expect,test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { IDS } from './plano'
-import { guardarPorApi,idUbicacion,saldo } from './ayudas'
+import { esGuardadoPlano,guardarPorApi,idUbicacion,saldo } from './ayudas'
 
 test.use({storageState:sesionDe('encargado')})
 test('contenedor removible con saldo, traslado, búsqueda 3D, etiqueta y retiro',async({page})=>{
@@ -15,7 +15,7 @@ test('contenedor removible con saldo, traslado, búsqueda 3D, etiqueta y retiro'
     await page.locator('.moviles summary').click()
   }
   async function guardar(){
-    const respuesta=page.waitForResponse(r=>r.url().endsWith('/api/deposito')&&r.request().method()==='PUT')
+    const respuesta=page.waitForResponse(esGuardadoPlano)
     await boton('Guardar').click()
     const r=await respuesta
     expect(r.status(),await r.text()).toBe(200)

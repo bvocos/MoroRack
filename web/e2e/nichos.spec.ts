@@ -1,6 +1,7 @@
 ﻿import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { IDS } from './plano'
+import { esGuardadoPlano } from './ayudas'
 
 test.use({storageState:sesionDe('encargado')})
 test('nichos personalizados, recarga y controles de cámara',async({page})=>{
@@ -13,7 +14,7 @@ test('nichos personalizados, recarga y controles de cámara',async({page})=>{
     await page.locator('[data-id="'+IDS.modular+'"]').click()
   }
   async function guardar(){
-    const resultado=()=>page.waitForResponse(r=>r.url().endsWith('/api/deposito') && r.request().method()==='PUT')
+    const resultado=()=>page.waitForResponse(esGuardadoPlano)
     const r=resultado()
     await boton('Guardar').click()
     const estado=(await r).status()
