@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   mostrarMedidas?: boolean
   croquis?: Croquis | null
   seleccion?: string | null
+  compacta?: boolean
   editable?: boolean
   /** Piezas con algún aviso: se marcan en rojo. */
   marcados?: string[]
@@ -103,7 +104,9 @@ const pixelEtiqueta = computed(() => {
   return caja ? Math.max(vista.w / caja.width, vista.h / caja.height) : trazo.value
 })
 
+let vistaManual = false
 function encuadrar() {
+  vistaManual = false
   const { ancho, largo } = plano.value
   const margen = Math.max(ancho, largo) * 0.06 + 0.5
   const caja = svg.value?.getBoundingClientRect()
@@ -121,6 +124,7 @@ function centro(): Punto {
 
 /** Lleva la vista hasta una pieza, sin cambiar el acercamiento si ya entra. */
 function mostrar(p: Punto) {
+  vistaManual = true
   Object.assign(vista, { x: p.x - vista.w / 2, y: p.y - vista.h / 2 })
 }
 
@@ -134,8 +138,16 @@ onMounted(()=>{
     if(!entrada) return
     const {width,height}=entrada.contentRect
     if(!width||!height) return
+    const previa = pantalla.value
     pantalla.value = { width, height }
-    if(Math.abs(width/height-anterior)>.02 && !gesto) encuadrar()
+    if (props.compacta && previa && vistaManual) {
+      // Mantener el centro en metros y la escala del gesto al cambiar el área útil.
+      const foco = centro()
+      const pixel = Math.max(vista.w / previa.width, vista.h / previa.height)
+      vista.w = width * pixel
+      vista.h = height * pixel
+      mostrar(foco)
+    } else if (!gesto && (props.compacta || Math.abs(width/height-anterior)>.02)) encuadrar()
     anterior=width/height
   })
   observador.observe(svg.value)
@@ -151,6 +163,7 @@ function aMetros(e: { clientX: number; clientY: number }): Punto {
 }
 
 function acercar(factor: number, foco: Punto) {
+  vistaManual = true
   const w = Math.min(Math.max(vista.w * factor, 1), 2000)
   const real = w / vista.w
   Object.assign(vista, { x: foco.x - (foco.x - vista.x) * real, y: foco.y - (foco.y - vista.y) * real, w, h: vista.h * real })
@@ -263,6 +276,7 @@ function mover(e: PointerEvent) {
     const escala = vista.w / (svg.value?.clientWidth || 1)
     const [dx, dy] = [e.clientX - gesto.inicio.x, e.clientY - gesto.inicio.y]
     gesto.recorrido = Math.max(gesto.recorrido, Math.hypot(dx, dy))
+    if (gesto.recorrido >= 6) vistaManual = true
     Object.assign(vista, { x: gesto.vista.x - dx * escala, y: gesto.vista.y - dy * escala })
   }
 }
