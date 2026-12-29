@@ -98,6 +98,47 @@ public sealed class StockTests : IAsyncLifetime
         Assert.Equal(2m, await Api.Features.Stock.Saldos.De(db, lugares[b], articulos["PELOTAS"], default));
     }
 
+    /// <summary>
+    /// Las zonas son de su planta, como los sectores y las estanterías: otra planta no muestra las de planta baja, y guardar
+    /// lo que se leyó (como hace el editor) no choca con «El elemento ya pertenece a otra planta».
+    /// </summary>
+    [Fact]
+    public async Task Las_zonas_de_planta_baja_no_aparecen_en_otra_planta_y_se_guarda_sin_error()
+    {
+        if (!datos.Disponible) return;
+        var baja = await admin.GetFromJsonAsync<JsonElement>("/api/deposito");
+        var zonasBaja = baja.GetProperty("zonas").EnumerateArray().Select(z => z.GetProperty("id").GetGuid()).ToList();
+        Assert.Contains(Zona, zonasBaja);
+
+        var alta = await admin.PostAsJsonAsync("/api/deposito/plantas", new { nombre = "Entrepiso", establecimiento = "Principal", orden = 1, elevacion = 4 });
+        alta.EnsureSuccessStatusCode();
+        var url = $"/api/deposito?plantaId={(await alta.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid()}";
+        var piso = await admin.GetFromJsonAsync<JsonElement>(url);
+        Assert.Empty(piso.GetProperty("zonas").EnumerateArray());
+
+        // Lo que se leyó vuelve tal cual, dos veces: sin plano todavía y con el plano ya guardado.
+        for (var vuelta = 0; vuelta < 2; vuelta++)
+        {
+            var plano = piso.GetProperty("plano");
+            var respuesta = await admin.PutAsJsonAsync(url, new
+            {
+                version = piso.GetProperty("version").GetInt32(),
+                plano = plano.ValueKind == JsonValueKind.Null ? Plano() : (object)plano,
+                sectores = piso.GetProperty("sectores"),
+                estanterias = piso.GetProperty("estanterias"),
+                zonas = piso.GetProperty("zonas"),
+            });
+            Assert.True(respuesta.IsSuccessStatusCode, await respuesta.Content.ReadAsStringAsync());
+            piso = await admin.GetFromJsonAsync<JsonElement>(url);
+            Assert.Empty(piso.GetProperty("zonas").EnumerateArray());
+        }
+
+        // Planta baja no cambió: las mismas zonas, la misma versión.
+        var despues = await admin.GetFromJsonAsync<JsonElement>("/api/deposito");
+        Assert.Equal(zonasBaja, despues.GetProperty("zonas").EnumerateArray().Select(z => z.GetProperty("id").GetGuid()).ToList());
+        Assert.Equal(version, despues.GetProperty("version").GetInt32());
+    }
+
     private static object Pieza(Guid id, int numero, int niveles, int posiciones, object? mueble, int pasillo = 1, bool conSector = true) => new
     {
         id,
