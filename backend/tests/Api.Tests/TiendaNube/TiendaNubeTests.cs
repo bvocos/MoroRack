@@ -741,6 +741,7 @@ public sealed class TiendaNubeTests : IAsyncLifetime
 
         tn.Pedidos[1001]["status"] = "cancelled";
         tn.Pedidos[1001]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
+        tn.Pedidos[1001]["shipping_status"] = "unshipped";
         tn.Pedidos[1002]["shipping_status"] = "shipped";
         tn.Pedidos[1002]["updated_at"] = ServidorTiendaNubeFalso.Fecha(DateTimeOffset.UtcNow);
         await Leer();
@@ -1212,19 +1213,95 @@ public sealed class TiendaNubeTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Despachado_en_Tienda_Nube_con_una_linea_sin_emparejar_no_se_cierra_a_ciegas()
+    public async Task Despachado_con_una_linea_sin_emparejar_cuyo_codigo_no_tiene_stock_ubicado_se_cierra_solo()
     {
         if (!datos.Disponible) return;
-        // BP1027 no tiene stock ubicado, pero la otra línea no se sabe qué producto es: la decide una persona.
-        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ZZZ-NADA", "Regalo sin código", 1)]);
+        // ZZZ-NADA no es ningún artículo de Dux, y BP1027 no tiene stock ubicado: no hay nada que descontar.
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "ZZZ-NADA", "Regalo con código", 1)]);
         await Activar();
         await Leer();
+        Cambiar(1002, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 2);
+        Assert.Equal(("Despachado", false), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
+        Assert.Equal(0, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task Despachado_con_una_linea_sin_emparejar_cuyo_codigo_tiene_stock_ubicado_lo_decide_una_persona()
+    {
+        if (!datos.Disponible) return;
+        // JO002 sin variante no se empareja sola (tiene tres talles), y uno de sus talles tiene stock ubicado.
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, "JO002", "Zapatilla sin talle", 1)]);
+        await Activar();
+        await Leer();
+        Assert.Null(await EnBase(db => db.LineasPedido.Where(l => l.Sku == "JO002").Select(l => l.ArticuloId).SingleAsync()));
+        await Guardar("P01-E01-N01", "JO002-42", 1);
         Cambiar(1002, "shipped");
         await Leer();
         var p = await PedidoPorNumero(admin, 2);
         Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
         Assert.Equal(0, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.CerradoSolo)));
         Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task Despachado_con_una_linea_sin_SKU_lo_decide_una_persona()
+    {
+        if (!datos.Disponible) return;
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1), ServidorTiendaNubeFalso.Producto(2, null, "Regalo sin código", 1)]);
+        await Activar();
+        await Leer();
+        Cambiar(1002, "shipped");
+        await Leer();
+        var p = await PedidoPorNumero(admin, 2);
+        Assert.Equal(("Despachado", true), (p.GetProperty("estado").GetString(), p.GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(1, await EnBase(db => db.RegistrosAuditoria.CountAsync(r => r.Accion == ImportadorPedidos.FaltaRegistrar)));
+    }
+
+    [Fact]
+    public async Task El_pedido_que_vuelve_por_el_margen_sin_cambios_no_cuenta_como_actualizado_pero_se_recalcula()
+    {
+        if (!datos.Disponible) return;
+        // Modificado hace un minuto: la revisión siguiente lo vuelve a traer por el margen de 10 minutos.
+        PedidoSimple(1001, DateTimeOffset.UtcNow.AddMinutes(-1), productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        await Activar();
+        await Leer();
+        // Tienda Nube no lo modificó, pero el margen lo trae otra vez: no es «actualizado».
+        var otra = await Leer();
+        Assert.Equal((1, 0, 0), (otra!.Leidos, otra.Nuevos, otra.Actualizados));
+        // Lo mismo, pero quedó trabado («falta registrar» con un envío sin despachar): se recalcula, se destraba y sí cuenta.
+        await EnBase(db => db.Pedidos.ExecuteUpdateAsync(s => s.SetProperty(p => p.SalioSinRegistrar, true)));
+        var destrabado = await Leer();
+        Assert.Equal(1, destrabado!.Actualizados);
+        Assert.False((await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean());
+    }
+
+    [Fact]
+    public async Task La_relectura_destraba_sin_que_Tienda_Nube_los_modifique_y_resume_que_paso_con_cada_uno()
+    {
+        if (!datos.Disponible) return;
+        // 1: trabado por «embalado». 2: despachado en Tienda Nube sin stock ubicado. 3: despachado con stock, ya marcado de antes.
+        PedidoSimple(1001, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1027", "Paleta", 1)]);
+        PedidoSimple(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "BP1028", "Paleta 2", 1)]);
+        PedidoSimple(1003, Ayer, productos: [ServidorTiendaNubeFalso.Producto(1, "CESPED", "Césped", 1)]);
+        await Activar();
+        await Leer();
+        await Guardar("P01-E01-N01", "CESPED", 2);
+        Cambiar(1003, "shipped");
+        await Leer();
+        Assert.True((await PedidoPorNumero(admin, 3)).GetProperty("salioSinRegistrar").GetBoolean());
+        // Sin tocar la fecha de modificación de Tienda Nube: el 1 queda trabado como antes y el 2 figura despachado allá.
+        tn.Pedidos[1002]["shipping_status"] = "shipped";
+        await EnBase(db => db.Pedidos.Where(p => p.Numero == 1).ExecuteUpdateAsync(s => s.SetProperty(p => p.SalioSinRegistrar, true)));
+
+        await using var alcance = api.Services.CreateAsyncScope();
+        var resumen = await alcance.ServiceProvider.GetRequiredService<LecturaTiendaNube>().Releer(CancellationToken.None);
+        Assert.Equal(new ResumenRelectura(3, CerradosSolos: 1, PorRegistrar: 1, PorPreparar: 1), resumen);
+        Assert.Equal(("PorPreparar", false), ((await PedidoPorNumero(admin, 1)).GetProperty("estado").GetString(), (await PedidoPorNumero(admin, 1)).GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.Equal(("Despachado", false), ((await PedidoPorNumero(admin, 2)).GetProperty("estado").GetString(), (await PedidoPorNumero(admin, 2)).GetProperty("salioSinRegistrar").GetBoolean()));
+        Assert.True((await PedidoPorNumero(admin, 3)).GetProperty("salioSinRegistrar").GetBoolean());
     }
 
     [Fact]
@@ -1638,4 +1715,111 @@ public sealed class TiendaNubeTests : IAsyncLifetime
         r = await admin.PostAsync("/api/tiendanube/diagnostico", null);
         Assert.DoesNotContain("<script>", await Titulo(r));
     }
+
+    // ——— Fotos ———
+
+    private static JsonObject ProductoConFotos(long id, (long Id, string Src, int Posicion)[] imagenes, params (long Id, long? Imagen)[] variantes) => new()
+    {
+        ["id"] = id,
+        ["images"] = new JsonArray(imagenes.Select(i => (JsonNode)new JsonObject { ["id"] = i.Id, ["product_id"] = id, ["src"] = i.Src, ["position"] = i.Posicion }).ToArray()),
+        ["variants"] = new JsonArray(variantes.Select(v => (JsonNode)new JsonObject { ["id"] = v.Id, ["product_id"] = id, ["image_id"] = v.Imagen }).ToArray()),
+    };
+
+    private async Task<Dictionary<string, string>> FotosDelPedido(long numero)
+    {
+        var p = await PedidoPorNumero(admin, numero);
+        var fotos = await admin.GetFromJsonAsync<Dictionary<Guid, string>>($"/api/fotos/pedido/{p.GetProperty("id").GetGuid()}");
+        return p.GetProperty("lineas").EnumerateArray().Where(l => fotos!.ContainsKey(l.GetProperty("id").GetGuid()))
+            .ToDictionary(l => l.GetProperty("sku").GetString()!, l => fotos![l.GetProperty("id").GetGuid()]);
+    }
+
+    private async Task<string?> FotoDe(string articulo) =>
+        (await admin.GetFromJsonAsync<JsonElement>($"/api/fotos/articulo/{articulos[articulo]}")).GetProperty("url").GetString();
+
+    private List<PedidoTn> ConsultasDeFotos() { lock (tn.Recibidos) return tn.Recibidos.Where(x => x.Ruta.EndsWith("/products") && x.Consulta.ContainsKey("ids")).ToList(); }
+
+    private Task Envejecer() => EnBase(db => db.FotosTiendaNube.ExecuteUpdateAsync(s => s.SetProperty(f => f.ActualizadaEn, DateTimeOffset.UtcNow.AddDays(-2))));
+
+    [Fact]
+    public async Task La_foto_es_la_de_la_variante_o_la_del_producto_y_se_actualiza_una_vez_por_dia()
+    {
+        if (!datos.Disponible) return;
+        tn.Productos[10] = ProductoConFotos(10, [(1, "https://cdn.prueba/p10-principal.jpg", 1), (2, "https://cdn.prueba/p10-blanco.jpg", 2)], (5001, 2), (5009, null));
+        tn.Productos[20] = ProductoConFotos(20, [(3, "https://cdn.prueba/p20.jpg", 1)], (5002, null));
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        await Leer();
+
+        Assert.Equal(new Dictionary<string, string> { ["JO002"] = "https://cdn.prueba/p10-blanco.jpg", ["BP1027"] = "https://cdn.prueba/p20.jpg" }, await FotosDelPedido(1));
+        var consulta = Assert.Single(ConsultasDeFotos());
+        Assert.Equal("10,20", consulta.Consulta["ids"]);
+        Assert.Equal("id,images,variants", consulta.Consulta["fields"]);
+        // Sólo se guarda la dirección: la variante sin foto propia lleva la principal.
+        Assert.Equal("https://cdn.prueba/p10-principal.jpg", await EnBase(db => db.FotosTiendaNube.Where(f => f.IdVariante == 5009).Select(f => f.Url).SingleAsync()));
+        Assert.Equal("https://cdn.prueba/p10-blanco.jpg", await FotoDe("JO002-41.5"));
+        Assert.Equal("https://cdn.prueba/p20.jpg", await FotoDe("BP1027"));
+        Assert.Null(await FotoDe("BP1028"));
+
+        // Dentro del día no se vuelve a consultar.
+        await Leer();
+        Assert.Single(ConsultasDeFotos());
+
+        // Pasado el día, sí: cambió la foto y otro producto ya no está en Tienda Nube.
+        tn.Productos[10]["images"]![1]!["src"] = "https://cdn.prueba/p10-blanco-nueva.jpg";
+        tn.Productos.Remove(20);
+        await Envejecer();
+        await Leer();
+        Assert.Equal(2, ConsultasDeFotos().Count);
+        Assert.Equal(new Dictionary<string, string> { ["JO002"] = "https://cdn.prueba/p10-blanco-nueva.jpg" }, await FotosDelPedido(1));
+        Assert.Null(await FotoDe("BP1027"));
+    }
+
+    [Fact]
+    public async Task Sin_foto_si_el_emparejado_es_dudoso()
+    {
+        if (!datos.Disponible) return;
+        tn.Productos[10] = ProductoConFotos(10, [(1, "https://cdn.prueba/p10.jpg", 1)], (5001, null));
+        tn.Productos[20] = ProductoConFotos(20, [(3, "https://cdn.prueba/p20.jpg", 1)], (5002, null));
+        tn.Productos[30] = ProductoConFotos(30, [(4, "https://cdn.prueba/p30-otra-paleta.jpg", 1)], (5003, null));
+        PedidoSimple(1001, Ayer);
+        // Otro producto de Tienda Nube, con otra foto, que también da con BP1027.
+        tn.Pedido(1002, Ayer, productos: [ServidorTiendaNubeFalso.Producto(3, "BP1027", "Paleta otra", 1, variante: 5003)]);
+        await Activar();
+        await Leer();
+
+        Assert.Equal("https://cdn.prueba/p30-otra-paleta.jpg", (await FotosDelPedido(2))["BP1027"]);
+        Assert.Null(await FotoDe("BP1027"));
+        Assert.Equal("https://cdn.prueba/p10.jpg", await FotoDe("JO002-41.5"));
+
+        // Si la misma variante de Tienda Nube quedó elegida para otro artículo, tampoco.
+        await EnBase(async db =>
+        {
+            db.EleccionesVariante.Add(new EleccionVariante { IdVariante = 5001, ArticuloId = articulos["JO002-42"], Usuario = "admin", FechaHora = DateTimeOffset.UtcNow });
+            return await db.SaveChangesAsync();
+        });
+        Assert.Null(await FotoDe("JO002-41.5"));
+    }
+
+    [Fact]
+    public async Task Si_Tienda_Nube_falla_con_las_fotos_la_lectura_de_pedidos_sigue()
+    {
+        if (!datos.Disponible) return;
+        tn.Productos[10] = ProductoConFotos(10, [(1, "https://cdn.prueba/p10.jpg", 1)], (5001, null));
+        tn.Fallar(p => p.Ruta.EndsWith("/products") && p.Consulta.ContainsKey("ids"), () => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable), veces: 20);
+        PedidoSimple(1001, Ayer);
+        await Activar();
+        var resumen = await Leer();
+        Assert.Equal(1, resumen!.Nuevos);
+        Assert.Empty(await FotosDelPedido(1));
+        Assert.Equal(0, await EnBase(db => db.FotosTiendaNube.CountAsync()));
+    }
+
+    [Theory]
+    [InlineData("https://cdn.prueba/a.jpg", "https://cdn.prueba/a.jpg")]
+    [InlineData("//cdn.prueba/a.jpg", "https://cdn.prueba/a.jpg")]
+    [InlineData("javascript:alert(1)", null)]
+    [InlineData("data:image/png;base64,AAAA", null)]
+    [InlineData("a.jpg", null)]
+    [InlineData("", null)]
+    public void Solo_se_aceptan_direcciones_http_o_https(string src, string? esperada) => Assert.Equal(esperada, FotosTiendaNube.Valida(src));
 }

@@ -12,6 +12,16 @@ export const ESTADOS: { valor: EstadoPedido; texto: string }[] = [
   { valor: 'Despachado', texto: 'Despachado' },
 ]
 
+/**
+ * Cómo se nombra una línea del pedido: el nombre de Tienda Nube y la variante, salvo que el nombre ya la diga
+ * («Zapatilla (41,5, Blanco)»). El SKU no se muestra.
+ */
+export function nombreLinea(l: { nombre: string; variante?: string | null }): string {
+  if (!l.variante) return l.nombre
+  const valores = l.variante.split('/').map((v) => v.trim()).filter(Boolean)
+  return valores.every((v) => l.nombre.includes(v)) ? l.nombre : `${l.nombre} (${l.variante})`
+}
+
 export const textoEstado = (e: EstadoPedido) => ESTADOS.find(x => x.valor === e)?.texto ?? e
 
 export interface ZonaDespacho {id:string;codigo:string;nombre:string}
@@ -194,7 +204,7 @@ export function paradasDelPedido(p: DetallePedido, planta?:string): Parada[] {
 export function recorrido(pedidos:DetallePedido[], planta?:string) {
   const paradas=pedidos.flatMap(p=>p.lineas.flatMap(l=>l.ubicaciones
     .filter(u=>l.falta>0 && (u.reservado??0)>0 && (!planta || u.ubicacion.plantaId===planta))
-    .map(u=>({pedido:p.id,numero:p.numero,linea:l.id,producto:[l.articulo?.codigo,l.articulo?.talle,l.articulo?.color].filter(Boolean).join(' · '), ...u}))))
+    .map(u=>({pedido:p.id,numero:p.numero,linea:l.id,producto:nombreLinea(l), ...u}))))
   const orden:typeof paradas=[]
   let x=0,y=0
   while(paradas.length) {

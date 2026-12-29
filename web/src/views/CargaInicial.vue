@@ -6,7 +6,7 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import SelectButton from 'primevue/selectbutton'
 import { http, mensajeError } from '@/shared/api/httpClient'
-import { leerCantidad, textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal } from '@/stock'
+import { barrasMasChico, distintivos, leerCantidad, nombreCompleto, textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal } from '@/stock'
 
 /**
  * La carga inicial: lo que falta ubicar según Dux, buscar un producto sin la pistola y guardar «todo lo que falta» de una
@@ -33,12 +33,16 @@ const hastaNumero = computed(() => { const n = leerCantidad(hasta.value); return
 const pagina = ref(1)
 const porPagina = 20
 const filas = ref<Fila[]>([])
+/** Si dos se ven iguales (sin código de barras), la marca o la categoría los distingue. */
+const extra = computed(() => distintivos(filas.value.map((f) => f.articulo)))
 const total = ref(0)
 const avance = ref<Avance | null>(null)
 const cargando = ref(false)
 const error = ref<string | null>(null)
 /** Los elegidos para «Local», también los de otras páginas o filtros: se guarda lo necesario para mostrarlos. */
-interface Elegido { id: string; codigo: string; nombre: string; variante: string }
+/** `codigo` no se muestra: queda para las pruebas (data-codigo). */
+interface Elegido { id: string; codigo: string; nombre: string; variante: string; barras: string | null; visible: string }
+const elegido = (a: ArticuloStock): Elegido => ({ id: a.id, codigo: a.codigo, nombre: a.nombre, variante: variante(a), barras: barrasMasChico(a.codigosBarra), visible: nombreCompleto(a) })
 const elegidos = ref<Map<string, Elegido>>(new Map())
 /** Antes de marcar se revisa la lista completa de elegidos. */
 const revisando = ref(false)
@@ -101,7 +105,7 @@ watch(hastaNumero, () => { pagina.value = 1; void cargar() })
 /** Elige de una vez los de la página que se ve (por ejemplo, los que tienen pocas unidades), para revisarlos y marcarlos. */
 function elegirPagina() {
   const m = new Map(elegidos.value)
-  for (const f of filas.value) m.set(f.articulo.id, { id: f.articulo.id, codigo: f.articulo.codigo, nombre: f.articulo.nombre, variante: variante(f.articulo) })
+  for (const f of filas.value) m.set(f.articulo.id, elegido(f.articulo))
   elegidos.value = m
 }
 
@@ -119,7 +123,7 @@ function guardarOtra(f: Fila) {
 
 function elegir(a: ArticuloStock, si: boolean) {
   const m = new Map(elegidos.value)
-  if (si) m.set(a.id, { id: a.id, codigo: a.codigo, nombre: a.nombre, variante: variante(a) })
+  if (si) m.set(a.id, elegido(a))
   else m.delete(a.id)
   elegidos.value = m
   if (!m.size) revisando.value = false
@@ -199,7 +203,7 @@ async function sugerir() {
 /** Los sugeridos pasan a elegidos y se abre la revisión: nada se marca sin que una persona lo confirme. */
 function elegirSugeridos() {
   const m = new Map(elegidos.value)
-  for (const f of sugeridos.value?.filas ?? []) m.set(f.articulo.id, { id: f.articulo.id, codigo: f.articulo.codigo, nombre: f.articulo.nombre, variante: variante(f.articulo) })
+  for (const f of sugeridos.value?.filas ?? []) m.set(f.articulo.id, elegido(f.articulo))
   elegidos.value = m
   sugeridos.value = null
   revisando.value = m.size > 0
@@ -222,12 +226,12 @@ onMounted(() => { void cargar(); void cargarAvance() })
     <div class="controles">
       <SelectButton v-model="pestana" :options="[{ v: 'faltan', t: 'Falta ubicar' }, { v: 'buscar', t: 'Buscar' }, { v: 'marcados', t: 'Marcados' }]" option-label="t" option-value="v" :allow-empty="false" aria-label="Qué ver" />
       <SelectButton v-if="pestana === 'marcados'" v-model="marca" :options="[{ v: 'local', t: 'Local' }, { v: 'noSeGuarda', t: 'No se guarda' }]" option-label="t" option-value="v" :allow-empty="false" aria-label="Qué marca" data-prueba="que-marca" />
-      <InputText :id="pestana === 'buscar' ? 'c-buscar' : 'c-filtro'" v-model="filtro" :placeholder="pestana === 'buscar' ? 'Nombre, SKU, talle o color' : 'Filtrar por nombre, SKU, talle o color'"
+      <InputText :id="pestana === 'buscar' ? 'c-buscar' : 'c-filtro'" v-model="filtro" :placeholder="pestana === 'buscar' ? 'Nombre, código de barras, talle o color' : 'Filtrar por nombre, código de barras, talle o color'"
         autocomplete="off" class="filtro" :aria-label="pestana === 'buscar' ? 'Buscar un producto' : pestana === 'marcados' ? 'Filtrar los marcados' : 'Filtrar lo que falta ubicar'" />
       <select v-if="pestana === 'faltan'" v-model="orden" class="p-inputtext orden" aria-label="Orden">
         <option value="falta">Lo que más falta primero</option>
         <option value="nombre">Por nombre</option>
-        <option value="codigo">Por SKU</option>
+        <option value="codigo">Por modelo</option>
       </select>
       <label v-if="pestana === 'faltan'" class="hasta">Hasta <InputText v-model="hasta" inputmode="decimal" autocomplete="off" class="cantidad" placeholder="todas" aria-label="Hasta cuántas unidades por ubicar" data-prueba="hasta" /> unidades</label>
       <Button v-if="puedeMarcar && pestana === 'faltan' && hastaNumero && filas.length" :label="`Elegir los ${filas.length} de la página`" icon="pi pi-check-square" severity="secondary" text data-prueba="elegir-pagina" @click="elegirPagina" />
@@ -250,7 +254,7 @@ onMounted(() => { void cargar(); void cargarAvance() })
         <p>Por el nombre (envío, servicio, flete) pueden no ser mercadería del depósito. No se marca nada solo: elegilos y revisalos antes de marcar.</p>
         <ul>
           <li v-for="f in sugeridos.filas" :key="f.articulo.id" data-prueba="sugerido" :data-codigo="f.articulo.codigo">
-            <span><strong>{{ f.articulo.nombre }}</strong> <small>{{ [f.articulo.codigo, variante(f.articulo)].filter(Boolean).join(' · ') }}</small></span>
+            <span><strong>{{ f.articulo.nombre }}</strong> <small>{{ [variante(f.articulo), barrasMasChico(f.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small></span>
           </li>
         </ul>
         <small v-if="sugeridos.total > sugeridos.filas.length">Se muestran {{ sugeridos.filas.length }} de {{ verCantidad(sugeridos.total) }}.</small>
@@ -270,9 +274,9 @@ onMounted(() => { void cargar(); void cargarAvance() })
       <p>Salen de lo que falta ubicar. <b>Local</b>: están en el local, no se ubican en el depósito.<template v-if="puedeConfigurar">{{ ' ' }}<b>No se guarda</b>: no son mercadería del depósito (envíos, servicios, fletes).</template> Sacá los que no correspondan.</p>
       <ul>
         <li v-for="e in elegidos.values()" :key="e.id" data-prueba="elegido" :data-codigo="e.codigo">
-          <span><strong>{{ e.nombre }}</strong> <small>{{ [e.codigo, e.variante].filter(Boolean).join(' · ') }}</small>
+          <span><strong>{{ e.nombre }}</strong> <small>{{ [e.variante, e.barras].filter(Boolean).join(' · ') }}</small>
             <small v-if="!aLaVista.has(e.id)" class="oculto">(no está a la vista)</small></span>
-          <Button label="Sacar" icon="pi pi-times" severity="secondary" text :aria-label="`Sacar ${e.codigo}`" @click="sacar(e.id)" />
+          <Button label="Sacar" icon="pi pi-times" severity="secondary" text :aria-label="`Sacar ${e.visible}`" @click="sacar(e.id)" />
         </li>
       </ul>
       <div class="botones">
@@ -297,7 +301,7 @@ onMounted(() => { void cargar(); void cargarAvance() })
           @update:model-value="elegirParaDesmarcar(f.articulo.id, $event)" />
         <div class="producto">
           <strong>{{ f.articulo.nombre }}</strong>
-          <small>{{ [f.articulo.codigo, variante(f.articulo)].filter(Boolean).join(' · ') }}</small>
+          <small>{{ [variante(f.articulo), barrasMasChico(f.articulo.codigosBarra), extra.get(f.articulo.id)].filter(Boolean).join(' · ') }}</small>
           <small class="numeros">
             Dux: {{ f.articulo.stockDux === null ? 'sin dato' : verCantidad(f.articulo.stockDux) }}
             · Ubicado: {{ verCantidad(f.ubicado) }}

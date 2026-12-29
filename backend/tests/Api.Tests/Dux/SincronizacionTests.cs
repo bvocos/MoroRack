@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Api.Features.Productos.Dux;
+using Api.Shared.Database;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -270,5 +271,29 @@ public sealed class SincronizacionTests : IAsyncLifetime
         foreach (var ruta in new[] { "/api/dux", "/api/dux/depositos" })
             Assert.Equal(HttpStatusCode.Forbidden, (await encargado.GetAsync(ruta)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await encargado.PutAsJsonAsync("/api/dux/token", new { token = ServidorDuxFalso.TokenDePrueba })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sin_codigo_de_barras_se_filtra_y_se_cuentan_los_que_tienen_stock()
+    {
+        if (!datos.Disponible) return;
+        dux.Items.Add(ServidorDuxFalso.Item("CON-B", 100, 3, "Con barras", codigosBarra: ["7792222222222"]));
+        dux.Items.Add(ServidorDuxFalso.Item("SIN-B", 100, 2, "Sin barras"));
+        dux.Items.Add(ServidorDuxFalso.Item("SIN-0", 100, 0, "Sin barras ni stock"));
+        await Conectar();
+        var todos = await admin.GetFromJsonAsync<JsonElement>("/api/productos?conStock=false&sinBarras=true");
+        Assert.Equal(["SIN-B", "SIN-0"], todos.GetProperty("articulos").EnumerateArray().Select(a => a.GetProperty("codigo").GetString()).Order().Reverse());
+        Assert.Equal(1, todos.GetProperty("sinBarrasConStock").GetInt32());
+        Assert.Equal([("SIN-B", null, 2m)], await Buscar("conStock=true&sinBarras=true"));
+        // El código de Dux se sigue pudiendo buscar, aunque no se muestre.
+        Assert.Equal([("CON-B", null, 3m)], await Buscar("buscar=CON-B"));
+    }
+
+    [Fact]
+    public void El_nombre_visible_no_lleva_el_codigo_de_Dux_y_si_el_codigo_de_barras_mas_chico()
+    {
+        var a = new Articulo { Codigo = "JO002", Nombre = "Zapatilla Joma", Talle = "42", Color = "Blanco", CodigosBarra = ["7790000000017", "12345", "99999"] };
+        Assert.Equal("Zapatilla Joma 42 Blanco · 12345", a.Visible());
+        Assert.Equal("Grip", new Articulo { Codigo = "GR-1", Nombre = "Grip" }.Visible());
     }
 }

@@ -124,7 +124,7 @@ function detalleEvento(texto:string){
         <summary>Programar jornada</summary>
         <form @submit.prevent="crear">
           <select v-model="criterio" aria-label="Alcance">
-            <option v-for="k in ['Sector','Mobiliario','Ubicación','Marca','Categoría','SKU']" :key="k">{{k}}</option>
+            <option v-for="k in ['Sector','Mobiliario','Ubicación','Marca','Categoría','SKU']" :key="k" :value="k">{{k==='SKU'?'Modelo':k}}</option>
           </select>
           <select v-if="fisicos" v-model="valor" required aria-label="Selección">
             <option value="">Elegí {{criterio}}</option>
@@ -134,7 +134,7 @@ function detalleEvento(texto:string){
             <option value="">Elegí {{criterio}}</option>
             <option v-for="g in grupos" :key="g">{{g}}</option>
           </select>
-          <input v-else v-model.trim="valor" :placeholder="'Código de '+criterio" required/>
+          <input v-else v-model.trim="valor" :placeholder="criterio==='SKU'?'Modelo':'Código de '+criterio" required/>
           <select v-model="operario" required aria-label="Operario de conteo">
             <option value="">Asignar a…</option>
             <option v-for="(nombre,id) in gestion.operarios" :key="id" :value="id">{{nombre}}</option>

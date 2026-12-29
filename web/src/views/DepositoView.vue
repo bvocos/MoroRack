@@ -1147,9 +1147,9 @@ const reimprimir = ref<{ anterior: string; nuevo: string | null }[] | null>(null
 /** Ubicaciones con mercadería: las que cambian de código (se avisa) y las que quedarían inactivas (no se guarda). */
 interface ConStock { codigo: string; nuevo: string | null; articulo: string; nombre: string; talle: string | null; color: string | null; cantidad: number }
 const conStock = ref<ConStock[]>([])
-const fijasPerdidas = ref<{ codigo: string; talle: string | null; color: string | null; ubicacion: string }[]>([])
+const fijasPerdidas = ref<{ nombre: string; talle: string | null; color: string | null; ubicacion: string }[]>([])
 const bloqueoStock = ref<ConStock[] | null>(null)
-const verArticulo = (s: { articulo?: string; codigo?: string; talle: string | null; color: string | null }) => [s.articulo ?? s.codigo, s.talle, s.color].filter(Boolean).join(' ')
+const verArticulo = (s: { nombre: string; talle: string | null; color: string | null }) => [s.nombre, s.talle, s.color].filter(Boolean).join(' ')
 async function guardar(confirmarReimpresion = false) {
   if (tramosInvalidos.value || !doc.value || bloqueos.value.length || pendienteUtil.value || guardando.value) return
   for (const e of doc.value.estanterias) {
@@ -1853,7 +1853,7 @@ const rangoCodigos = (e: Estanteria) => {
       <p>El plano no se guardó: estas ubicaciones quedarían inactivas y tienen stock. Movelo a otra ubicación desde Stock y volvé a guardar.</p>
       <table class="bloqueo">
         <thead><tr><th>Ubicación</th><th>Artículo</th><th>Cantidad</th></tr></thead>
-        <tbody><tr v-for="(s, i) in bloqueoStock" :key="i"><td><code>{{ s.codigo }}</code></td><td>{{ verArticulo(s) }} <small>{{ s.nombre }}</small></td><td class="num">{{ s.cantidad.toLocaleString('es-AR') }}</td></tr></tbody>
+        <tbody><tr v-for="(s, i) in bloqueoStock" :key="i"><td><code>{{ s.codigo }}</code></td><td>{{ verArticulo(s) }}</td><td class="num">{{ s.cantidad.toLocaleString('es-AR') }}</td></tr></tbody>
       </table>
       <template #footer>
         <Button label="Entendido" @click="bloqueoStock = null" />

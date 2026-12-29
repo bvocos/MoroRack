@@ -119,7 +119,7 @@ public static partial class StockEndpoints
                 }
                 if (l == null) return Conflicto("producto", "Producto no recibido.");
                 var n = p.Cantidad;
-                descripcion += $" · {a.Codigo} {a.Talle} {a.Color} × {n:0.###}";
+                descripcion += $" · {a.Visible()} × {n:0.###}";
                 if (p.Accion == "esperar")
                 {
                     if (l.Esperada > 0 || l.Recibida > 0) return Conflicto("duplicada", "La línea ya está registrada.");

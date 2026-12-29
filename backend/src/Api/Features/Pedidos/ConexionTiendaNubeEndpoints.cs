@@ -293,7 +293,7 @@ public static class ConexionTiendaNubeEndpoints
         {
             FechaHora = DateTimeOffset.UtcNow, UsuarioId = yo.IdUsuario(), Usuario = quien, Accion = "Emparejar desde el diagnóstico",
             Entidad = "EleccionVariante", EntidadId = p.IdVariante.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            Descripcion = $"Variante {p.IdVariante}: {articulo.Codigo}{(articulo.Talle is null ? "" : $" · {articulo.Talle}")}{(articulo.Color is null ? "" : $" · {articulo.Color}")}",
+            Descripcion = $"Variante {p.IdVariante}: {articulo.Visible()}",
             DetalleJson = JsonSerializer.Serialize(new { p.IdVariante, articulo = articulo.Codigo, articulo.Talle, articulo.Color, lineas }, Json),
         });
         await db.SaveChangesAsync(ct);

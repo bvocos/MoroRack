@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { aviso, cambiarModo, enUbicacion, escanear, irAStock } from './ayudas'
+import { visible } from './nombres'
 
 test.use({ storageState: sesionDe('recepcion') })
 
@@ -12,7 +13,7 @@ test('guardar y consultar entra en la pantalla, con lecturas muy seguidas', asyn
   await irAStock(page, 'guardar')
   await enUbicacion(page, codigo)
   for (let i = 0; i < 5; i++) await escanear(page, '7790000000003')
-  await expect(aviso(page)).toHaveText(`Guardaste 1 × PEL-3. En ${codigo} quedan 5.`)
+  await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('PEL-3')}. En ${codigo} quedan 5.`)
   await info.attach('guardar', { body: await page.screenshot(), contentType: 'image/png' })
 
   await cambiarModo(page, 'Consultar')

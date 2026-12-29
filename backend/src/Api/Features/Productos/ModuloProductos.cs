@@ -8,7 +8,7 @@ namespace Api.Features.Productos;
 
 public sealed class ModuloProductos : IModulo
 {
-    public FichaModulo Ficha { get; } = new("productos", "Productos desde Dux", "SKU, nombre, talle, color y stock, leídos de Dux.", 2, EstadoModulo.Disponible);
+    public FichaModulo Ficha { get; } = new("productos", "Productos desde Dux", "Nombre, talle, color, código de barras y stock, leídos de Dux.", 2, EstadoModulo.Disponible);
 
     public IReadOnlyList<AccionPermiso> Permisos { get; } =
     [
@@ -39,9 +39,10 @@ public sealed class ModuloProductos : IModulo
 
     /// <summary>
     /// Si lo buscado es exactamente un código (escaneado o escrito), devuelve sólo eso, tenga o no stock. Si no, los que
-    /// contienen todas las palabras.
+    /// contienen todas las palabras. Con <paramref name="sinBarras"/>, sólo los que no tienen código de barras, para completarlos
+    /// en Dux; siempre dice cuántos con stock no lo tienen.
     /// </summary>
-    private static async Task<IResult> Listar(string? buscar, bool? conStock, int? pagina, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Listar(string? buscar, bool? conStock, bool? sinBarras, int? pagina, AppDbContext db, CancellationToken ct)
     {
         const int porPagina = 50;
         var articulos = db.Articulos.AsNoTracking().Where(a => a.Activo);
@@ -61,6 +62,8 @@ public sealed class ModuloProductos : IModulo
             }
         }
         if (conStock == true && !exacto) consulta = consulta.Where(a => a.Stock > 0);
+        if (sinBarras == true) consulta = consulta.Where(a => a.CodigosBarra.Count == 0);
+        var sinBarrasConStock = await articulos.CountAsync(a => a.Stock > 0 && a.CodigosBarra.Count == 0, ct);
         var total = await consulta.CountAsync(ct);
         var lista = await consulta.OrderBy(a => a.Nombre).ThenBy(a => a.Codigo).ThenBy(a => a.Color).ThenBy(a => a.IdDetalle)
             .Skip((Math.Clamp(pagina ?? 1, 1, 100_000) - 1) * porPagina).Take(porPagina)
@@ -69,7 +72,7 @@ public sealed class ModuloProductos : IModulo
         var locales = await Stock.Existencias.De(db, lista.Where(a => a.EnLocal), ct);
         return Results.Ok(new
         {
-            total, porPagina, exacto,
+            total, porPagina, exacto, sinBarrasConStock,
             articulos = lista.Select(a => new { a.Id, a.Codigo, a.Nombre, a.Talle, a.Color, a.CodigosBarra, a.Stock, a.EnLocal, local = locales.GetValueOrDefault(a.Id)?.DatosLocal() }),
         });
     }

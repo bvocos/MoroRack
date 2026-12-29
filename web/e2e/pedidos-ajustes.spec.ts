@@ -117,10 +117,10 @@ test('código compartido en el embalaje: el embalador elige la variante, sin inc
   await leerEnPedido(page, 'ZAPA-AJ')
   await expect(avisoPedido(page)).toContainText('elegí cuál estás embalando')
   const opciones = page.locator('[data-prueba="elegir-variante"]')
-  await expect(opciones.getByRole('button', { name: /^ZAPA-AJ · Talle \d+ · Negro/ })).toHaveText(['ZAPA-AJ · Talle 40 · Negro (faltan 1)', 'ZAPA-AJ · Talle 41 · Negro (faltan 1)'])
+  await expect(opciones.getByRole('button', { name: /^Talle \d+ · Negro/ })).toHaveText(['Talle 40 · Negro (faltan 1)', 'Talle 41 · Negro (faltan 1)'])
   await expect(page.getByText('Incidencias pendientes de resolución')).toHaveCount(0)
   await opciones.getByRole('button', { name: /Talle 41/ }).click()
-  const controlado = (talle: string) => new RegExp(`\\(${talle}, Negro\\) En este bulto 1 · Total controlado 1 de 1`)
+  const controlado = (talle: string) => new RegExp(`\\(${talle}, Negro\\)\\s*En este bulto 1 · Total controlado 1 de 1`)
   await expect(page.locator('.contenido')).toContainText(controlado('41'))
   await expect(opciones).toHaveCount(0)
   // Queda una sola variante con ese código: entra directo.

@@ -72,5 +72,6 @@ test('marcar «no se guarda» de a varios: sugeridos, revisión, motivos, marcad
   // Queda en la auditoría.
   const auditoria = await (await apiDe('admin')).get('/api/auditoria', { params: { buscar: 'ENV-MOTO' } })
   expect(auditoria.ok()).toBe(true)
-  expect(await auditoria.text()).toContain('ENV-MOTO')
+  // Se busca por el código de Dux, aunque la auditoría muestre el nombre.
+  expect(await auditoria.text()).toContain('Envío en Moto Express')
 })

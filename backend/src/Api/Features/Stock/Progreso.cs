@@ -83,7 +83,7 @@ public static partial class StockEndpoints
         db.RegistrosAuditoria.Add(new RegistroAuditoria {
             Accion=AccionConteo,Entidad="Articulo",EntidadId=p.ArticuloId.ToString(),UsuarioId=persona.IdUsuario(),
             Usuario=persona.FindFirstValue("usuario")??"",FechaHora=DateTimeOffset.UtcNow,
-            Descripcion=$"{articulo.Codigo} · {lugar.Codigo} · {p.Cantidad}",DetalleJson=JsonSerializer.Serialize(p,Json)
+            Descripcion=$"{articulo.Visible()} · {lugar.Codigo} · {p.Cantidad}",DetalleJson=JsonSerializer.Serialize(p,Json)
         });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -102,7 +102,7 @@ public static partial class StockEndpoints
         db.RegistrosAuditoria.Add(new RegistroAuditoria {
             Accion="Clasificación local",Entidad="Articulo",EntidadId=id.ToString(),UsuarioId=persona.IdUsuario(),
             Usuario=persona.FindFirstValue("usuario")??"",FechaHora=DateTimeOffset.UtcNow,
-            Descripcion=a.Codigo,DetalleJson=JsonSerializer.Serialize(new {antes,ahora},Json)
+            Descripcion=a.Visible(),DetalleJson=JsonSerializer.Serialize(new {antes,ahora},Json)
         });
         await db.SaveChangesAsync(ct);
         return Results.Ok();

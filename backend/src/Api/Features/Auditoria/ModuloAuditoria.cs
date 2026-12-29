@@ -27,7 +27,10 @@ public sealed class ModuloAuditoria : IModulo
         if (!string.IsNullOrWhiteSpace(buscar))
         {
             var patron = $"%{buscar.Trim().Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_")}%";
-            consulta = consulta.Where(r => EF.Functions.ILike(r.Usuario, patron) || EF.Functions.ILike(r.Descripcion, patron) || EF.Functions.ILike(r.DetalleJson, patron));
+            // El código de Dux no se muestra, pero se puede buscar: trae lo registrado sobre ese artículo.
+            var porCodigo = db.Articulos.Where(a => EF.Functions.ILike(a.Codigo, patron)).Select(a => a.Id.ToString());
+            consulta = consulta.Where(r => EF.Functions.ILike(r.Usuario, patron) || EF.Functions.ILike(r.Descripcion, patron) || EF.Functions.ILike(r.DetalleJson, patron)
+                || r.Entidad == "Articulo" && porCodigo.Contains(r.EntidadId));
         }
         var total = await consulta.CountAsync(ct);
         var registros = await consulta.OrderByDescending(r => r.Id).Skip((Math.Clamp(pagina ?? 1, 1, 100_000) - 1) * porPagina).Take(porPagina)

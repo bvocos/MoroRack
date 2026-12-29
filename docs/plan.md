@@ -210,7 +210,7 @@ Al abrir un pedido, incluso antes de tomarlo, se ve dónde está cada producto (
 - **Permiso:** `GET /api/stock/lugares` (el frente de cada mueble) pasa de `stock.mover` a `stock.ver`, porque quien arma o consulta también lo necesita. No cambia nada más.
 - **Pruebas:** vitest (orden de las paradas) y Playwright (`dispositivos-minimapa.spec.ts` en computadora, tablet y celular: orden, frente marcado, foco y campo sin tapar).
 
-### El local, fácil de usar (rama `stock-local`; en revisión)
+### El local, fácil de usar (rama `stock-local`; unido a develop el 28/12, PR #22)
 
 Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se calcula con Dux. Esto lo hace fácil de usar (`LocalStock.cs`, `LocalView.vue`).
 
@@ -220,6 +220,52 @@ Sigue lo decidido: LOCAL no es una ubicación del plano y lo que hay ahí se cal
 - **«Falta ubicar» hasta N unidades:** filtro `hasta` en la carga inicial y «Elegir los de la página», para revisar y mandar al local de a varios los que tienen pocas.
 - **Base:** una migración que sólo agrega (`LocalDesde`): `Articulos.EnLocalDesde`, completada desde la auditoría para los que ya estaban marcados.
 - **Pruebas:** xUnit (marcar de corrido con reintentos y Deshacer, pasar al local con dos reintentos a la vez, la sección con filtros, «hasta N») y Playwright (`dispositivos-local.spec.ts` en computadora, tablet y celular, con un corte de wifi en «Pasar al local»).
+
+### Productos que nunca se exhibieron (rama `stock-exhibidos`; unido a develop el 28/12, PR #23)
+
+Para saber qué productos con stock nunca pasaron por el local (`NuncaExhibidos.cs`, `NuncaExhibidosView.vue`).
+
+- **Primera y última vez en el local:** `Articulos.PrimeraVezLocal` y `UltimaVezLocal` se ponen cada vez que un producto pasa al local (la marca a mano, «Guardar en el LOCAL» o «Pasar al local») y se conservan aunque después se quite la marca. Una lectura de «Guardar en el LOCAL» o un «Pasar al local» que se deshace fue un error y no cuenta (vuelven las fechas de antes).
+- **Deshacer «Pasar al local»** (desde «Lo último que hiciste»), en la misma transacción que revierte el movimiento, y el Deshacer de «Guardar en el LOCAL»: la marca y la primera y la última vez se rearman con las marcas y los pases que siguen vigentes, repasados en orden, nunca con la copia de lo que había antes. Una marca sobre algo que ya estaba cuenta como entrada al local si lo que lo había puesto se deshace. Si ya estaba marcado de antes, o queda otro pase o marca vigente, la marca queda; deshechos todos, queda sin marca, sin fechas y como nunca exhibido. La pantalla dice si la quitó o la dejó, y en «Guardados en el local» también se puede deshacer lo que ya estaba.
+- **Corte de wifi al guardar en el LOCAL:** si se pierde la respuesta, volver a escanear ese producto reintenta con el mismo identificador. Figura como guardado (no «ya estaba en el local») y se puede deshacer.
+- **Lo anterior** se completó desde la auditoría (migración `PrimeraVezLocal`, con `NuncaExhibidos.SqlCompletar`): cada marca «Local» puesta, sin contar las quitadas ni las deshechas, ni los pases al local deshechos. Lo que ya estaba marcado sin rastro en la auditoría cuenta desde su fecha de marca.
+- **Listado** (`/local/nunca-exhibidos`, desde la sección Local, `stock.ver`; `GET /api/stock/nunca-exhibidos`): los modelos activos con stock (en Dux o ubicado) que nunca pasaron por el local, con la cantidad, dónde está, la marca y la categoría. Se agrupa por código: si se exhibió un talle o un color, el modelo cuenta como exhibido. El detalle por variante se abre en cada modelo. Con búsqueda (por un código de barras se ve el modelo entero), marca, categoría, exportar (una fila por variante) y «Pasar al local» (desde una ubicación, con cantidad, o sólo la marca si no está ubicado).
+- **Desde cuándo hay registro:** la pantalla dice la fecha de la primera entrada de la auditoría; lo exhibido antes no figura.
+- **Base:** una migración que sólo agrega (`PrimeraVezLocal`): las dos columnas y los datos completados desde la auditoría.
+- **Pruebas:** xUnit (las fechas se conservan al quitar la marca y Deshacer no cuenta, deshacer un pase en sus tres casos, un pase con otra entrada posterior deshechos en los dos órdenes, lo completado desde la auditoría sin los pases deshechos, el agrupado por código con filtros y el detalle) y Playwright (`dispositivos-exhibidos.spec.ts` en computadora, tablet y celular: listado, detalle, exportar, pasar al local, deshacerlo desde Stock y volver a pasarlo; `dispositivos-local.spec.ts` suma el corte de wifi al guardar en el LOCAL).
+
+### Tienda Nube: cierre solo de las líneas sin emparejar y resumen de la relectura (rama `tn-cierre-solo`; unido a develop el 28/12, PR #24)
+
+- **Línea sin emparejar en un pedido despachado en Tienda Nube:** se busca por su código. Si ningún artículo de Dux con ese código tiene stock ubicado, no hay nada que descontar y se cierra solo, como los demás. Si alguno tiene, o si la línea no trae SKU, queda «Falta registrar de dónde salió» y lo decide una persona.
+- **Conteo de cada revisión:** la revisión pide desde el último pedido modificado menos un margen de 10 minutos, así que ese pedido vuelve siempre. Se sigue recalculando y reemparejando (el stock o Dux pueden haber cambiado), pero si la fecha de modificación es la misma y nada cambió cuenta como «sin cambios», no como actualizado.
+- **Resumen de la relectura:** el registro dice cuántos pedidos se volvieron a leer, cuántos se cerraron solos, cuántos quedan por registrar de dónde salieron (también los que ya estaban marcados) y cuántos volvieron a «Por preparar». La relectura destraba aunque Tienda Nube no los haya modificado.
+- **Pruebas:** xUnit de los tres casos de la línea sin emparejar, del pedido que vuelve por el margen y de la relectura con su resumen.
+
+### Sin SKU a la vista (rama `sin-sku`; unido a develop el 28/12, PR #25)
+
+El sistema se maneja por código de barras o por nombre del producto; el SKU (código de Dux) deja de mostrarse.
+
+- **Cómo se nombra un producto** (`NombreArticulo.Visible` en la API, `nombreCompleto` en la web): nombre, talle y color, y el código de barras más chico si tiene (el más corto; a igual largo, el primero en orden). En los pedidos, el nombre de Tienda Nube, con la variante sólo si el nombre no la trae.
+- **Si dos productos se ven iguales** en un listado (`nombresDistintos`, `distintivos`) se agrega la marca y después la categoría.
+- **Dónde queda el SKU:** sólo donde se empareja con Dux: el diagnóstico de Tienda Nube y «Elegir el artículo de Dux» en un pedido. Los códigos de ubicación no son SKU y quedan.
+- **Sacado de** avisos, conflictos y la descripción de la auditoría (lo viejo conserva su texto), Stock, Pedidos, Embalaje, Minimapa, Local, Carga inicial, Productos, Conciliación, Nunca exhibidos y sus exportaciones. En las pantallas de José (ABC, inventario cíclico, recepciones, lotes, ocupación, plano) sólo cambian los textos: en ABC e inventario cíclico «SKU» se ve como «Modelo» (el valor de la API sigue igual). El plano suma el nombre en las ubicaciones fijas (un campo que se agrega).
+- **Buscar o escanear el SKU sigue funcionando** en todas las búsquedas, también la de la auditoría, aunque no se muestre.
+- **Productos sin código de barras:** filtro «Sin código de barras (N con stock)» en Productos (`sinBarras` y `sinBarrasConStock` en `GET /api/productos`), para completarlos en Dux.
+- **Base:** sin migraciones.
+- **Pruebas:** xUnit (nombre visible sin el código de Dux y con el código de barras más chico, el filtro y su cantidad, los motivos del emparejador), vitest (`nombreCompleto`, `nombresDistintos`) y Playwright (`sin-sku.spec.ts`: el filtro, dos productos con el mismo nombre que se distinguen por la marca y Consultar por SKU sin mostrarlo; las demás pruebas esperan los nombres nuevos).
+
+### Foto del producto (rama `foto-producto`; en revisión)
+
+La foto de Tienda Nube al armar y embalar un pedido, y en Stock al guardar, mover, retirar y consultar (`Fotos.cs`, `FotoProducto.vue`).
+
+- **Sólo lectura y sólo la dirección:** la tabla `FotosTiendaNube` guarda la dirección de la imagen por producto (`IdVariante` 0) y por variante; la imagen la sirve Tienda Nube.
+- **De dónde sale:** `GET /products?ids=…&fields=id,images,variants`, de a 30 productos por consulta (lo que permite la documentación). La de cada variante es su `image_id`; si no tiene, la principal del producto (la de menor `position`). No se usa la imagen que trae la línea del pedido: la documentación no dice si es la de la variante.
+- **Una vez por día:** después de cada revisión de pedidos se leen primero los productos de los pedidos que todavía no tienen foto leída y después los leídos hace más de un día, hasta 10 consultas por vuelta (`TiendaNube:ConsultasDeFotosPorVuelta`), con la misma espera por el límite de Tienda Nube. Si falla, no frena la lectura de pedidos y se reintenta en la vuelta siguiente. Un producto que Tienda Nube ya no devuelve queda sin foto.
+- **En pedidos:** la de la variante, o la del producto si no hay (`GET /api/fotos/pedido/{id}`, aparte del pedido).
+- **En Stock:** por el artículo ya emparejado (`GET /api/fotos/articulo/{id}`): las variantes de Tienda Nube emparejadas con él. Si el emparejado es dudoso no se muestra ninguna: si esas variantes dan fotos distintas, o si alguna también está emparejada o elegida para otro artículo.
+- **No demora a la pistola:** la dirección se pide después de mostrar lo escaneado, la imagen carga diferida y el botón de la foto no toma el foco. Sin foto, un ícono. Se agranda al tocarla.
+- **Base:** una migración que sólo agrega (`FotosTiendaNube`).
+- **Pruebas:** xUnit (variante o producto, una vez por día, producto que ya no está, emparejado dudoso por fotos distintas y por una elección para otro artículo, falla de Tienda Nube que no frena los pedidos, direcciones aceptadas) y Playwright (`dispositivos-fotos.spec.ts` en computadora, tablet y celular: armar, embalar, consultar, guardar con la foto demorada sin frenar la pistola, retirar sin foto).
 
 ### Fase 6. Recepción y cuarentena
 

@@ -140,7 +140,7 @@ public static partial class PedidosEndpoints
                 if(!leer && (n<=0 || decimal.Round(n,3)!=n)) return Invalido("cantidad","Ingresá una cantidad positiva con hasta tres decimales.");
                 if(accion!="quitar" && (falta<=0 || n>falta))
                 {
-                    problema=$"«{linea.Sku}» excede lo retirado. Quedan {falta:0.###} por controlar.";
+                    problema=$"«{linea.Nombre}» excede lo retirado. Quedan {falta:0.###} por controlar.";
                     break;
                 }
                 cantidad=accion=="quitar" ? -n : n;

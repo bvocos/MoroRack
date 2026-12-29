@@ -136,7 +136,7 @@ function registrar(tipo:string){
           <option v-for="(texto,k) in acciones" :key="k" :value="k">{{texto}}</option>
         </select>
         <div class="fila">
-          <input ref="lector" v-model="codigo" autocomplete="off" aria-label="Código" :placeholder="accion==='guardar' && producto?'Escaneá el destino':'Escaneá producto o SKU'" @keydown.enter.prevent="leer"/>
+          <input ref="lector" v-model="codigo" autocomplete="off" aria-label="Código" :placeholder="accion==='guardar' && producto?'Escaneá el destino':'Escaneá el producto'" @keydown.enter.prevent="leer"/>
           <Button label="Leer" :disabled="!codigo.trim()" @click="leer"/>
         </div>
         <select v-if="variantes.length>1" v-model="id" aria-label="Variante">

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { apiDe, aviso, cambiarModo, enUbicacion, escanear, guardarPorApi, idArticulo, irAStock, saldo } from './ayudas'
+import { visible } from './nombres'
 
 test.use({ storageState: sesionDe('armador') })
 
@@ -50,6 +51,27 @@ test('Guardar en el LOCAL de corrido con Deshacer, pasar al local con un corte d
   expect(await enLocal(n, 'B')).toBe(false)
   await expect(page.locator('#s-lectura')).toBeFocused()
 
+  // Un corte de wifi al guardar en el LOCAL: la marca se registra pero la respuesta se pierde. Volver a escanear el producto
+  // reintenta con el mismo identificador: no figura «ya estaba en el local» y se puede deshacer.
+  let sinRed = true
+  await page.route('**/api/stock/local/marcar', async (ruta) => {
+    if (!sinRed) return ruta.fallback()
+    await ruta.fetch()
+    await ruta.abort('internetdisconnected')
+  })
+  await escanear(page, barras(n, 'B'))
+  await expect(aviso(page)).toContainText('No hay conexión', { timeout: 20_000 })
+  expect(await enLocal(n, 'B')).toBe(true)
+  sinRed = false
+  await escanear(page, barras(n, 'B'))
+  await expect(aviso(page)).toContainText(`${visible(`LOC${n}-B`)}: quedó en el local.`)
+  const otraVez = page.locator(`[data-prueba="guardados-local"] li[data-codigo="LOC${n}-B"]`).first()
+  await expect(otraVez).toContainText('en el local')
+  await expect(otraVez).not.toContainText('ya estaba')
+  await otraVez.getByRole('button', { name: 'Deshacer' }).click()
+  await expect(aviso(page)).toContainText('ya no está marcado en el local')
+  expect(await enLocal(n, 'B')).toBe(false)
+
   // Escanear una ubicación vuelve a guardar en el depósito.
   await enUbicacion(page, ZONA)
   await expect(local).toHaveAttribute('aria-pressed', 'false')
@@ -76,7 +98,7 @@ test('Guardar en el LOCAL de corrido con Deshacer, pasar al local con un corte d
   cortado = false
   await dialogo.getByRole('button', { name: 'Reintentar' }).click()
   await expect(dialogo).toHaveCount(0)
-  await expect(aviso(page)).toContainText(`Pasaste 1 × LOC${n}-P de ${ZONA} al local. En ${ZONA} quedan 3.`)
+  await expect(aviso(page)).toContainText(`Pasaste 1 × ${visible(`LOC${n}-P`)} de ${ZONA} al local. En ${ZONA} quedan 3.`)
   expect(await saldo(api, ZONA, barras(n, 'P'))).toBe(3)
   expect(await enLocal(n, 'P')).toBe(true)
   await expect(page.locator('[data-prueba="local"]')).toContainText('Local: 7 (según Dux)')

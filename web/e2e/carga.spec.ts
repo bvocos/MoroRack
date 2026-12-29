@@ -7,6 +7,7 @@ import {
 import { LUGARES } from './plano'
 import { llega, revisar } from './pedidos'
 import { enLaTienda } from './tiendaNubeFalsa'
+import { visible } from './nombres'
 
 /**
  * La carga inicial: elegir dónde guardar tocando el 3D (o la lista), y guardar desde la búsqueda o desde «Falta ubicar».
@@ -56,11 +57,11 @@ test('elegir en el 3D cada tipo de mueble, un sector y una zona, y guardar vario
 
   // El lugar queda elegido: varios productos seguidos, distintos, en el mismo lugar.
   await escanear(page, CUBRE_1)
-  await expect(aviso(page)).toHaveText('Guardaste 1 × CUBRE-1. En P07-E01-B01-C01 quedan 1.')
+  await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('CUBRE-1')}. En P07-E01-B01-C01 quedan 1.`)
   await escanear(page, CUBRE_1)
-  await expect(aviso(page)).toHaveText('Guardaste 1 × CUBRE-1. En P07-E01-B01-C01 quedan 2.')
+  await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('CUBRE-1')}. En P07-E01-B01-C01 quedan 2.`)
   await escanear(page, CUBRE_2)
-  await expect(aviso(page)).toHaveText('Guardaste 1 × CUBRE-2. En P07-E01-B01-C01 quedan 1.')
+  await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('CUBRE-2')}. En P07-E01-B01-C01 quedan 1.`)
   await expect(selector(page).locator('[data-prueba="elegida"]')).toContainText('2 productos · 3')
   await expect(lugarDelFrente(page, 'P07-E01-B01-C01')).toHaveClass(/ocupada/)
 
@@ -71,7 +72,7 @@ test('elegir en el 3D cada tipo de mueble, un sector y una zona, y guardar vario
   await lugarDelFrente(page, 'P07-E02-N02-C01').click()
   await expect(destino(page)).toHaveText('P07-E02-N02-C01')
   await escanear(page, CUBRE_1)
-  await expect(aviso(page)).toHaveText('Guardaste 1 × CUBRE-1. En P07-E02-N02-C01 quedan 1.')
+  await expect(aviso(page)).toHaveText(`Guardaste 1 × ${visible('CUBRE-1')}. En P07-E02-N02-C01 quedan 1.`)
 
   // Modular y cajones comunes.
   await tocarEn3D(page, P01(4), 0.9, () => expect(frente(page).locator('h3')).toHaveText('Mueble modular P01-E02', { timeout: 1500 }))
@@ -89,10 +90,10 @@ test('elegir en el 3D cada tipo de mueble, un sector y una zona, y guardar vario
   // El piso del sector (sin estante exacto) y una zona de piso o pallet.
   await tocarEn3D(page, LUGARES.sector, 0.01, () => expect(destino(page)).toHaveText('SEC-CALZADO', { timeout: 1500 }))
   await escanear(page, CUBRE_1)
-  await expect(aviso(page)).toHaveText(/^Guardaste 1 × CUBRE-1\. En SEC-CALZADO quedan \d+\.$/)
+  await expect(aviso(page)).toHaveText(/^Guardaste 1 × Cubregrip Elegido Uno · 7790000120201\. En SEC-CALZADO quedan \d+\.$/)
   await tocarEn3D(page, LUGARES.pallet, 0.01, () => expect(destino(page)).toHaveText('PALLET-1', { timeout: 1500 }))
   await escanear(page, CUBRE_2)
-  await expect(aviso(page)).toHaveText(/^Guardaste 1 × CUBRE-2\. En PALLET-1 quedan \d+\.$/)
+  await expect(aviso(page)).toHaveText(/^Guardaste 1 × Cubregrip Elegido Dos · 7790000120202\. En PALLET-1 quedan \d+\.$/)
 
   expect(await saldo(api, 'P07-E01-B01-C01', CUBRE_1)).toBe(2)
   expect(await saldo(api, 'P07-E01-B01-C01', CUBRE_2)).toBe(1)
@@ -107,7 +108,7 @@ test('la pistola sigue andando con el 3D abierto, y lo tocado no le saca el foco
   await enUbicacion(page, 'P07-E02-N03-C02')
   await expect(lugarDelFrente(page, 'P07-E02-N03-C02')).toHaveClass(/elegido/)
   await escanear(page, CUBRE_2)
-  await expect(aviso(page)).toHaveText(/^Guardaste 1 × CUBRE-2\. En P07-E02-N03-C02 quedan \d+\.$/)
+  await expect(aviso(page)).toHaveText(/^Guardaste 1 × Cubregrip Elegido Dos · 7790000120202\. En P07-E02-N03-C02 quedan \d+\.$/)
   await frente(page).locator('[data-prueba="lugar"]').first().click()
   await expect(page.locator('#s-lectura')).toBeFocused()
 })
@@ -129,14 +130,14 @@ test('sin 3D, la lista de muebles y lugares; también para mover y retirar', asy
   await lugarDelFrente(page, 'P07-E02-N01-C02').click()
   await expect(destino(page)).toHaveText('P07-E02-N01-C02')
   await escanear(page, CUBRE_1)
-  await expect(aviso(page)).toHaveText(/^Moviste 1 × CUBRE-1\. En P07-E02-N01-C02 quedan \d+\.$/)
+  await expect(aviso(page)).toHaveText(/^Moviste 1 × Cubregrip Elegido Uno · 7790000120201\. En P07-E02-N01-C02 quedan \d+\.$/)
 
   await page.locator('.modos').getByText('Retirar', { exact: true }).click()
   await expect(selector(page).locator('.titulo')).toHaveText('De dónde sacás')
   await piso('PALLET-1').click()
   await expect(destino(page)).toHaveText('PALLET-1')
   await escanear(page, CUBRE_1)
-  await expect(aviso(page)).toHaveText(/^Sacaste 1 × CUBRE-1\. En PALLET-1 quedan \d+\.$/)
+  await expect(aviso(page)).toHaveText(/^Sacaste 1 × Cubregrip Elegido Uno · 7790000120201\. En PALLET-1 quedan \d+\.$/)
 })
 
 test('buscar por nombre sin acentos, guardar otra cantidad y avisar si es más de lo que dice Dux', async ({ page }) => {
@@ -151,7 +152,7 @@ test('buscar por nombre sin acentos, guardar otra cantidad y avisar si es más d
   await fila.getByRole('button', { name: 'Otra cantidad' }).click()
   await fila.getByLabel('Cantidad a guardar').fill('3')
   await fila.getByRole('button', { name: 'Guardar', exact: true }).click()
-  await expect(aviso(page)).toHaveText('Guardaste 3 × MUNEQ-7. En P07-E02-N03-C01 quedan 3.')
+  await expect(aviso(page)).toHaveText(`Guardaste 3 × ${visible('MUNEQ-7')}. En P07-E02-N03-C01 quedan 3.`)
   await expect(fila).toContainText('Falta: 4')
 
   await fila.getByRole('button', { name: 'Otra cantidad' }).click()
@@ -170,7 +171,7 @@ test('«Falta ubicar» con «Guardar 12»: espera el lugar si todavía no se eli
   await carga(page).locator('#c-filtro').fill('bolso carga')
   const fila = filaDe(page, 'BOLSO-12')
   await fila.getByRole('button', { name: 'Guardar 12' }).click()
-  await expect(page.locator('[data-prueba="espera-lugar"]')).toContainText('12 × BOLSO-12')
+  await expect(page.locator('[data-prueba="espera-lugar"]')).toContainText(`12 × ${visible('BOLSO-12')}`)
   await expect(page.locator('#s-lectura')).toBeFocused()
 
   await vistaDelPlano(page, 'Lista')
@@ -179,7 +180,7 @@ test('«Falta ubicar» con «Guardar 12»: espera el lugar si todavía no se eli
   await escanear(page, CUBRE_2)
   await expect(avisoCola(page)).toHaveText(`Se está registrando lo que elegiste. La lectura «${CUBRE_2}» no se tomó: repetila.`)
   lento.soltar()
-  await expect(aviso(page)).toHaveText(/^Guardaste 12 × BOLSO-12\. En PALLET-1 quedan \d+\.$/)
+  await expect(aviso(page)).toHaveText(/^Guardaste 12 × Bolso Carga Inicial · 7790000120012\. En PALLET-1 quedan \d+\.$/)
   await expect(page.locator('[data-prueba="espera-lugar"]')).toHaveCount(0)
   await expect(fila).toHaveCount(0)
   await expect(avance.locator('div').nth(2).locator('dd')).not.toHaveText(porUbicarAntes!)
@@ -238,7 +239,7 @@ test('marcar varios como Local: se revisan antes, también los que no están a l
   await expect(elegido('VISERA-A')).toContainText('(no está a la vista)')
   await expect(elegido('GORRA-S')).not.toContainText('no está a la vista')
   // Se saca uno: no se marca, y sigue en lo que falta ubicar sin elegir.
-  await revision.getByRole('button', { name: 'Sacar GORRA-S' }).click()
+  await revision.getByRole('button', { name: `Sacar ${visible('GORRA-S')}` }).click()
   await expect(revision.locator('[data-prueba="elegido"]')).toHaveCount(2)
   await revision.locator('[data-prueba="confirmar-local"]').click()
   await expect(carga(page).getByRole('status')).toHaveText('Quedaron marcados 2 productos como Local.')

@@ -40,6 +40,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         await StockEndpoints.Cerrar(db, ct);
         var pedido = await db.Pedidos.Include(p => p.Lineas).SingleOrDefaultAsync(p => p.IdTiendaNube == leido.Id, ct);
         ResultadoImportacion resultado;
+        var igual = false;
         if (pedido is null)
         {
             if (!leido.Pagado || leido.Anulado) return ResultadoImportacion.Ignorado;
@@ -58,6 +59,9 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         {
             // Una lectura más vieja que la guardada (un aviso que llegó tarde): no se vuelve atrás.
             if (leido.ModificadoEn < pedido.ModificadoEnTienda) return ResultadoImportacion.SinCambios;
+            // La revisión pide desde el último modificado menos un margen: ese pedido vuelve siempre. Se recalcula y se reempareja
+            // igual (el stock o Dux pueden haber cambiado), pero si nada cambió no cuenta como actualizado.
+            igual = leido.ModificadoEn == pedido.ModificadoEnTienda;
             pedido.TraidoPor ??= traidoPor;
             Copiar(leido, pedido);
             await ActualizarLineas(pedido, leido, ct);
@@ -65,6 +69,7 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
         }
 
         await Recalcular(pedido, leido, ct);
+        if (resultado == ResultadoImportacion.Actualizado && igual && !db.ChangeTracker.HasChanges()) resultado = ResultadoImportacion.SinCambios;
         await db.SaveChangesAsync(ct);
         await transaccion.CommitAsync(ct);
         return resultado;
@@ -188,22 +193,27 @@ public sealed class ImportadorPedidos(AppDbContext db, ILogger<ImportadorPedidos
     /// </summary>
     private async Task SalioEnTienda(Pedido pedido, IReadOnlyDictionary<Guid, AvanceLinea> avance, CancellationToken ct)
     {
-        var faltan = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is not null).Select(l => l.ArticuloId!.Value).Distinct().ToArray();
-        // Una línea sin emparejar no se sabe qué producto es, ni si tiene stock: la decide una persona, no se cierra a ciegas.
-        var sinEmparejar = pedido.Lineas.Any(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is null);
-        var conStock = sinEmparejar || faltan.Length > 0 && (await Saldos.Calcular(db, articulos: faltan, ct: ct)).Any(s => s.Cantidad > 0);
+        var faltan = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is not null).Select(l => l.ArticuloId!.Value).ToList();
+        // Una línea sin emparejar se busca por su código: si ningún artículo de Dux con ese código tiene stock ubicado, no hay
+        // nada que descontar. Sin SKU no se sabe qué producto es: la decide una persona, no se cierra a ciegas.
+        var sinEmparejar = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0 && l.ArticuloId is null).ToList();
+        var sinSku = sinEmparejar.Any(l => string.IsNullOrWhiteSpace(l.Sku));
+        var codigos = sinEmparejar.Select(l => l.Sku?.Trim() ?? "").Where(s => s.Length > 0).Distinct().ToList();
+        if (codigos.Count > 0) faltan.AddRange(await db.Articulos.AsNoTracking().Where(a => codigos.Contains(a.Codigo)).Select(a => a.Id).ToListAsync(ct));
+        var revisar = faltan.Distinct().ToArray();
+        var conStock = sinSku || revisar.Length > 0 && (await Saldos.Calcular(db, articulos: revisar, ct: ct)).Any(s => s.Cantidad > 0);
         var antes = pedido.SalioSinRegistrar;
         (pedido.ArmandoPorId, pedido.ArmandoPor, pedido.ArmandoDesde) = (null, null, null);
         if (pedido.Estado != EstadoPedido.Despachado)
             (pedido.Estado, pedido.DespachadoEn, pedido.DespachadoPor) = (EstadoPedido.Despachado, DateTimeOffset.UtcNow, Sistema);
         pedido.SalioSinRegistrar = conStock;
-        var codigos = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0).Select(l => l.Sku).ToList();
+        var productos = pedido.Lineas.Where(l => l.Vigente && avance[l.Id].Falta > 0).Select(l => l.Sku).ToList();
         if (conStock && !antes)
         {
             log.LogWarning("El pedido {Numero} se despachó en Tienda Nube sin retiro registrado en MoroRack.", pedido.Numero);
-            Auditar(pedido, FaltaRegistrar, new { productos = codigos });
+            Auditar(pedido, FaltaRegistrar, new { productos });
         }
-        else if (!conStock) Auditar(pedido, CerradoSolo, new { productos = codigos });
+        else if (!conStock) Auditar(pedido, CerradoSolo, new { productos });
     }
 
     private void Auditar(Pedido p, string accion, object detalle) =>

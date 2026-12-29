@@ -70,6 +70,9 @@ namespace Api.Migrations
                         .IsRequired()
                         .HasColumnType("citext");
 
+                    b.Property<DateTimeOffset?>("PrimeraVezLocal")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<decimal?>("Stock")
                         .HasColumnType("numeric");
 
@@ -78,6 +81,9 @@ namespace Api.Migrations
 
                     b.Property<Guid?>("UbicacionFijaId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("UltimaVezLocal")
+                        .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
@@ -484,6 +490,27 @@ namespace Api.Migrations
                     b.HasIndex("SectorId");
 
                     b.ToTable("Estanterias");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.FotoTiendaNube", b =>
+                {
+                    b.Property<long>("IdProducto")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("IdVariante")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("ActualizadaEn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Url")
+                        .HasColumnType("text");
+
+                    b.HasKey("IdProducto", "IdVariante");
+
+                    b.HasIndex("ActualizadaEn");
+
+                    b.ToTable("FotosTiendaNube", (string)null);
                 });
 
             modelBuilder.Entity("Api.Shared.Database.JornadaCiclica", b =>

@@ -25,6 +25,8 @@ public static class Comparacion
         /// <summary>Lo que tendría que estar en las ubicaciones. Null si Dux no informa stock.</summary>
         public decimal? Esperado => Dux is { } d ? d + Pendiente : null;
         public decimal? Diferencia => Esperado - Ubicado;
+        /// <summary>El código de barras más chico: lo que se muestra en lugar del código de Dux.</summary>
+        public string? Barras { get; init; }
         public string? Marca { get; init; }
         public string? Categoria { get; init; }
         public decimal PorDevolver { get; init; }
@@ -84,7 +86,7 @@ public static class Comparacion
         db.RegistrosAuditoria.Add(new RegistroAuditoria {
             Accion=pedido.Resolver ? Resolucion : Solicitud, Entidad="Articulo", EntidadId=id.ToString(),
             UsuarioId=persona.IdUsuario(), Usuario=persona.FindFirstValue("usuario")??"", FechaHora=DateTimeOffset.UtcNow,
-            Descripcion=$"{a.Codigo} {a.Talle} {a.Color}".Trim(),
+            Descripcion=a.Visible(),
             DetalleJson=JsonSerializer.Serialize(new {nota, solicitud=pedido.Resolver ? anterior?.Id : null})
         });
         await db.SaveChangesAsync(ct);
@@ -115,7 +117,7 @@ public static class Comparacion
                 .Select(c=>c.Id)).ToListAsync(ct)).ToHashSet();
         }
         var articulos = await db.Articulos.AsNoTracking().Where(a=>!a.NoSeGuarda)
-            .Select(a=>new {a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.Stock,a.EnLocal,a.MarcaLocal,a.CategoriaLocal,a.UbicacionFijaId}).ToListAsync(ct);
+            .Select(a=>new {a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.CodigosBarra,a.Stock,a.EnLocal,a.MarcaLocal,a.CategoriaLocal,a.UbicacionFijaId}).ToListAsync(ct);
         var filas = new List<Fila>();
         foreach (var a in articulos)
         {
@@ -130,7 +132,7 @@ public static class Comparacion
             if (total==0 && (a.Stock??0)==0 && medidos.Length==0 && revision==null && t.PorRetirar+t.PorDevolver+t.SalidaSinRegistrar==0) continue;
             var desvios = medidos.Select(c=>c.Value.Cantidad-lugares.GetValueOrDefault(c.Key)).ToArray();
             filas.Add(new Fila(a.Id,a.Codigo,a.Nombre,a.Talle,a.Color,a.Stock,t.PorRetirar,total,a.EnLocal) {
-                Marca=a.MarcaLocal, Categoria=a.CategoriaLocal, PorDevolver=t.PorDevolver, SalidaSinRegistrar=t.SalidaSinRegistrar,
+                Barras=NombreArticulo.BarrasMasChico(a.CodigosBarra), Marca=a.MarcaLocal, Categoria=a.CategoriaLocal, PorDevolver=t.PorDevolver, SalidaSinRegistrar=t.SalidaSinRegistrar,
                 Verificado=medidos.Length==0 ? null : medidos.Sum(c=>c.Value.Cantidad),
                 SinVerificar=total-medidos.Sum(c=>lugares.GetValueOrDefault(c.Key)),
                 UltimoConteo=medidos.Max(c=>(DateTimeOffset?)c.Value.FechaHora),

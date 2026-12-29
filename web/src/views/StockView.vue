@@ -13,13 +13,14 @@ import ClasificacionAbc from './ClasificacionAbc.vue'
 import InventarioCiclico from './InventarioCiclico.vue'
 import SelectorUbicacion from '@/views/SelectorUbicacion.vue'
 import CargaInicial from '@/views/CargaInicial.vue'
+import FotoProducto from '@/views/FotoProducto.vue'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { hace } from '@/dux'
 import LoteStock from './LoteStock.vue'
 import type { Documento } from '@/deposito/modelo'
 import {
-  cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, nuevoIdLectura, pasoInicial,
+  cantidadEscrita, ColaDeLecturas, conReintentos, conUbicacion, falta, indicacion, leerCantidad, limpiarLectura, nombreCompleto, barrasMasChico, nuevoIdLectura, pasoInicial,
   pedidoDe, textoLocal, variante, verCantidad, type ArticuloStock, type DatosLocal, type FichaUbicacion, type Lectura, type Modo, type Paso, type ResultadoLectura,
 } from '@/stock'
 
@@ -96,6 +97,8 @@ const cantidad = computed(() => leerCantidad(cantidadTexto.value))
 const alLocal = ref(false)
 interface GuardadoLocal { idLectura: string; articulo: ArticuloStock; yaEstaba: boolean; deshecho: boolean }
 const guardadosLocal = ref<GuardadoLocal[]>([])
+/** Marcas «en el local» cuya respuesta se perdió: al volver a escanear el producto se reintenta con el mismo identificador. */
+const localSinConfirmar = new Map<string, string>()
 /** Se guardó en el depósito algo marcado Local y, según Dux, ya no queda ninguno en el local: se ofrece quitar la marca. */
 const quitarMarcaDe = ref<ArticuloStock | null>(null)
 const progresivo=ref(false)
@@ -157,6 +160,8 @@ async function confirmarCarga() {
 }
 
 const previewGuardar=ref<ArticuloStock|null>(null)
+/** El producto del último aviso (guardar, mover, retirar): su foto va al lado. */
+const fotoDe=ref<ArticuloStock|null>(null)
 function limpiar() {
   previewGuardar.value=null
   alLocal.value = false
@@ -276,6 +281,7 @@ async function conLugar(u: FichaUbicacion): Promise<ResultadoLectura> {
   if(enCarga.value && paso.value.destino?.id!==u.id) listo.value=true
   if (paso.value.modo === 'consultar') { await consultarUbicacion(u.id); return 'bien' }
   previewGuardar.value=null
+  fotoDe.value=null
   paso.value = conUbicacion(paso.value, u)
   aviso.value = { tipo: 'info', texto: `${u.codigo}: ${u.descripcion}.` }
   // Se había tocado «Guardar» en la lista antes de elegir dónde: ahora que hay lugar, se guarda.
@@ -342,10 +348,11 @@ async function conArticulo(a: ArticuloStock, idLectura: string, n: number | null
     return listo.value?'bien':'mal'
   }
   if (donde.modo === 'consultar') { await consultarArticulo(a.id); return 'bien' }
+  fotoDe.value = a
   if (donde.modo === 'guardar' && alLocal.value) return guardarEnLocal(a, idLectura)
   if(donde.modo==='guardar' && !donde.destino && !deLaLista.value) {
     previewGuardar.value=a
-    aviso.value={tipo:'info',texto:a.codigo+' · Elegí ubicación y volvé a escanear para guardar.'}
+    aviso.value={tipo:'info',texto:nombreCompleto(a)+' · Elegí ubicación y volvé a escanear para guardar.'}
     return 'bien'
   }
   if (falta(donde)) { aviso.value = { tipo: 'warn', texto: falta(donde)! }; return 'mal' }
@@ -426,15 +433,23 @@ function alternarLocal() {
   })
 }
 
-/** Marca un producto «en el local». Con el mismo identificador, un reintento por un corte no se registra dos veces. */
-async function guardarEnLocal(a: ArticuloStock, idLectura: string): Promise<ResultadoLectura> {
+/**
+ * Marca un producto «en el local». Con el mismo identificador, un reintento por un corte no se registra dos veces: si se perdió
+ * la respuesta, volver a escanear ese producto reusa el identificador de antes, y lo que contesta es lo que pasó la primera vez.
+ */
+async function guardarEnLocal(a: ArticuloStock, nuevo: string): Promise<ResultadoLectura> {
+  const idLectura = localSinConfirmar.get(a.id) ?? nuevo
+  localSinConfirmar.set(a.id, idLectura)
   try {
     const { data } = await conReintentos(() => http.post('/stock/local/marcar', { articuloId: a.id, idLectura }), esDeRed)
-    if (!data.repetido) guardadosLocal.value = [{ idLectura, articulo: a, yaEstaba: data.yaEstaba, deshecho: false }, ...guardadosLocal.value].slice(0, 12)
+    localSinConfirmar.delete(a.id)
+    if (!guardadosLocal.value.some((g) => g.idLectura === idLectura))
+      guardadosLocal.value = [{ idLectura, articulo: a, yaEstaba: data.yaEstaba, deshecho: false }, ...guardadosLocal.value].slice(0, 12)
     aviso.value = { tipo: 'success', texto: data.yaEstaba ? `${nombreCompleto(a)} ya estaba en el local.` : `${nombreCompleto(a)}: quedó en el local.` }
     alDia()
     return 'bien'
   } catch (e) {
+    if (!esDeRed(e)) localSinConfirmar.delete(a.id)
     aviso.value = esDeRed(e)
       ? { tipo: 'error', texto: `No hay conexión: no se sabe si ${nombreCompleto(a)} quedó en el local. Volvé a escanearlo: no se registra dos veces.` }
       : { tipo: 'warn', texto: mensajeError(e) }
@@ -448,7 +463,7 @@ async function deshacerLocal(g: GuardadoLocal) {
     g.deshecho = true
     aviso.value = data.quitada
       ? { tipo: 'success', texto: `Deshecho: ${nombreCompleto(g.articulo)} ya no está marcado en el local.` }
-      : { tipo: 'info', texto: `${nombreCompleto(g.articulo)} sigue marcado en el local: alguien cambió la marca después.` }
+      : { tipo: 'info', texto: `${nombreCompleto(g.articulo)} sigue marcado en el local: ya estaba de antes o se cambió después.` }
     alDia()
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
@@ -622,16 +637,21 @@ async function deshacer(m: Movimiento) {
   let reintento = false
   try {
     // Si se corta la red, se repite: un deshacer ya hecho contesta «deshecho» y no se registra otra vez.
-    await conReintentos(() => http.post(`/stock/movimientos/${m.id}/deshacer`).catch((e) => {
+    const r = await conReintentos(() => http.post<{ paseAlLocal?: { quitada: boolean } }>(`/stock/movimientos/${m.id}/deshacer`).catch((e) => {
       if (reintento && e instanceof AxiosError && e.response?.data?.motivo === 'deshecho') return null
       if (esDeRed(e)) reintento = true
       throw e
     }), esDeRed)
-    aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.` }
+    const pase = r?.data?.paseAlLocal
+    const marca = !pase ? '' : pase.quitada
+      ? ' También se quitó la marca «en el local».'
+      : ' La marca «en el local» queda: ya estaba de antes o se cambió después.'
     await cargarRecientes()
     alDia()
     if (consulta.value?.tipo === 'ubicacion') await consultarUbicacion(consulta.value.ubicacion.id)
     else if(consulta.value?.tipo==='articulo') await consultarArticulo(consulta.value.articulo.id)
+    // Después de las consultas, que limpian el aviso.
+    aviso.value = { tipo: 'success', texto: `Deshecho: ${resumen(m)}.${marca}` }
   } catch (e) {
     aviso.value = { tipo: 'warn', texto: mensajeError(e) }
   } finally {
@@ -701,7 +721,10 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <small v-else-if="alLocal" class="ayuda">Cada producto escaneado queda marcado «en el local», sin ubicación ni cantidad: lo que hay ahí se calcula con Dux. Escaneá una ubicación para volver a guardar en el depósito.</small>
     <small v-else-if="paso.modo !== 'consultar'" class="ayuda">Cada lectura de un producto suma la cantidad (1 si no la cambiás). También podés escanear y escribir «*3» para que el próximo vaya por 3.</small>
 
-    <Message v-if="aviso" :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
+    <div v-if="aviso" class="con-foto">
+      <FotoProducto v-if="fotoDe" :articulo-id="fotoDe.id" :nombre="nombreCompleto(fotoDe)" @cerrada="enfocar(true)" />
+      <Message :severity="aviso.tipo" class="aviso" role="status">{{ aviso.texto }}</Message>
+    </div>
     <Message v-if="avisoCola" severity="warn" class="aviso" role="alert">{{ avisoCola }}</Message>
     <div v-if="quitarMarcaDe" class="variantes" data-prueba="ofrecer-quitar-marca">
       <span>{{ nombreCompleto(quitarMarcaDe) }} está marcado «en el local», pero según Dux ya no queda ninguno ahí.</span>
@@ -709,7 +732,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       <Button label="Dejarla" severity="secondary" text @mousedown.prevent @click="quitarMarcaDe = null; enfocar(true)" />
     </div>
     <div v-if="variantes.length" class="variantes">
-      <Button v-for="a in variantes" :key="a.id" :label="variante(a) || a.nombre" severity="secondary" outlined @click="elegirVariante(a)" />
+      <Button v-for="a in variantes" :key="a.id" :label="[variante(a) || a.nombre, barrasMasChico(a.codigosBarra)].filter(Boolean).join(' · ')" severity="secondary" outlined @click="elegirVariante(a)" />
       <Button label="Descartar" severity="secondary" text @click="descartarEleccion" />
     </div>
     <div v-if="sinConfirmar" class="variantes">
@@ -740,7 +763,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
       <li v-for="c in consulta.contenido" :key="c.articulo.id">
         <button type="button" class="enlace" @click="abrir('articulo', c.articulo.id)">
           <strong>{{ c.articulo.nombre }}</strong>
-          <small>{{ [c.articulo.codigo, variante(c.articulo)].filter(Boolean).join(' · ') }}</small>
+          <small>{{ [variante(c.articulo), barrasMasChico(c.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small>
         </button>
         <Button v-if="puedeMover && c.cantidad > 0 && !c.articulo.noSeGuarda" label="Pasar al local" icon="pi pi-shop" text size="small" data-prueba="pasar-local" @click="pasarAlLocal(c.articulo, consulta.ubicacion, c.cantidad)" />
         <b class="numero">{{ verCantidad(c.cantidad) }}</b>
@@ -750,9 +773,10 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 
   <section v-else-if="consulta?.tipo === 'articulo'" class="consulta">
     <header>
+      <FotoProducto :articulo-id="consulta.articulo.id" :nombre="nombreCompleto(consulta.articulo)" @cerrada="enfocar(true)" />
       <div>
         <h2>{{ consulta.articulo.nombre }}</h2>
-        <small>{{ [consulta.articulo.codigo, variante(consulta.articulo)].filter(Boolean).join(' · ') }}</small>
+        <small>{{ [variante(consulta.articulo), barrasMasChico(consulta.articulo.codigosBarra)].filter(Boolean).join(' · ') }}</small>
       </div>
       <Button label="Ver en 3D" icon="pi pi-box" outlined :disabled="!resaltados.length" @click="ver3D" />
     </header>
@@ -800,7 +824,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
     <ul class="lista">
       <li v-for="g in guardadosLocal" :key="g.idLectura" :class="{ deshecho: g.deshecho }" :data-codigo="g.articulo.codigo">
         <div><span>{{ nombreCompleto(g.articulo) }}</span><small>{{ g.yaEstaba ? 'ya estaba en el local' : g.deshecho ? 'deshecho' : 'en el local' }}</small></div>
-        <Button v-if="!g.yaEstaba && !g.deshecho" label="Deshacer" icon="pi pi-undo" text size="small" @mousedown.prevent @click="deshacerLocal(g)" />
+        <Button v-if="!g.deshecho" label="Deshacer" icon="pi pi-undo" text size="small" @mousedown.prevent @click="deshacerLocal(g)" />
       </li>
     </ul>
   </section>
@@ -863,9 +887,12 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 .cantidad :deep(input) { font-size: 1.2rem; padding: .7rem .8rem; text-align: right; font-variant-numeric: tabular-nums; }
 .ayuda { color: var(--suave); }
 .aviso { margin: 0; }
+.con-foto { display: flex; gap: .6rem; align-items: center; }
+.con-foto .aviso { flex: 1; min-width: 0; }
 .variantes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .consulta, .recientes { margin-top: 1.5rem; }
 .consulta header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .5rem 1rem; }
+.consulta header > div { flex: 1; min-width: 12rem; }
 h2 { font-size: 1.25rem; margin: 0; }
 header small { color: var(--suave); }
 .totales,.progresivo { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; margin:.75rem 0; }

@@ -33,7 +33,7 @@ test('ABC calcula, filtra, audita una excepción y respeta el saldo',async({page
   await panel.getByLabel('Salidas mínimas').fill('1')
   await boton('Guardar y recalcular').click()
   await expect(panel.locator('b').first()).toContainText('Calculado el')
-  await panel.getByPlaceholder('SKU o producto').fill(sku)
+  await panel.getByPlaceholder('Producto').fill(sku)
   await boton('Filtrar').click()
   const fila=panel.locator('article').filter({hasText:'2 unidades'}).first()
   await expect(fila).toContainText('1 salida')

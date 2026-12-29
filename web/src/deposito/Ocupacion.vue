@@ -139,10 +139,10 @@ async function guardar() {
     <details>
       <summary>Medidas por producto</summary>
       <div class="linea">
-        <input id="oc-codigo" v-model="codigo" placeholder="Código o barras" @keydown.enter.prevent="buscar">
+        <input id="oc-codigo" v-model="codigo" placeholder="Nombre o código de barras" @keydown.enter.prevent="buscar">
         <button type="button" @click="buscar">Buscar producto</button>
         <select v-if="articulos.length" v-model="seleccionado" aria-label="Variante" @change="elegir">
-          <option v-for="a in articulos" :key="a.id" :value="a.id">{{a.codigo}} · {{a.nombre}} {{a.talle}} {{a.color}}</option>
+          <option v-for="a in articulos" :key="a.id" :value="a.id">{{a.nombre}} {{a.talle}} {{a.color}}</option>
         </select>
       </div>
       <div class="linea" v-if="lista">

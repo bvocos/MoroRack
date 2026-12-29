@@ -47,7 +47,7 @@ test('parte del depósito y parte del local: un corte de wifi no lo cuenta dos v
     if (cortes++ === 0) { await route.fetch(); await route.abort('internetdisconnected') } else await route.continue()
   })
   await dialogo.getByRole('button', { name: 'Salió del local' }).click()
-  await expect(avisoPedido(page)).toContainText('Salió del local 3 × LOCAL-SL.')
+  await expect(avisoPedido(page)).toContainText('Salió del local 3 × Muñequera del Local.')
   await expect(avisoPedido(page)).toContainText('Según Dux en el local hay 2, y salen 3. Revisá Dux.')
   expect(cortes).toBe(2)
   await page.unroute(u => esLocal(u))
@@ -60,7 +60,7 @@ test('parte del depósito y parte del local: un corte de wifi no lo cuenta dos v
   await linea(page, 'LOCAL-SL').locator('[data-prueba="local-deshacer"]').click()
   await expect(page.locator('#l-cantidad')).toHaveValue('3')
   await dialogo.getByRole('button', { name: 'Deshacer' }).click()
-  await expect(avisoPedido(page)).toHaveText('Se deshizo la salida del local de 3 × LOCAL-SL.')
+  await expect(avisoPedido(page)).toHaveText('Se deshizo la salida del local de 3 × Muñequera del Local.')
   await expect(page.locator('[data-prueba="estado"]')).toHaveText('Armando')
   await expect(linea(page, 'LOCAL-SL').locator('[data-prueba="del-local"]')).toHaveCount(0)
 })
@@ -80,12 +80,13 @@ test('se canceló después de salir del local: se confirma que volvió al local'
   await expect(page.getByText('Volvió al local', { exact: false }).first()).toBeVisible()
   await linea(page, 'LOCAL-SL').locator('[data-prueba="local-volver"]').click()
   await page.locator('[data-prueba="dialogo-local"]').getByRole('button', { name: 'Volvió al local' }).click()
-  await expect(avisoPedido(page)).toHaveText('Volvió al local 1 × LOCAL-SL.')
+  await expect(avisoPedido(page)).toHaveText('Volvió al local 1 × Muñequera del Local.')
   await expect(linea(page, 'LOCAL-SL').locator('[data-prueba="local-volver"]')).toHaveCount(0)
 })
 
 test('salió sin registrar: se dice que salió del local y, al marcar lo demás «No sale del depósito», queda despachado', async ({ browser, page }) => {
-  const pedido: PedidoTn = { id: 910503, numero: 503, productos: [delLocal(1), { sku: 'REGALO-SL', nombre: 'Regalo sin código', cantidad: 1 }] }
+  // El regalo viene sin SKU: no se sabe de dónde salió y lo decide una persona (con un código sin stock ubicado se cerraría solo).
+  const pedido: PedidoTn = { id: 910503, numero: 503, productos: [delLocal(1), { sku: null, nombre: 'Regalo sin código', cantidad: 1 }] }
   const id = await llega(pedido)
   await enLaTienda({ ...pedido, envio: 'shipped' })
   await revisar()
@@ -93,12 +94,12 @@ test('salió sin registrar: se dice que salió del local y, al marcar lo demás 
   await abrirPedido(page, id)
   await linea(page, 'LOCAL-SL').locator('[data-prueba="local-sale"]').click()
   await page.locator('[data-prueba="dialogo-local"]').getByRole('button', { name: 'Salió del local' }).click()
-  await expect(avisoPedido(page)).toContainText('Salió del local 1 × LOCAL-SL.')
+  await expect(avisoPedido(page)).toContainText('Salió del local 1 × Muñequera del Local.')
   await expect(linea(page, 'LOCAL-SL').locator('[data-prueba="del-local"]')).toHaveText('Salió del local: 1')
 
   const { contexto, page: encargado } = await como(browser, 'encargado')
   await abrirPedido(encargado, id)
-  await linea(encargado, 'REGALO-SL').getByRole('button', { name: 'Elegir artículo' }).click()
+  await encargado.locator('.lineas li').filter({ hasText: 'Regalo sin código' }).getByRole('button', { name: 'Elegir artículo' }).click()
   await encargado.getByRole('dialog').getByRole('button', { name: 'No sale del depósito' }).click()
   await expect(encargado.locator('[data-prueba="estado"]')).toHaveText('Despachado')
   await expect(encargado.locator('.historia')).toContainText('Armado por armador')

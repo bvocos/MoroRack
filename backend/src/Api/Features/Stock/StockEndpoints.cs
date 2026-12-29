@@ -49,6 +49,7 @@ public static partial class StockEndpoints
         MapearCiclicos(grupo);
         CargaInicial.Mapear(grupo);
         LocalStock.Mapear(grupo);
+        NuncaExhibidos.Mapear(grupo);
         grupo.MapGet("/movimientos", Historial).RequerirPermiso("stock.ver");
         grupo.MapGet("/recepciones", Recepciones).RequerirPermiso("stock.mover");
         grupo.MapGet("/recepciones/{id:guid}", VerRecepcion).RequerirPermiso("stock.mover");
@@ -308,9 +309,9 @@ public static partial class StockEndpoints
             return Conflicto("sector","La ubicación no pertenece al sector elegido.");
         var motivo = p.DesdeId is null ? MotivoMovimiento.Guardar : p.HaciaId is null ? MotivoMovimiento.Retirar : MotivoMovimiento.Mover;
         if (articulo.NoSeGuarda && motivo != MotivoMovimiento.Retirar)
-            return Conflicto("noSeGuarda", $"{articulo.Codigo} está marcado como «no se guarda en el depósito».");
+            return Conflicto("noSeGuarda", $"{articulo.Visible()} está marcado como «no se guarda en el depósito».");
         if (!articulo.Activo && motivo == MotivoMovimiento.Guardar)
-            return Conflicto("inactivo", $"{articulo.Codigo} ya no está habilitado en Dux: no se puede guardar.");
+            return Conflicto("inactivo", $"{articulo.Visible()} ya no está habilitado en Dux: no se puede guardar.");
 
         // Lo que falta pudo cambiar desde que se vio la lista: otra persona guardó, hubo una venta o un pedido, o se sincronizó Dux.
         // No se sabe cuál fue, así que el aviso no culpa a nadie. Con el cerrojo tomado, se compara y se avisa.
@@ -341,8 +342,14 @@ public static partial class StockEndpoints
         var resultado = await Registrar(db, persona, articulo, original.Cantidad, original.HaciaId, original.DesdeId, MotivoMovimiento.Deshacer, null, id, null, ct,
             original.LineaPedidoId);
         if (resultado.Error is not null) return resultado.Error;
+        // Deshacer «Pasar al local» deshace las dos cosas: el retiro y, si la puso ese pase, la marca.
+        var quitada = original.IdLectura is { } lectura && original.Nota == LocalStock.Pasado
+            ? await LocalStock.DeshacerPase(db, persona, articulo, lectura, ct) : null;
         await transaccion.CommitAsync(ct);
-        return Results.Ok(resultado.Respuesta);
+        if (quitada is null) return Results.Ok(resultado.Respuesta);
+        var respuesta = JsonSerializer.SerializeToNode(resultado.Respuesta, JsonSerializerOptions.Web)!.AsObject();
+        respuesta["paseAlLocal"] = new System.Text.Json.Nodes.JsonObject { ["quitada"] = quitada.Value };
+        return Results.Ok(respuesta);
     }
 
     internal sealed record Resultado(IResult? Error, object? Respuesta);
@@ -369,7 +376,7 @@ public static partial class StockEndpoints
             if (fichas[d].ZonaId != null && recepcionId == null && saldoDesde >= cantidad && saldoDesde - cantidad < await EnRecepcion(db, d, articulo.Id, ct))
                 return new(Conflicto("recepcion", "Hay unidades pendientes de almacenamiento. Completá el traslado desde Recepciones."), null);
             if (saldoDesde < cantidad)
-                return new(Conflicto("saldo", $"En {fichas[d].Codigo} hay {saldoDesde:0.###} de {articulo.Codigo}: no alcanza para sacar {cantidad:0.###}.",
+                return new(Conflicto("saldo", $"En {fichas[d].Codigo} hay {saldoDesde:0.###} de {articulo.Visible()}: no alcanza para sacar {cantidad:0.###}.",
                     new { disponible = saldoDesde }), null);
         }
         var movimiento = new Movimiento
@@ -431,8 +438,9 @@ public static partial class StockEndpoints
         var cambiados = 0;
         foreach (var a in articulos.Except(omitidos).Where(a => a.EnLocal != p.EnLocal))
         {
-            a.EnLocal = p.EnLocal;
-            a.EnLocalDesde = p.EnLocal ? ahora : null;
+            var (primeraAntes, ultimaAntes) = (a.PrimeraVezLocal, a.UltimaVezLocal);
+            if (p.EnLocal) LocalStock.Poner(a, ahora);
+            else (a.EnLocal, a.EnLocalDesde) = (false, null);
             cambiados++;
             // El artículo no es una Entidad (lo escribe la sincronización): el cambio se registra a mano.
             db.RegistrosAuditoria.Add(new RegistroAuditoria
@@ -443,8 +451,11 @@ public static partial class StockEndpoints
                 Accion = "Cambio",
                 Entidad = "Articulo",
                 EntidadId = a.Id.ToString(),
-                Descripcion = string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x))),
-                DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?> { ["EnLocal"] = new { antes = !p.EnLocal, ahora = p.EnLocal } }, Json),
+                Descripcion = a.Visible(),
+                DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["EnLocal"] = new { antes = !p.EnLocal, ahora = p.EnLocal }, ["primeraAntes"] = primeraAntes, ["ultimaAntes"] = ultimaAntes,
+                }, Json),
             });
         }
         await db.SaveChangesAsync(ct);
@@ -493,7 +504,7 @@ public static partial class StockEndpoints
                 Accion = "Cambio",
                 Entidad = "Articulo",
                 EntidadId = a.Id.ToString(),
-                Descripcion = string.Join(' ', new[] { a.Codigo, a.Talle, a.Color }.Where(x => !string.IsNullOrEmpty(x))),
+                Descripcion = a.Visible(),
                 DetalleJson = JsonSerializer.Serialize(new Dictionary<string, object?> { ["NoSeGuarda"] = new { antes = !p.NoSeGuarda, ahora = p.NoSeGuarda } }, Json),
             });
         }
@@ -527,9 +538,9 @@ public static partial class StockEndpoints
             codigoFija = f.Codigo;
         }
         if (p.NoSeGuarda && articulo.EnLocal)
-            return Conflicto("enLocal", $"{articulo.Codigo} está marcado «Local»: un producto del local no puede ser también «no se guarda». Sacale la marca primero.");
+            return Conflicto("enLocal", $"{articulo.Visible()} está marcado «Local»: un producto del local no puede ser también «no se guarda». Sacale la marca primero.");
         if (p.NoSeGuarda && !articulo.NoSeGuarda && (await Saldos.Calcular(db, articulo: id, ct: ct)).Any(s => s.Cantidad > 0))
-            return Conflicto("conStock", $"{articulo.Codigo} está guardado en el depósito: retiralo antes de marcarlo como «no se guarda».");
+            return Conflicto("conStock", $"{articulo.Visible()} está guardado en el depósito: retiralo antes de marcarlo como «no se guarda».");
 
         var cambios = new Dictionary<string, object?>();
         if (articulo.UbicacionFijaId != p.UbicacionFijaId)
@@ -549,7 +560,7 @@ public static partial class StockEndpoints
                 Accion = "Cambio",
                 Entidad = "Articulo",
                 EntidadId = articulo.Id.ToString(),
-                Descripcion = string.Join(' ', new[] { articulo.Codigo, articulo.Talle, articulo.Color }.Where(x => !string.IsNullOrEmpty(x))),
+                Descripcion = articulo.Visible(),
                 DetalleJson = JsonSerializer.Serialize(cambios, Json),
             });
         await db.SaveChangesAsync(ct);

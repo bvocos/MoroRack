@@ -12,7 +12,7 @@ import Dialog from 'primevue/dialog'
 type Tipo = 'local' | 'sinUbicar' | 'sobrante' | 'sinDato' | 'fisico' | 'reconteo' | 'pendientes' | 'diferencias' | 'todas'
 interface Fila {
   enLocal:boolean; local:number|null
-  id:string; codigo:string; nombre:string; talle:string|null; color:string|null; dux:number|null
+  id:string; codigo:string; nombre:string; talle:string|null; color:string|null; barras:string|null; dux:number|null
   pendiente:number; ubicado:number; esperado:number|null; diferencia:number|null; marca:string|null; categoria:string|null
   verificado:number|null; sinVerificar:number; faltanteFisico:number; sobranteFisico:number; ultimoConteo:string|null
   porLocalizar:number|null; excesoLocalizado:number|null; porDevolver:number; salidaSinRegistrar:number
@@ -59,8 +59,8 @@ async function exportar() {
   try {
     const {data}=await http.get<Respuesta>('/pedidos/comparacion',{params:{...parametros(),exportar:true}})
     if(!data.filas.length) { error.value='Sin diferencias para exportar en este filtro.'; return }
-    const lineas=['Código;Producto;Talle;Color;Marca;Categoría;Dux;Pagado sin retirar;Por devolver;Salida sin registrar;Esperado;Localizado;Local seg?n Dux;Por localizar;Exceso localizado;Verificado;Sin verificar;Faltante físico;Sobrante físico;Último conteo vigente;Sincronización Dux;Revisión;Responsable;Fecha de revisión']
-    for(const f of data.filas) lineas.push([f.codigo,f.nombre,f.talle,f.color,f.marca,f.categoria,f.dux,f.pendiente,
+    const lineas=['Producto;Talle;Color;Código de barras;Marca;Categoría;Dux;Pagado sin retirar;Por devolver;Salida sin registrar;Esperado;Localizado;Local según Dux;Por localizar;Exceso localizado;Verificado;Sin verificar;Faltante físico;Sobrante físico;Último conteo vigente;Sincronización Dux;Revisión;Responsable;Fecha de revisión']
+    for(const f of data.filas) lineas.push([f.nombre,f.talle,f.color,f.barras,f.marca,f.categoria,f.dux,f.pendiente,
       f.porDevolver,f.salidaSinRegistrar,f.esperado,f.ubicado,f.local,f.porLocalizar,f.excesoLocalizado,f.verificado,f.sinVerificar,
       f.faltanteFisico,f.sobranteFisico,fecha(f.ultimoConteo),fecha(data.sincronizacion),f.revision,f.responsable,fecha(f.revisadoEn)].map(celda).join(';'))
     const a=document.createElement('a')
@@ -130,7 +130,7 @@ const signo = (n: number | null) => (n === null ? '—' : n > 0 ? `+${verCantida
   <p v-if="datos">Última sincronización exitosa de Dux · {{fecha(datos.sincronizacion)}}</p>
   <div class="filtros">
     <SelectButton v-model="tipo" :options="TIPOS" option-label="texto" option-value="valor" :allow-empty="false" aria-label="Qué mostrar" />
-    <InputText v-model="buscar" placeholder="Buscar código, nombre, talle o color" aria-label="Buscar" />
+    <InputText v-model="buscar" placeholder="Buscar nombre, código de barras, talle o color" aria-label="Buscar" />
     <select v-model="sector" aria-label="Sector"><option value="">Todos los sectores</option><option v-for="s in datos?.sectores" :key="s.id" :value="s.id">{{s.nombre}}</option></select>
     <select v-model="marca" aria-label="Marca"><option value="">Todas las marcas</option><option v-for="m in datos?.marcas" :key="m">{{m}}</option></select>
     <select v-model="categoria" aria-label="Categoría"><option value="">Todas las categorías</option><option v-for="c in datos?.categorias" :key="c">{{c}}</option></select>
@@ -139,7 +139,7 @@ const signo = (n: number | null) => (n === null ? '—' : n > 0 ? `+${verCantida
   </div>
   <Dialog :visible="!!elegida" modal header="Revisión de inventario" @update:visible="elegida=null" :style="{width:'30rem',maxWidth:'96vw'}">
     <template v-if="elegida">
-      <p>{{elegida.codigo}} · {{variante(elegida)}} · {{elegida.nombre}}</p>
+      <p>{{[elegida.nombre, variante(elegida), elegida.barras].filter(Boolean).join(' · ')}}</p>
       <p v-if="elegida.nota">{{elegida.nota}}</p>
       <textarea v-model="nota" rows="4" style="width:100%" maxlength="500" :placeholder="abierta(elegida)?'Resolución de la diferencia':'Motivo y ubicaciones a recontar'"/>
       <p>Queda registrado en auditoría. Los saldos se mantienen.</p>
@@ -156,7 +156,7 @@ const signo = (n: number | null) => (n === null ? '—' : n > 0 ? `+${verCantida
       </thead>
       <tbody>
         <tr v-for="f in datos.filas" :key="f.id" :data-codigo="f.codigo">
-          <td><RouterLink :to="{path:'/stock',query:{articulo:f.id}}">{{ f.codigo }}</RouterLink> {{ variante(f) }}<small>{{ f.nombre }}</small><small>{{[f.marca,f.categoria].filter(Boolean).join(' · ')}}</small></td>
+          <td><RouterLink :to="{path:'/stock',query:{articulo:f.id}}">{{ f.nombre }}</RouterLink> {{ variante(f) }}<small v-if="f.barras">{{ f.barras }}</small><small>{{[f.marca,f.categoria].filter(Boolean).join(' · ')}}</small></td>
           <td class="n" :class="{ negativo: (f.dux ?? 0) < 0 }">{{ f.dux === null ? 's/d' : verCantidad(f.dux) }}</td>
           <td><small v-if="f.pendiente">Pagado sin retirar {{verCantidad(f.pendiente)}}</small><small v-if="f.porDevolver">Por devolver {{verCantidad(f.porDevolver)}}</small><small v-if="f.salidaSinRegistrar">Salida sin registrar {{verCantidad(f.salidaSinRegistrar)}}</small></td>
           <td class="n">{{ f.esperado === null ? '—' : verCantidad(f.esperado) }}</td>

@@ -33,6 +33,8 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
     private long webhooks;
 
     public Dictionary<long, JsonObject> Pedidos { get; } = [];
+    /// <summary>Productos con sus fotos (<c>images</c>) y variantes (<c>image_id</c>), para <c>/products?ids=</c>.</summary>
+    public Dictionary<long, JsonObject> Productos { get; } = [];
     public List<PedidoTn> Recibidos { get; } = [];
     public List<JsonObject> Webhooks { get; } = [];
     /// <summary>Códigos de autorización válidos (de un solo uso, como los reales).</summary>
@@ -172,6 +174,8 @@ internal sealed class ServidorTiendaNubeFalso : HttpMessageHandler
                     id = duenio.Tienda, name = new { es = duenio.Tienda == Tienda ? NombreTienda : "Otra tienda" },
                     original_domain = "empire-pruebas.mitiendanube.com", email = "duenio@ejemplo.com",
                 }),
+                ("products", 3) when consulta.GetValueOrDefault("ids") is { } ids => Json(HttpStatusCode.OK, new JsonArray(ids.Split(',')
+                    .Select(i => long.TryParse(i, out var n) && Productos.TryGetValue(n, out var p) ? (JsonNode)p.DeepClone() : null).Where(p => p is not null).Take(30).ToArray())),
                 ("products", 3) => Json(HttpStatusCode.OK, new JsonArray()),
                 ("orders", 3) => Lista(consulta),
                 ("orders", 4) when long.TryParse(partes[3], out var id) => Pedidos.TryGetValue(id, out var p) ? Json(HttpStatusCode.OK, ConDespachos(p, consulta)) : Json(HttpStatusCode.NotFound, new { code = 404 }),

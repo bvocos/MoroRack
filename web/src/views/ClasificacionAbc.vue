@@ -67,22 +67,22 @@ onMounted(()=>consultar())
           <Button label="Guardar y recalcular" type="submit" :disabled="plan.hastaA>=plan.hastaB"/>
         </form>
       </details>
-      <small>Se suman unidades retiradas y despachadas. Cada pedido cuenta una vez por SKU y por variante. Los empates conservan la misma clase.</small>
+      <small>Se suman unidades retiradas y despachadas. Cada pedido cuenta una vez por modelo y por variante. Los empates conservan la misma clase.</small>
       <form class="campos" @submit.prevent="consultar()">
-        <select v-model="nivel" aria-label="Nivel ABC" @change="consultar()"><option>Variante</option><option>SKU</option></select>
+        <select v-model="nivel" aria-label="Nivel ABC" @change="consultar()"><option>Variante</option><option value="SKU">Modelo</option></select>
         <select v-model="clase" aria-label="Clase ABC" @change="consultar()">
           <option value="">Todas las clases</option>
           <option v-for="k in ['A','B','C','Sin historial','Manual']" :key="k">{{k}}</option>
         </select>
-        <input v-model.trim="buscar" placeholder="SKU o producto" type="search"/>
+        <input v-model.trim="buscar" placeholder="Producto" type="search"/>
         <Button type="submit" label="Filtrar"/>
       </form>
       <span role="status">{{ocupado?'Calculando…':total+' resultados'}}</span>
       <article v-for="f in filas" :key="f.id">
-        <div><strong>{{f.efectiva??'Sin clase'}}</strong> <b>{{f.sku}}</b> · {{f.nombre}}</div>
+        <div><strong>{{f.efectiva??'Sin clase'}}</strong> {{f.nombre}}</div>
         <span>{{verCantidad(f.unidades)}} {{f.unidades===1?'unidad':'unidades'}} · {{f.salidas}} {{f.salidas===1?'salida':'salidas'}}</span>
         <small v-if="!f.clase">Historial insuficiente</small>
-        <small v-if="f.motivo">{{f.excepcion?'Excepción manual':'Heredada del SKU'}} · {{f.motivo}} · Calculada {{f.clase??'sin clase'}}</small>
+        <small v-if="f.motivo">{{f.excepcion?'Excepción manual':'Heredada del modelo'}} · {{f.motivo}} · Calculada {{f.clase??'sin clase'}}</small>
         <Button v-if="gestiona && editando!==f.id" label="Excepción" text size="small" @click="editar(f)"/>
         <form v-if="gestiona && editando===f.id" class="campos" @submit.prevent="consultar('guardar',pagina)">
           <select v-model="manual" aria-label="Clase manual"><option value="">Automática</option><option>A</option><option>B</option><option>C</option></select>

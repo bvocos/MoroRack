@@ -63,6 +63,22 @@ export const ITEMS: Item[] = [
   { cod: 'LOC3-P', nombre: 'Local Pase Celular', stock: 10, barras: ['7790000150033'] },
   { cod: 'LOC3-Q', nombre: 'Local Vuelta Celular', stock: 2, barras: ['7790000150034'] },
   { cod: 'LOC3-F', nombre: 'Poquito Celular', stock: 1, barras: ['7790000150035'] },
+  // Sólo para «nunca se exhibieron» (dispositivos-exhibidos.spec.ts), uno por pantalla: un modelo en dos talles y uno solo.
+  { cod: 'EXH1', nombre: 'Exhibir Computadora', detalles: [
+    { id: 911, talle: 'S', color: 'Negro', stock: 3, barras: '7790000160011' },
+    { id: 912, talle: 'M', color: 'Negro', stock: 4, barras: '7790000160012' },
+  ] },
+  { cod: 'EXH1-SOLO', nombre: 'Exhibir Solo Computadora', stock: 2, barras: ['7790000160013'] },
+  { cod: 'EXH2', nombre: 'Exhibir Tablet', detalles: [
+    { id: 921, talle: 'S', color: 'Negro', stock: 3, barras: '7790000160021' },
+    { id: 922, talle: 'M', color: 'Negro', stock: 4, barras: '7790000160022' },
+  ] },
+  { cod: 'EXH2-SOLO', nombre: 'Exhibir Solo Tablet', stock: 2, barras: ['7790000160023'] },
+  { cod: 'EXH3', nombre: 'Exhibir Celular', detalles: [
+    { id: 931, talle: 'S', color: 'Negro', stock: 3, barras: '7790000160031' },
+    { id: 932, talle: 'M', color: 'Negro', stock: 4, barras: '7790000160032' },
+  ] },
+  { cod: 'EXH3-SOLO', nombre: 'Exhibir Solo Celular', stock: 2, barras: ['7790000160033'] },
   // Sólo para el minimapa del pedido (dispositivos-minimapa.spec.ts): dos en el depósito, uno del local y uno sin ubicar.
   { cod: 'MAPA-1', nombre: 'Minimapa Uno', stock: 30, barras: ['7790000140001'] },
   { cod: 'MAPA-2', nombre: 'Minimapa Dos', stock: 30, barras: ['7790000140002'] },
@@ -83,6 +99,18 @@ export const ITEMS: Item[] = [
     { id: 72, talle: null, color: 'Blanco', stock: 1, barras: '7790000120802' },
     { id: 73, talle: null, color: 'Rojo', stock: 0, barras: '7790000120803' },
   ] },
+  // Sólo para las fotos (dispositivos-fotos.spec.ts), uno por pantalla: con variantes, sin foto y con un emparejado dudoso.
+  ...[1, 2, 3].flatMap(n => [
+    { cod: `FOTO${n}`, nombre: `Remera con Foto ${n}`, detalles: [
+      { id: 1700 + n * 10 + 1, talle: 'S', color: null, stock: 5, barras: `77900001700${n}1` },
+      { id: 1700 + n * 10 + 2, talle: 'M', color: null, stock: 5, barras: `77900001700${n}2` },
+    ] },
+    { cod: `FOTO${n}-SIN`, nombre: `Gorra sin Foto ${n}`, stock: 5, barras: [`77900001700${n}3`] },
+    { cod: `FOTO${n}-DUDA`, nombre: `Muñequera Dudosa ${n}`, stock: 5, barras: [`77900001700${n}4`] },
+  ]),
+  // Sólo para «sin SKU a la vista» (sin-sku.spec.ts): dos que se ven iguales, sin código de barras; los distingue la marca.
+  { cod: 'SINB-1', nombre: 'Gemelo Sin Barras', stock: 3 },
+  { cod: 'SINB-2', nombre: 'Gemelo Sin Barras', stock: 2 },
   // Sólo para «Sale del local»: Dux atrasado (−1), así lo que sale del local supera lo que Dux dice que hay y avisa.
   { cod: 'LOCAL-SL', nombre: 'Muñequera del Local', stock: -1, barras: ['7790000120701'] },
   { cod: 'TOALLA', nombre: 'Toalla por Pantalla', detalles: [
