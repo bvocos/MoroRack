@@ -3,7 +3,7 @@
 ## Exploración mínima
 
 - Reutilizá el contexto de la sesión. Localizá primero el archivo, componente, clase o función pertinente con `rg` o `git grep` dentro del módulo afectado.
-- Empezá con un máximo orientativo de 5 archivos relevantes. Ampliá el alcance progresivamente solo si una dependencia técnica real lo exige para completar la tarea.
+- Empezá con un máximo orientativo de 5 archivos relevantes. Este límite no se aplica al buscar todos los usos de lo que vas a cambiar. En los demás casos, ampliá el alcance solo si una dependencia técnica lo exige.
 - Leé solo los fragmentos necesarios. Evitá archivos completos si bastan fragmentos y no releas código sin cambios.
 - No explores módulos ajenos ni hagas búsquedas recursivas globales por defecto. Las auditorías generales requieren autorización expresa.
 - No cargues documentación completa, migraciones, dependencias, archivos generados, logs extensos ni archivos de bloqueo salvo necesidad concreta.
@@ -11,20 +11,40 @@
 ## Implementación y pruebas
 
 - Aplicá el cambio mínimo de forma incremental con Clean Code y SOLID. Reutilizá componentes y funciones. Evitá duplicaciones y refactorizaciones no solicitadas.
-- Revisá solo el diff generado y las dependencias afectadas. Ejecutá únicamente las [pruebas relacionadas](README.md#pruebas) sin repetir resultados aún válidos. Justificá cualquier ampliación por riesgo de regresión u otra necesidad concreta.
+- Revisá el diff generado y las dependencias afectadas.
 - Usá Playwright para pruebas funcionales y E2E. Reutilizá la configuración y los fixtures existentes. No sustituyas Playwright por verificaciones manuales en Chrome.
-- Cubrí flujos exitosos, errores y casos límite. Validá escritorio y móvil cuando corresponda.
 - Conservá las pruebas unitarias y de integración existentes. Evitá refactorizaciones de pruebas fuera de alcance y dependencias redundantes.
+
+## Cómo probar cada cambio
+
+1. Antes de empezar, traé `develop`, mirá los PR abiertos y confirmá que la CI de `develop` esté en verde. Si está en rojo, avisá antes de seguir. Trabajá en una rama nueva.
+2. Antes de cambiar una dirección de la API, un parámetro, una respuesta, un texto de pantalla, un permiso o una tabla, buscá con `git grep` todos los lugares que lo usan en `backend`, `web/src`, `web/e2e` y `backend/tests`. Actualizalos en el mismo cambio.
+3. Si es un error, escribí primero una prueba que falle por ese motivo y después corregilo. Si es una función nueva, probá que ande, el error esperado, los permisos y el caso límite, en computadora y en celular si tiene pantalla.
+4. Si agregás una separación de datos (planta, sector, usuario), probá con dos. Lo de una no se ve ni se modifica desde la otra. Revisá todas las consultas, no solo la principal.
+5. Mientras programás, corré las [pruebas relacionadas](README.md#pruebas). Antes de abrir el PR, corré **todas** con el PostgreSQL de pruebas prendido.
+   - En la raíz, `dotnet test`.
+   - En `web`, `npm test`, `npm run build` y `npm run test:e2e`.
+   - Si tocaste entidades, `dotnet ef migrations has-pending-model-changes --project backend/src/Api`.
+
+   Si solo cambiaste documentación, alcanza con la CI.
+6. Cada prueba prepara sus datos y deja todo como estaba, aunque falle. Tiene que pasar sola y en la tanda completa.
+7. Si una prueba falla, buscá la causa. No la borres, no la saltees, no aflojes lo que comprueba ni le subas el tiempo para que pase. Si cambia a propósito lo que se espera, explicalo en el PR. Si la falla es ajena, demostralo corriendo la misma prueba en `develop`.
+8. Si hay migración, probala también sobre una base de prueba con datos cargados. Las ubicaciones, el stock y los pedidos tienen que quedar iguales.
+9. Después de traer `develop` y resolver conflictos, volvé a correr todo.
+10. Nunca subas directo a `develop` ni a `main`. Con mi autorización, subí la rama y abrí un PR chico. Se une solo con `validar` y `pantallas` en verde.
+11. No digas «listo» si algo no se corrió o falló. Cerrá siempre con qué cambiaste, cuántas pruebas pasaron y fallaron de cada tipo, qué no pudiste correr y por qué, y el estado de la CI.
+
+Las pruebas usan siempre bases y datos de prueba aislados y servidores falsos. Nunca uses Railway, el Dux real ni la Tienda Nube real para probar.
 
 ## Seguridad e integridad
 
 - Preservá datos, identificadores, códigos, ubicaciones, etiquetas, saldos e historial. Cambiá el esquema solo mediante migraciones EF Core versionadas y no destructivas.
-- Mantené Dux en solo lectura, salvo los ajustes de stock aprobados por un Administrador (ver CLAUDE.md y docs/plan.md). Usá servicios simulados, bases y datos de prueba aislados. Protegé credenciales y datos personales.
-- Trabajá localmente. Cada push o despliegue requiere autorización expresa para esa entrega.
+- Mantené Dux en solo lectura, salvo los ajustes de stock aprobados por un Administrador (ver CLAUDE.md y docs/plan.md). Esta excepción nunca habilita servicios reales en pruebas. Protegé credenciales y datos personales.
+- Trabajá localmente. Cada publicación de una rama y cada despliegue requieren autorización expresa para esa entrega. Respetá la regla 10.
 
 ## Respuesta
 
-Respondé en español rioplatense. Informá únicamente cambios, resultados de pruebas, errores y pendientes, sin omitir fallos. Usá un máximo de 10 líneas, salvo que un problema requiera mayor explicación.
+Respondé en español rioplatense. Informá únicamente cambios, resultados de pruebas, errores y pendientes, sin omitir fallos. El máximo de 10 líneas no se aplica al informe de pruebas ni cuando un problema requiere mayor explicación.
 
 ## Mapa de consulta
 
