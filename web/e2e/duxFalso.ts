@@ -134,6 +134,11 @@ interface MovimientoFalso { id: number; registrado: string; deposito: number; co
 /** Lo que las pruebas controlan del Dux falso con POST /__dux: cuántos POST registra y contesta 503, si falta el permiso y si contesta «stock insuficiente». */
 const control = { registrarY503: 0, sinPermiso: false, sinStock: false, posts: 0 }
 const movimientos: MovimientoFalso[] = []
+/** Ajustes de stock cargados a mano en Dux (GET /v2/ajustes-stock): cada ítem con su variación, con signo. */
+const ajustesManuales: { id: number; registrado: string; deposito: number; items: { cod: string; det: number | null; variacion: number }[] }[] = []
+/** Dux da las fechas como yyyy-MM-dd, sin hora, en la zona horaria de la cuenta (Argentina). */
+const dia = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3600_000).toISOString().slice(0, 10)
+const enRango = (url: URL, iso: string) => dia(iso) >= (url.searchParams.get('fecha_desde') ?? '') && dia(iso) <= (url.searchParams.get('fecha_hasta') ?? '')
 let proximoMovimiento = 5000
 
 function filaDe(cod: string, det: number | null): { stock?: number } | undefined {
@@ -152,7 +157,7 @@ function aplicar(m: MovimientoFalso) {
 }
 
 const movimientoJson = (m: MovimientoFalso, conItems: boolean) => ({
-  id_ingreso_egreso_stock: m.id, fecha: m.registrado.slice(0, 10), fecha_registro: m.registrado, tipo: m.items[0]?.tipo,
+  id_ingreso_egreso_stock: m.id, fecha: dia(m.registrado), fecha_registro: dia(m.registrado), tipo: m.items[0]?.tipo,
   deposito: 'Depósito de prueba', cod_externo: m.codExterno, estado: 'EMITIDO',
   ...(conItems ? { items: m.items.map(i => ({ cod_item: i.cod, item: i.cod, tipo: i.tipo, cantidad: i.cantidad, id_det_item: i.det })) } : {}),
 })
@@ -173,9 +178,14 @@ export function arrancarDuxFalso(puerto: number): Promise<Server> {
       respuesta.end(JSON.stringify(cuerpo))
     }
     if (url.pathname === '/__dux' && pedido.method === 'POST') {
-      const orden = JSON.parse(texto || '{}') as { stock?: { cod: string; det: number | null; delta: number }; movimiento?: { cod: string; det: number | null; tipo: string; cantidad: number }; registrarY503?: number; sinPermiso?: boolean; sinStock?: boolean }
+      const orden = JSON.parse(texto || '{}') as { stock?: { cod: string; det: number | null; delta: number }; movimiento?: { cod: string; det: number | null; tipo: string; cantidad: number }; ajusteManual?: { cod: string; det: number | null; variacion: number }; registrarY503?: number; sinPermiso?: boolean; sinStock?: boolean }
       if (orden.stock) { const fila = filaDe(orden.stock.cod, orden.stock.det)!; fila.stock = (fila.stock ?? 0) + orden.stock.delta }
       if (orden.movimiento) aplicar({ id: ++proximoMovimiento, registrado: new Date().toISOString(), deposito: 1, codExterno: null, items: [orden.movimiento] })
+      if (orden.ajusteManual) {
+        const fila = filaDe(orden.ajusteManual.cod, orden.ajusteManual.det)!
+        fila.stock = (fila.stock ?? 0) + orden.ajusteManual.variacion
+        ajustesManuales.push({ id: ++proximoMovimiento, registrado: new Date().toISOString(), deposito: 1, items: [orden.ajusteManual] })
+      }
       if (orden.registrarY503 !== undefined) control.registrarY503 = orden.registrarY503
       if (orden.sinPermiso !== undefined) control.sinPermiso = orden.sinPermiso
       if (orden.sinStock !== undefined) control.sinStock = orden.sinStock
@@ -211,6 +221,13 @@ export function arrancarDuxFalso(puerto: number): Promise<Server> {
       if (control.registrarY503 > 0) { control.registrarY503--; return error(503, 'SERVICIO_NO_DISPONIBLE', 'Servicio no disponible.') }
       return enviar(201, { datos: { id_ingreso_egreso_stock: m.id }, id_solicitud: `req_${++solicitud}` })
     }
+    const detallesAjuste = /^v2\/ajustes-stock\/(\d+)\/detalles$/.exec(ruta)
+    if (detallesAjuste) {
+      const a = ajustesManuales.find(x => x.id === Number(detallesAjuste[1]))
+      if (!a) return enviar(404, { error: { codigo: 'NO_ENCONTRADO', mensaje: 'No existe ese ajuste.', id_solicitud: 'req_error' } })
+      return pagina(a.items.map((i, n) => ({ id_det_ajuste_stock: a.id * 10 + n, cod_item: i.cod, item: i.cod, id_det_item: i.det,
+        tipo_movimiento: i.variacion > 0 ? 'INGRESO' : 'EGRESO', variacion: i.variacion })))
+    }
     const detalle = /^v2\/ingresos-egresos-stock\/(\d+)$/.exec(ruta)
     if (detalle) {
       const m = movimientos.find(x => x.id === Number(detalle[1]))
@@ -222,8 +239,15 @@ export function arrancarDuxFalso(puerto: number): Promise<Server> {
         if (!url.searchParams.get('fecha_desde') || !url.searchParams.get('fecha_hasta'))
           return enviar(400, { error: { codigo: 'VALIDACION', mensaje: 'fecha_desde y fecha_hasta son obligatorias.', id_solicitud: 'req_error' } })
         const cod = url.searchParams.get('cod_externo'), producto = url.searchParams.get('producto')
-        return pagina(movimientos.filter(m => (!cod || m.codExterno === cod) && (!producto || m.items.some(i => i.cod.toLowerCase().includes(producto.toLowerCase()))))
+        return pagina(movimientos.filter(m => enRango(url, m.registrado) && (!cod || m.codExterno === cod) && (!producto || m.items.some(i => i.cod.toLowerCase().includes(producto.toLowerCase()))))
           .map(m => movimientoJson(m, false)))
+      }
+      case 'v2/ajustes-stock': {
+        if (!url.searchParams.get('fecha_desde') || !url.searchParams.get('fecha_hasta'))
+          return enviar(400, { error: { codigo: 'VALIDACION', mensaje: 'fecha_desde y fecha_hasta son obligatorias.', id_solicitud: 'req_error' } })
+        const producto = url.searchParams.get('producto')?.toLowerCase()
+        return pagina(ajustesManuales.filter(a => enRango(url, a.registrado) && (!producto || a.items.some(i => i.cod.toLowerCase().includes(producto))))
+          .map(a => ({ id_ajuste_stock: a.id, fecha: dia(a.registrado), id_deposito: a.deposito, deposito: 'Depósito de prueba', estado: 'EMITIDO' })))
       }
       case 'v2/personales': return pagina([{ id_personal: 7, nombre: 'Bruno', apellido_razon_social: 'Depósito', correo: 'x@ejemplo.com' }])
       case 'v2/empresas': return pagina([{ id_empresa: 123, razon_social: 'Empresa de prueba', categoria_fiscal: 'RESPONSABLE_INSCRIPTO', cuit: '30000000000' }])

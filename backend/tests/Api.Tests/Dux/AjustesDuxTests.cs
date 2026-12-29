@@ -84,29 +84,80 @@ public sealed class AjustesDuxTests : IAsyncLifetime
         (await db.Movimientos.Where(m => m.ArticuloId == articulo && m.HaciaId == lugares[lugar]).SumAsync(m => (decimal?)m.Cantidad) ?? 0)
         - (await db.Movimientos.Where(m => m.ArticuloId == articulo && m.DesdeId == lugares[lugar]).SumAsync(m => (decimal?)m.Cantidad) ?? 0));
 
-    private async Task<HttpResponseMessage> Contar(Guid articulo, (int Lugar, decimal Cantidad)[] conteo, decimal? local = null, bool completo = true, HttpClient? quien = null)
+    /// <param name="duxVisto">Lo que mostró la pantalla de Dux al abrir el conteo (por defecto, lo que devuelve al abrirlo).</param>
+    private async Task<HttpResponseMessage> Contar(Guid articulo, (int Lugar, decimal Cantidad)[] conteo, decimal? local = null, bool completo = true, HttpClient? quien = null,
+        decimal vendidas = 0, decimal? duxVisto = null)
     {
         quien ??= admin;
         var ver = await quien.GetFromJsonAsync<JsonElement>($"/api/stock/contar-todo/{articulo}");
+        var visto = duxVisto ?? (ver.GetProperty("stockDux").ValueKind == JsonValueKind.Number ? ver.GetProperty("stockDux").GetDecimal() : null);
         return await quien.PostAsJsonAsync("/api/stock/contar-todo", new
         {
             articuloId = articulo, revision = ver.GetProperty("revision").GetInt64(), idLectura = Guid.NewGuid(),
             ubicaciones = conteo.Select(c => new { ubicacionId = lugares[c.Lugar], cantidad = c.Cantidad }), local, completo,
+            vendidasSinSalir = vendidas, stockDuxVisto = visto,
         });
     }
 
-    private async Task<JsonElement> ContarBien(Guid articulo, (int Lugar, decimal Cantidad)[] conteo, decimal? local = null)
+    private async Task<JsonElement> ContarBien(Guid articulo, (int Lugar, decimal Cantidad)[] conteo, decimal? local = null, decimal vendidas = 0, decimal? duxVisto = null)
     {
-        var r = await Contar(articulo, conteo, local);
+        var r = await Contar(articulo, conteo, local, vendidas: vendidas, duxVisto: duxVisto);
         Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
         return await r.Content.ReadFromJsonAsync<JsonElement>();
     }
 
     private static Guid IdAjuste(JsonElement conteo) => conteo.GetProperty("ajuste").GetProperty("id").GetGuid();
 
-    private async Task<JsonElement> Aprobar(Guid id, HttpClient? quien = null) =>
+    /// <summary>Aprueba después de una revisión de Tienda Nube que terminó bien (sin ella no se aprueba).</summary>
+    private async Task<JsonElement> Aprobar(Guid id, HttpClient? quien = null)
+    {
+        await TiendaNubeRevisada();
+        return await AprobarSinRevisar(id, quien);
+    }
+
+    private async Task<JsonElement> AprobarSinRevisar(Guid id, HttpClient? quien = null) =>
         (await (await (quien ?? admin).PostAsJsonAsync("/api/dux/ajustes/aprobar", new { ids = new[] { id } })).Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("resultados")[0];
+
+    private async Task<JsonElement> Reintentar(Guid id) =>
+        (await (await admin.PostAsJsonAsync("/api/dux/ajustes/reintentar", new { ids = new[] { id } })).Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("resultados")[0];
+
+    private Task TiendaNubeRevisada() => EnBase(db => db.Database.ExecuteSqlInterpolatedAsync(
+        $"INSERT INTO \"RevisionesTiendaNube\" (\"Id\", \"UltimaRevisionEn\", \"UltimaExitosaEn\") VALUES ({RevisionTiendaNube.IdUnico}, now(), now()) ON CONFLICT (\"Id\") DO UPDATE SET \"UltimaRevisionEn\" = now(), \"UltimaExitosaEn\" = now()"));
+
+    private async Task<JsonElement> FilaDeLista(Guid id)
+    {
+        var lista = await admin.GetFromJsonAsync<JsonElement>("/api/dux/ajustes");
+        return lista.GetProperty("ajustes").EnumerateArray().Single(a => a.GetProperty("id").GetGuid() == id);
+    }
+
+    /// <summary>Espera (sin demora fija) a que el ajuste cumpla la condición, hasta 15 segundos.</summary>
+    private async Task<AjusteDux> Esperar(Guid id, Func<AjusteDux, bool> condicion)
+    {
+        var hasta = DateTimeOffset.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            var a = await Ajuste(id);
+            if (condicion(a) || DateTimeOffset.UtcNow > hasta) return a;
+            await Task.Delay(25);
+        }
+    }
+
+    /// <summary>Como si el proceso se hubiera cortado entre tomar el ajuste y mandarlo: queda en Enviando, sin EnviadoEn.</summary>
+    private Task Trabar(Guid id) => EnBase(db => db.Database.ExecuteSqlInterpolatedAsync(
+        $"UPDATE \"AjustesDux\" SET \"Estado\" = 'Enviando', \"EnviadoEn\" = NULL, \"AprobadoEn\" = now() - interval '1 hour' WHERE \"Id\" = {id}"));
+
+    private Task PedidoSinEmparejar(long numero) => EnBase(async db =>
+    {
+        db.Pedidos.Add(new Pedido
+        {
+            IdTiendaNube = 900000 + numero, Numero = numero, CreadoEnTienda = DateTimeOffset.UtcNow, PagadoEn = DateTimeOffset.UtcNow, ModificadoEnTienda = DateTimeOffset.UtcNow,
+            EstadoTienda = "open", PagoTienda = "paid", EnvioTienda = "unpacked", IngresoEn = DateTimeOffset.UtcNow, Estado = EstadoPedido.PorPreparar,
+            Lineas = [new LineaPedido { IdTiendaNube = numero * 10, Nombre = "Algo sin emparejar", Sku = "NO-ESTA", Cantidad = 1, Estado = EstadoLinea.SinEmparejar }],
+        });
+        return await db.SaveChangesAsync();
+    });
 
     private Task<AjusteDux> Ajuste(Guid id) => EnBase(db => db.AjustesDux.AsNoTracking().SingleAsync(a => a.Id == id));
 
@@ -270,8 +321,8 @@ public sealed class AjustesDuxTests : IAsyncLifetime
 
         // Un conteo de más de 24 horas.
         id = IdAjuste(await ContarBien(pal, [(0, 11)]));
-        var conteoId = (await Ajuste(id)).ConteoId;
-        await EnBase(db => db.ConteosTotales.Where(c => c.Id == conteoId).ExecuteUpdateAsync(s => s.SetProperty(c => c.FechaHora, DateTimeOffset.UtcNow.AddHours(-25))));
+        // Se atrasan todos los conteos del producto, sin cambiar el orden: sigue siendo el último.
+        await EnBase(db => db.ConteosTotales.Where(c => c.ArticuloId == pal).ExecuteUpdateAsync(s => s.SetProperty(c => c.FechaHora, c => c.FechaHora.AddHours(-25))));
         r = await Aprobar(id);
         Assert.Contains("más de 24 horas", r.GetProperty("mensaje").GetString());
         Assert.Empty(dux.Posts);
@@ -418,5 +469,227 @@ public sealed class AjustesDuxTests : IAsyncLifetime
         var a = await Ajuste(segundo);
         Assert.Equal(EstadoAjusteDux.Descartado, a.Estado);
         Assert.Contains("Se contó mal", a.Motivo);
+    }
+
+    // ——— Revisión del 29/12: una prueba por punto ———
+
+    [Fact]
+    public async Task Punto1_las_vendidas_sin_salir_se_restan_no_superan_lo_contado_y_se_avisa_si_da_mas_que_Dux()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 10);
+        var r = await Contar(pal, [(0, 12)], vendidas: 13);
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        // 12 contadas − 1 vendida sin salir − Dux 10 = +1.
+        var conteo = await ContarBien(pal, [(0, 12)], vendidas: 1);
+        Assert.Equal(1m, conteo.GetProperty("diferencia").GetDecimal());
+        Assert.Equal(1m, conteo.GetProperty("vendidasSinSalir").GetDecimal());
+        var fila = await FilaDeLista(IdAjuste(conteo));
+        Assert.Equal(1m, fila.GetProperty("vendidasSinSalir").GetDecimal());
+        Assert.Contains("Puede haber ventas sin despachar", fila.GetProperty("aviso").GetString());
+    }
+
+    [Fact]
+    public async Task Punto2_solo_vale_el_ultimo_conteo_y_no_se_manda_otro_mientras_uno_no_esta_confirmado()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        // Un simulado lo reemplaza un conteo nuevo.
+        var simulado = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        Assert.Equal("Simulado", (await Aprobar(simulado)).GetProperty("estado").GetString());
+        await Modo("Activo");
+        var rechazado = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        Assert.Equal(EstadoAjusteDux.Descartado, (await Ajuste(simulado)).Estado);
+        dux.SinPermisoDeEscritura = true;
+        Assert.Equal("Rechazado", (await Aprobar(rechazado)).GetProperty("estado").GetString());
+        dux.SinPermisoDeEscritura = false;
+        // Se cuenta de nuevo y da cero: el rechazado ya no vale y no se manda.
+        Assert.Equal(0m, (await ContarBien(pal, [(0, 10)])).GetProperty("diferencia").GetDecimal());
+        Assert.Equal(EstadoAjusteDux.Descartado, (await Ajuste(rechazado)).Estado);
+        Assert.NotEqual("Verificado", (await Aprobar(rechazado)).GetProperty("estado").GetString());
+        Assert.Single(dux.Posts);
+
+        // Uno sin confirmar (503 que no se registró): no se manda otro del mismo producto hasta resolverlo.
+        var m = await Id("REM", "M");
+        await Guardar(0, m, 5);
+        var dudoso = IdAjuste(await ContarBien(m, [(0, 5)]));
+        dux.Fallar(p => p.Metodo == "POST", _ => ServidorDuxFalso.Error(HttpStatusCode.ServiceUnavailable, "SERVICIO_NO_DISPONIBLE", "No disponible", 5), veces: 1);
+        Assert.Equal("SinConfirmar", (await Aprobar(dudoso)).GetProperty("estado").GetString());
+        var otro = IdAjuste(await ContarBien(m, [(0, 6)]));
+        var r = await Aprobar(otro);
+        Assert.NotEqual("Verificado", r.GetProperty("estado").GetString());
+        Assert.Contains("sin confirmar", r.GetProperty("mensaje").GetString());
+        Assert.Equal(2, dux.Posts.Count());
+    }
+
+    [Fact]
+    public async Task Punto3_un_ajuste_manual_de_Dux_del_mismo_dia_posterior_al_conteo_pide_contar_de_nuevo()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        // Lo de ese día anterior al conteo no cuenta.
+        dux.CargarAjusteManual("PAL", null, 1);
+        dux.CargarMovimiento("PAL", null, "EGRESO", 1);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        Assert.Equal("Simulado", (await Aprobar(id)).GetProperty("estado").GetString());
+        // Dos ajustes manuales que se compensan, después del conteo: el stock no cambia, pero hay que contar de nuevo.
+        id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        dux.CargarAjusteManual("PAL", null, -1);
+        dux.CargarAjusteManual("PAL", null, 1);
+        var r = await Aprobar(id);
+        Assert.Equal("ContarDeNuevo", r.GetProperty("estado").GetString());
+        Assert.Contains("ajuste", r.GetProperty("mensaje").GetString());
+    }
+
+    [Fact]
+    public async Task Punto3_si_no_se_pudieron_leer_los_movimientos_de_Dux_al_contar_no_se_aprueba()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        var fallar = true;
+        dux.Fallar(p => fallar && p.Ruta == "v2/ajustes-stock", _ => ServidorDuxFalso.Error(HttpStatusCode.InternalServerError, "ERROR_INTERNO", "Falló"));
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        fallar = false;
+        var r = await Aprobar(id);
+        Assert.Equal("ContarDeNuevo", r.GetProperty("estado").GetString());
+        Assert.Contains("movimientos", r.GetProperty("mensaje").GetString());
+    }
+
+    [Fact]
+    public async Task Punto4_un_ajuste_trabado_al_tomarlo_se_retoma_se_reemplaza_o_se_descarta()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        await Trabar(id);
+        await TiendaNubeRevisada();
+        Assert.Equal("Simulado", (await Reintentar(id)).GetProperty("estado").GetString());
+
+        var reemplazado = IdAjuste(await ContarBien(pal, [(0, 12)]));
+        await Trabar(reemplazado);
+        var descartado = IdAjuste(await ContarBien(pal, [(0, 13)]));
+        Assert.Equal(EstadoAjusteDux.Descartado, (await Ajuste(reemplazado)).Estado);
+        await Trabar(descartado);
+        var r = await admin.PostAsJsonAsync("/api/dux/ajustes/descartar", new { ids = new[] { descartado }, motivo = "Se trabó" });
+        Assert.Equal(1, (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("descartados").GetInt32());
+    }
+
+    [Fact]
+    public async Task Punto4_se_retoma_solo_si_paso_el_plazo_desde_que_se_tomo()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        await TiendaNubeRevisada();
+        await EnBase(db => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"AjustesDux\" SET \"Estado\" = 'Enviando', \"TomadoEn\" = now(), \"EnviadoEn\" = NULL WHERE \"Id\" = {id}"));
+        Assert.Equal("Enviando", (await Reintentar(id)).GetProperty("estado").GetString());
+        await EnBase(db => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"AjustesDux\" SET \"TomadoEn\" = now() - interval '11 minutes' WHERE \"Id\" = {id}"));
+        Assert.Equal("Simulado", (await Reintentar(id)).GetProperty("estado").GetString());
+    }
+
+    [Fact]
+    public async Task Punto4_cerrar_el_navegador_despues_de_tomarlo_no_corta_el_proceso()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        await TiendaNubeRevisada();
+        dux.Demora = TimeSpan.FromMilliseconds(300);
+        using var corte = new CancellationTokenSource();
+        var aprobando = admin.PostAsJsonAsync("/api/dux/ajustes/aprobar", new { ids = new[] { id } }, corte.Token);
+        await Esperar(id, a => a.Estado == EstadoAjusteDux.Enviando);
+        corte.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => aprobando);
+        var a = await Esperar(id, a => a.Estado != EstadoAjusteDux.Enviando);
+        Assert.Equal(EstadoAjusteDux.Simulado, a.Estado);
+    }
+
+    [Fact]
+    public async Task Punto5_ante_un_429_el_POST_no_se_reintenta_y_queda_para_aprobar_de_nuevo()
+    {
+        if (!datos.Disponible) return;
+        await Modo("Activo");
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        dux.Fallar(p => p.Metodo == "POST", _ => ServidorDuxFalso.Limite(0), veces: 1);
+        var r = await Aprobar(id);
+        Assert.Equal("Pendiente", r.GetProperty("estado").GetString());
+        Assert.Contains("429", r.GetProperty("mensaje").GetString());
+        Assert.Single(dux.Posts);
+        Assert.Empty(dux.MovimientosStock);
+        Assert.Equal("Verificado", (await Aprobar(id)).GetProperty("estado").GetString());
+        Assert.Equal(2, dux.Posts.Count());
+    }
+
+    [Fact]
+    public async Task Punto5_si_justo_antes_de_mandar_la_toma_ya_no_es_suya_no_manda()
+    {
+        if (!datos.Disponible) return;
+        await Modo("Activo");
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        dux.Demora = TimeSpan.FromMilliseconds(250);
+        await TiendaNubeRevisada();
+        var aprobando = admin.PostAsJsonAsync("/api/dux/ajustes/aprobar", new { ids = new[] { id } });
+        await Esperar(id, a => a.Estado == EstadoAjusteDux.Enviando);
+        // Otro proceso lo retomó mientras éste releía Dux.
+        await EnBase(db => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"AjustesDux\" SET \"Estado\" = 'SinConfirmar' WHERE \"Id\" = {id}"));
+        await aprobando;
+        Assert.Empty(dux.Posts);
+        Assert.Equal(EstadoAjusteDux.SinConfirmar, (await Ajuste(id)).Estado);
+    }
+
+    [Fact]
+    public async Task Punto6_sin_una_revision_de_Tienda_Nube_posterior_al_conteo_no_se_aprueba_y_se_ven_los_pedidos_sin_emparejar()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 11);
+        await TiendaNubeRevisada();
+        await PedidoSinEmparejar(9101);
+        var id = IdAjuste(await ContarBien(pal, [(0, 11)]));
+        var r = await AprobarSinRevisar(id);
+        Assert.Equal("Pendiente", r.GetProperty("estado").GetString());
+        Assert.Contains("Tienda Nube", r.GetProperty("mensaje").GetString());
+        var lista = await admin.GetFromJsonAsync<JsonElement>("/api/dux/ajustes");
+        Assert.Equal(1, lista.GetProperty("pedidosSinEmparejar").GetInt32());
+        Assert.Equal("Simulado", (await Aprobar(id)).GetProperty("estado").GetString());
+    }
+
+    [Fact]
+    public async Task Punto7_al_abrir_se_lee_Dux_en_vivo_y_si_cambia_antes_de_confirmar_se_avisa()
+    {
+        if (!datos.Disponible) return;
+        var pal = await Id("PAL");
+        await Guardar(0, pal, 10);
+        dux.CambiarStock("PAL", null, -1);
+        var ver = await admin.GetFromJsonAsync<JsonElement>($"/api/stock/contar-todo/{pal}");
+        Assert.Equal(9m, ver.GetProperty("stockDux").GetDecimal());
+        dux.CambiarStock("PAL", null, -1);
+        var r = await Contar(pal, [(0, 10)], duxVisto: 9);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        var problema = await r.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("duxCambio", problema.GetProperty("motivo").GetString());
+        Assert.Contains("venta", problema.GetProperty("title").GetString());
+        Assert.Equal(0, await EnBase(db => db.ConteosTotales.CountAsync()));
+        Assert.Equal(2m, (await ContarBien(pal, [(0, 10)], duxVisto: 8)).GetProperty("diferencia").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Punto8_no_hay_exportacion_ni_cargado_a_mano()
+    {
+        if (!datos.Disponible) return;
+        var r = await admin.PostAsJsonAsync("/api/dux/ajustes/cargados-a-mano", new { ids = Array.Empty<Guid>() });
+        Assert.Contains(r.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+        Assert.False(Enum.IsDefined(typeof(EstadoAjusteDux), "CargadoAMano"));
     }
 }

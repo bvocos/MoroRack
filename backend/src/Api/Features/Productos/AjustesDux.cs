@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Api.Features.Pedidos;
 using Api.Features.Productos.Dux;
+using Api.Features.Stock;
 using Api.Shared.Database;
 using Api.Shared.Permisos;
 using Microsoft.EntityFrameworkCore;
@@ -22,8 +23,15 @@ public sealed record PedidoConfiguracionAjustes(string? Modo, long? IdSucursal, 
 public static class AjustesDux
 {
     public static readonly TimeSpan VigenciaConteo = TimeSpan.FromHours(24);
-    /// <summary>Un «Enviando» que quedó colgado (se cortó el proceso) se puede retomar, buscando antes en Dux.</summary>
-    public static readonly TimeSpan EnviandoColgado = TimeSpan.FromMinutes(2);
+    /// <summary>Lo más que puede durar una aprobación una vez tomada (lecturas, POST y verificación): después se corta sola.</summary>
+    public static readonly TimeSpan ProcesoMaximo = TimeSpan.FromMinutes(3);
+    /// <summary>
+    /// Un «Enviando» tomado hace más que esto quedó colgado (se cortó el proceso) y se puede retomar, buscando antes en Dux.
+    /// Es mayor que <see cref="ProcesoMaximo"/>: mientras el primero pueda seguir, nadie más lo toma.
+    /// </summary>
+    public static readonly TimeSpan EnviandoColgado = TimeSpan.FromMinutes(10);
+    /// <summary>Lo que un conteo nuevo del mismo artículo reemplaza (no está en Dux ni puede estar saliendo).</summary>
+    public static readonly EstadoAjusteDux[] Reemplazables = [EstadoAjusteDux.Pendiente, EstadoAjusteDux.ContarDeNuevo, EstadoAjusteDux.Rechazado, EstadoAjusteDux.Simulado];
     /// <summary>Diferencia grande: 5 unidades o más, o el 20 % de lo que esperaba Dux.</summary>
     public const decimal DiferenciaGrande = 5;
     public const decimal ProporcionGrande = 0.2m;
@@ -46,7 +54,6 @@ public static class AjustesDux
         g.MapPost("/aprobar", Aprobar);
         g.MapPost("/descartar", Descartar);
         g.MapPost("/reintentar", Reintentar);
-        g.MapPost("/cargados-a-mano", CargadosAMano);
     }
 
     private static async Task<ConfiguracionAjustesDux> Config(AppDbContext db, CancellationToken ct)
@@ -71,22 +78,31 @@ public static class AjustesDux
             consulta = consulta.Where(a => a.Estado == e);
         }
         else if (estado != "todos")
-            consulta = consulta.Where(a => a.Estado != EstadoAjusteDux.Descartado && a.Estado != EstadoAjusteDux.Verificado && a.Estado != EstadoAjusteDux.CargadoAMano);
+            consulta = consulta.Where(a => a.Estado != EstadoAjusteDux.Descartado && a.Estado != EstadoAjusteDux.Verificado);
         var filas = await (from a in consulta
                            join c in db.ConteosTotales.AsNoTracking() on a.ConteoId equals c.Id
                            join ar in db.Articulos.AsNoTracking() on a.ArticuloId equals ar.Id
                            orderby a.CreadoEn descending
                            select new { a, c, ar }).Take(500).ToListAsync(ct);
         var config = await Config(db, ct);
+        // Las líneas sin emparejar no entran en lo pagado sin retirar: se muestran para resolverlas antes de aprobar.
+        var sinEmparejar = await db.Pedidos.AsNoTracking().CountAsync(p => !p.Cancelado && (p.Estado != EstadoPedido.Despachado || p.SalioSinRegistrar)
+            && p.Lineas.Any(l => l.Vigente && l.ArticuloId == null && l.Estado != EstadoLinea.NoSeArma), ct);
+        var revision = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(ct);
+        var colgado = DateTimeOffset.UtcNow - EnviandoColgado;
         return Results.Ok(new
         {
             modo = config.Modo.ToString(),
+            pedidosSinEmparejar = sinEmparejar,
+            tiendaNubeRevisadaEn = revision?.UltimaExitosaEn,
             ajustes = filas.Select(f => new
             {
                 id = f.a.Id, estado = f.a.Estado.ToString(), articuloId = f.ar.Id, nombre = f.ar.Visible(),
                 f.ar.Talle, f.ar.Color, codItem = f.a.CodItem,
                 dux = f.c.StockDux, pendiente = f.c.Pendiente, contado = f.c.ContadoDeposito + (f.c.ContadoLocal ?? 0),
-                deposito = f.c.ContadoDeposito, local = f.c.ContadoLocal, diferencia = f.a.Diferencia,
+                deposito = f.c.ContadoDeposito, local = f.c.ContadoLocal, vendidasSinSalir = f.c.VendidasSinSalir, diferencia = f.a.Diferencia,
+                aviso = f.a.Diferencia > 0 ? "Puede haber ventas sin despachar: el conteo da más que Dux. Revisá Mercado Libre y el local antes de aprobar." : null,
+                trabado = f.a.Estado == EstadoAjusteDux.Enviando && (f.a.TomadoEn == null || f.a.TomadoEn < colgado),
                 tipo = f.a.Diferencia > 0 ? "INGRESO" : "EGRESO", cantidad = Math.Abs(f.a.Diferencia),
                 grande = EsGrande(f.a.Diferencia, f.c.StockDux + f.c.Pendiente),
                 contadoPor = f.c.Usuario, contadoEn = f.c.FechaHora, vencido = DateTimeOffset.UtcNow - f.c.FechaHora > VigenciaConteo,
@@ -160,7 +176,7 @@ public static class AjustesDux
 
     private static string? Recortar(string? t) => t is null ? null : t.Length > 200 ? t[..200] : t;
 
-    // ——— Descartar y cargados a mano ———
+    // ——— Descartar ———
 
     private static async Task<IResult> Descartar(PedidoDescartarAjustes p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
     {
@@ -170,29 +186,14 @@ public static class AjustesDux
         var hechos = 0;
         foreach (var id in ids.Distinct())
         {
-            var n = await db.AjustesDux.Where(a => a.Id == id && (a.Estado == EstadoAjusteDux.Pendiente || a.Estado == EstadoAjusteDux.ContarDeNuevo || a.Estado == EstadoAjusteDux.Rechazado || a.Estado == EstadoAjusteDux.Simulado))
+            // Lo tomado que no se mandó también: si su proceso sigue, no pasa la comprobación de la toma y no manda nada.
+            var n = await db.AjustesDux.Where(a => a.Id == id && (Reemplazables.Contains(a.Estado) || (a.Estado == EstadoAjusteDux.Enviando && a.EnviadoEn == null)))
                 .ExecuteUpdateAsync(s => s.SetProperty(a => a.Estado, EstadoAjusteDux.Descartado).SetProperty(a => a.Motivo, $"Descartado por {usuario}: {p.Motivo.Trim()}"), ct);
             if (n == 0) continue;
             hechos++;
             await Auditar(db, persona, id, "Ajuste en Dux descartado", p.Motivo.Trim(), ct);
         }
         return Results.Ok(new { descartados = hechos });
-    }
-
-    /// <summary>Los que se exportaron al Excel de Dux y se cargaron a mano: quedan registrados y no se mandan.</summary>
-    private static async Task<IResult> CargadosAMano(PedidoIdsAjustes p, AppDbContext db, ClaimsPrincipal persona, CancellationToken ct)
-    {
-        var usuario = persona.FindFirstValue("usuario") ?? "";
-        var hechos = 0;
-        foreach (var id in (p.Ids ?? []).Distinct())
-        {
-            var n = await db.AjustesDux.Where(a => a.Id == id && (a.Estado == EstadoAjusteDux.Simulado || a.Estado == EstadoAjusteDux.Rechazado))
-                .ExecuteUpdateAsync(s => s.SetProperty(a => a.Estado, EstadoAjusteDux.CargadoAMano).SetProperty(a => a.Motivo, $"Cargado a mano en Dux por {usuario}."), ct);
-            if (n == 0) continue;
-            hechos++;
-            await Auditar(db, persona, id, "Ajuste en Dux cargado a mano", "Exportado al Excel y cargado a mano en Dux.", ct);
-        }
-        return Results.Ok(new { cargados = hechos });
     }
 
     // ——— Aprobar y mandar ———
@@ -216,55 +217,86 @@ public static class AjustesDux
         return Results.Ok(new { resultados });
     }
 
-    /// <summary>Toma el ajuste (de a uno: dos administradores o un doble clic no lo mandan dos veces), revisa, manda y verifica.</summary>
+    /// <summary>
+    /// Toma el ajuste y lo revisa, manda y verifica. La toma es una sola sentencia, bajo el cerrojo del stock (el mismo que
+    /// los conteos): sólo se toma si es del último conteo del artículo y no hay otro ajuste de ese artículo mandándose o sin
+    /// confirmar, así dos aprobaciones a la vez o un doble clic no mandan dos. Una vez tomado, sigue aunque se cierre el
+    /// navegador (con su propio plazo, <see cref="ProcesoMaximo"/>), y justo antes del POST se comprueba que la toma siga siendo suya.
+    /// </summary>
     public static async Task<ResultadoAjuste> Procesar(AppDbContext db, DuxCliente dux, TokenDux tokens, ClaimsPrincipal persona, ILogger log, Guid id,
         EstadoAjusteDux[] desde, bool buscarAntes, CancellationToken ct)
     {
         var usuario = persona.FindFirstValue("usuario") ?? "";
         var ahora = DateTimeOffset.UtcNow;
         var colgado = ahora - EnviandoColgado;
-        // El paso a «Enviando» es una sola sentencia condicionada al estado: el segundo que llega no toma nada.
-        var tomado = await db.AjustesDux
-            .Where(a => a.Id == id && desde.Contains(a.Estado) && (a.Estado != EstadoAjusteDux.Enviando || a.EnviadoEn < colgado))
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.Estado, EstadoAjusteDux.Enviando)
-                .SetProperty(a => a.AprobadoPor, a => a.AprobadoPor ?? usuario).SetProperty(a => a.AprobadoEn, a => a.AprobadoEn ?? ahora), ct);
+        var toma = Guid.NewGuid();
+        int tomado;
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            await StockEndpoints.Cerrar(db, ct);
+            tomado = await db.AjustesDux
+                .Where(a => a.Id == id && desde.Contains(a.Estado) && (a.Estado != EstadoAjusteDux.Enviando || a.TomadoEn == null || a.TomadoEn < colgado)
+                    && a.ConteoId == db.ConteosTotales.Where(c => c.ArticuloId == a.ArticuloId).OrderByDescending(c => c.FechaHora).Select(c => c.Id).FirstOrDefault()
+                    && !db.AjustesDux.Any(o => o.ArticuloId == a.ArticuloId && o.Id != a.Id && (o.Estado == EstadoAjusteDux.Enviando || o.Estado == EstadoAjusteDux.SinConfirmar)))
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.Estado, EstadoAjusteDux.Enviando).SetProperty(a => a.Toma, toma).SetProperty(a => a.TomadoEn, ahora)
+                    .SetProperty(a => a.AprobadoPor, a => a.AprobadoPor ?? usuario).SetProperty(a => a.AprobadoEn, a => a.AprobadoEn ?? ahora), ct);
+            await tx.CommitAsync(ct);
+        }
         var ajuste = await db.AjustesDux.SingleOrDefaultAsync(a => a.Id == id, ct);
         if (ajuste is null) return new(id, "NoEncontrado", "No existe ese ajuste.");
-        if (tomado == 0) return new(id, ajuste.Estado.ToString(), $"No se tomó: está {Texto(ajuste.Estado)} (puede que otro administrador ya lo esté mandando).");
-        var conteo = await db.ConteosTotales.AsNoTracking().SingleAsync(c => c.Id == ajuste.ConteoId, ct);
-        var articulo = await db.Articulos.AsNoTracking().SingleAsync(a => a.Id == ajuste.ArticuloId, ct);
-        var config = await db.ConfiguracionesAjustesDux.AsNoTracking().SingleOrDefaultAsync(ct) ?? new ConfiguracionAjustesDux();
-        var conexion = await db.ConexionesDux.AsNoTracking().SingleOrDefaultAsync(ct);
+        if (tomado == 0) return new(id, ajuste.Estado.ToString(), await PorQueNoSeTomo(db, ajuste, ct));
+
+        // Desde acá, el proceso no depende del navegador: sigue aunque se corte el pedido, hasta su propio plazo.
+        using var plazo = new CancellationTokenSource(ProcesoMaximo);
+        var pt = plazo.Token;
+        var conteo = await db.ConteosTotales.AsNoTracking().SingleAsync(c => c.Id == ajuste.ConteoId, pt);
+        var articulo = await db.Articulos.AsNoTracking().SingleAsync(a => a.Id == ajuste.ArticuloId, pt);
+        var config = await db.ConfiguracionesAjustesDux.AsNoTracking().SingleOrDefaultAsync(pt) ?? new ConfiguracionAjustesDux();
+        var conexion = await db.ConexionesDux.AsNoTracking().SingleOrDefaultAsync(pt);
 
         async Task<ResultadoAjuste> Quedar(EstadoAjusteDux estado, string mensaje)
         {
             ajuste.Estado = estado;
             ajuste.Motivo = mensaje;
-            await db.SaveChangesAsync(ct);
-            await Auditar(db, persona, ajuste.Id, $"Ajuste en Dux: {Texto(estado)}", $"{articulo.Visible()} · {mensaje}", ct);
+            ajuste.Toma = null;
+            try { await db.SaveChangesAsync(CancellationToken.None); }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Otro proceso lo retomó (se dio por colgado): lo que diga ése es lo que vale.
+                db.ChangeTracker.Clear();
+                var actual = await db.AjustesDux.AsNoTracking().SingleAsync(a => a.Id == id, CancellationToken.None);
+                return new(id, actual.Estado.ToString(), "Otro proceso retomó este ajuste: se dejó lo que hizo ése.");
+            }
+            await Auditar(db, persona, ajuste.Id, $"Ajuste en Dux: {Texto(estado)}", $"{articulo.Visible()} · {mensaje}", CancellationToken.None);
             return new(ajuste.Id, estado.ToString(), mensaje);
         }
 
         if (tokens.Obtener(conexion) is not { } token || conexion?.IdDeposito is not { } deposito)
-            return await Quedar(buscarAntes ? EstadoAjusteDux.SinConfirmar : EstadoAjusteDux.Pendiente, "Dux no está conectado o no tiene depósito elegido.");
+            return await Quedar(ajuste.EnviadoEn is null ? EstadoAjusteDux.Pendiente : EstadoAjusteDux.SinConfirmar, "Dux no está conectado o no tiene depósito elegido.");
 
         try
         {
             // Lo que pudo haber quedado registrado: se busca por su código antes de cualquier otra cosa.
-            if (buscarAntes && await BuscarPorCodigo(dux, token, ajuste, deposito, ct) is { } yaEsta)
-                return await Verificar(db, dux, token, persona, ajuste, articulo, deposito, yaEsta, Quedar, ct);
+            if (buscarAntes && await BuscarPorCodigo(dux, token, ajuste, deposito, pt) is { } yaEsta)
+                return await Verificar(db, dux, token, persona, ajuste, articulo, deposito, yaEsta, Quedar, pt);
 
             if (ahora - conteo.FechaHora > VigenciaConteo)
                 return await Quedar(EstadoAjusteDux.ContarDeNuevo, "El conteo tiene más de 24 horas: contá de nuevo.");
-            var stock = await dux.StockDe(token, ajuste.CodItem, ajuste.IdDetItem, deposito, ct);
+            if (conteo.MovimientosDux is null)
+                return await Quedar(EstadoAjusteDux.ContarDeNuevo, "Al contar no se pudieron leer los movimientos de Dux de ese día: no se puede saber si hubo otro después. Contá de nuevo.");
+            // Las líneas de pedidos sin emparejar no están en lo pagado sin retirar: Tienda Nube tiene que haberse revisado bien después del conteo.
+            var revision = await db.RevisionesTiendaNube.AsNoTracking().SingleOrDefaultAsync(pt);
+            if (revision?.UltimaExitosaEn is not { } revisada || revisada <= conteo.FechaHora)
+                return await Quedar(EstadoAjusteDux.Pendiente, "Tienda Nube no se revisó con éxito después del conteo: esperá la próxima revisión (o «Actualizar ahora» en Pedidos) y aprobá de nuevo.");
+            var stock = await dux.StockDe(token, ajuste.CodItem, ajuste.IdDetItem, deposito, pt);
             if (stock is null) return await Quedar(EstadoAjusteDux.Pendiente, "Dux no informa stock de este producto ahora: no se puede revisar.");
             if (stock != conteo.StockDux)
                 return await Quedar(EstadoAjusteDux.ContarDeNuevo, $"El stock de Dux cambió desde el conteo (de {conteo.StockDux:0.###} a {stock:0.###}): puede haber una venta o un ajuste. Contá de nuevo.");
-            var pendiente = (await Comparacion.Pendiente(db, ct)).GetValueOrDefault(ajuste.ArticuloId);
+            var pendiente = (await Comparacion.Pendiente(db, pt)).GetValueOrDefault(ajuste.ArticuloId);
             if (pendiente != conteo.Pendiente)
                 return await Quedar(EstadoAjusteDux.ContarDeNuevo, $"Cambió lo pagado sin retirar desde el conteo (de {conteo.Pendiente:0.###} a {pendiente:0.###}). Contá de nuevo.");
-            if (await PosteriorAlConteo(dux, token, ajuste, conteo, deposito, ct) is { } posterior)
-                return await Quedar(EstadoAjusteDux.ContarDeNuevo, $"Hay un ingreso o egreso de este producto en Dux posterior al conteo (n.º {posterior}). Contá de nuevo.");
+            if (await PosteriorAlConteo(dux, token, ajuste, conteo, deposito, pt) is { } posterior)
+                return await Quedar(EstadoAjusteDux.ContarDeNuevo, $"Hay {posterior} de este producto en Dux posterior al conteo. Contá de nuevo.");
 
             ajuste.StockEsperado = stock + ajuste.Diferencia;
             var tipo = ajuste.Diferencia > 0 ? "INGRESO" : "EGRESO";
@@ -278,20 +310,30 @@ public static class AjustesDux
                     if (cantidad != 1)
                         return await Quedar(EstadoAjusteDux.Pendiente, "En modo Prueba sólo se manda un ajuste de una unidad.");
                     if (await db.AjustesDux.AnyAsync(a => a.Id != ajuste.Id && a.Modo == ModoAjustesDux.Prueba && a.EnviadoEn != null &&
-                            (a.Estado == EstadoAjusteDux.Verificado || a.Estado == EstadoAjusteDux.Revisar || a.Estado == EstadoAjusteDux.SinConfirmar || a.Estado == EstadoAjusteDux.Enviando), ct))
+                            (a.Estado == EstadoAjusteDux.Verificado || a.Estado == EstadoAjusteDux.Revisar || a.Estado == EstadoAjusteDux.SinConfirmar || a.Estado == EstadoAjusteDux.Enviando), pt))
                         return await Quedar(EstadoAjusteDux.Pendiente, "En modo Prueba ya se mandó el único ajuste de prueba: pasá a Activo o volvé a Simulación.");
                     break;
             }
             if (config.IdSucursal is not { } sucursal || config.IdPersonal is not { } personal)
                 return await Quedar(EstadoAjusteDux.Pendiente, "Elegí la sucursal y el personal de Dux en la pantalla Dux.");
 
-            ajuste.Modo = config.Modo;
-            ajuste.EnviadoEn = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(ct);
+            // Justo antes de mandar: la toma tiene que seguir siendo de este proceso. Se guarda EnviadoEn en la misma sentencia.
+            var enviado = DateTimeOffset.UtcNow;
+            var sigue = await db.AjustesDux.Where(a => a.Id == id && a.Estado == EstadoAjusteDux.Enviando && a.Toma == toma)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.EnviadoEn, enviado).SetProperty(a => a.Modo, config.Modo)
+                    .SetProperty(a => a.StockEsperado, ajuste.StockEsperado), pt);
+            if (sigue == 0)
+            {
+                db.ChangeTracker.Clear();
+                var actual = await db.AjustesDux.AsNoTracking().SingleAsync(a => a.Id == id, CancellationToken.None);
+                log.LogWarning("Ajuste {Codigo}: la toma dejó de ser de este proceso antes de mandar; no se mandó.", ajuste.CodExterno);
+                return new(id, actual.Estado.ToString(), "Este ajuste dejó de estar tomado por esta aprobación (otro lo retomó o lo reemplazó un conteo): no se mandó.");
+            }
+            await db.Entry(ajuste).ReloadAsync(CancellationToken.None);
             var cuerpo = new Dictionary<string, object?>
             {
                 ["id_sucursal"] = sucursal, ["id_deposito"] = deposito, ["id_personal"] = personal,
-                ["fecha"] = FechaArgentina(ajuste.EnviadoEn.Value).ToString("yyyy-MM-dd"),
+                ["fecha"] = FechaArgentina(enviado).ToString("yyyy-MM-dd"),
                 ["cod_externo"] = ajuste.CodExterno,
                 ["observaciones"] = $"Ajuste por conteo en MoroRack ({conteo.Usuario}, aprobado por {ajuste.AprobadoPor})",
                 ["items"] = new[]
@@ -301,20 +343,25 @@ public static class AjustesDux
                         : new Dictionary<string, object> { ["cod_item"] = ajuste.CodItem, ["tipo"] = tipo, ["cantidad"] = cantidad },
                 },
             };
-            var envio = await dux.CrearIngresoEgreso(token, cuerpo, ct);
+            var envio = await dux.CrearIngresoEgreso(token, cuerpo, pt);
             log.LogInformation("Ajuste {Codigo} en Dux: {Resultado} ({Estado}).", ajuste.CodExterno, envio.Resultado, envio.Estado);
             switch (envio.Resultado)
             {
                 case ResultadoEnvioDux.Registrado:
-                    return await Verificar(db, dux, token, persona, ajuste, articulo, deposito, envio.Id!.Value, Quedar, ct);
+                    return await Verificar(db, dux, token, persona, ajuste, articulo, deposito, envio.Id!.Value, Quedar, pt);
+                case ResultadoEnvioDux.Limitado:
+                    // Dux no lo procesó: no se reintenta acá (esperar podría pasar el plazo de colgado y saldrían dos).
+                    ajuste.EnviadoEn = null;
+                    return await Quedar(EstadoAjusteDux.Pendiente, "Dux respondió 429 (límite de pedidos): no lo registró. Aprobalo de nuevo en un rato.");
                 case ResultadoEnvioDux.Rechazado:
+                    ajuste.EnviadoEn = null;
                     return await Quedar(EstadoAjusteDux.Rechazado, Explicar(envio));
                 default:
                     // No se sabe: se busca por el código. Si está, se verifica; si no, queda para reintentar (que vuelve a buscar).
-                    if (await BuscarPorCodigo(dux, token, ajuste, deposito, ct) is { } encontrado)
-                        return await Verificar(db, dux, token, persona, ajuste, articulo, deposito, encontrado, Quedar, ct);
+                    if (await BuscarPorCodigo(dux, token, ajuste, deposito, pt) is { } encontrado)
+                        return await Verificar(db, dux, token, persona, ajuste, articulo, deposito, encontrado, Quedar, pt);
                     return await Quedar(EstadoAjusteDux.SinConfirmar,
-                        $"No se sabe si Dux lo registró ({envio.Mensaje}) y todavía no aparece. «Reintentar» lo busca de nuevo antes de mandarlo.");
+                        $"No se sabe si Dux lo registró ({envio.Mensaje}) y todavía no aparece. «Buscar en Dux y reintentar» lo busca de nuevo antes de mandarlo.");
             }
         }
         catch (DuxException ex)
@@ -322,6 +369,21 @@ public static class AjustesDux
             // Una lectura falló. Si ya se había mandado, no se sabe; si no, vuelve a esperar.
             return await Quedar(ajuste.EnviadoEn is null ? EstadoAjusteDux.Pendiente : EstadoAjusteDux.SinConfirmar, $"No se pudo leer Dux: {ex.Message}");
         }
+        catch (OperationCanceledException) when (plazo.IsCancellationRequested)
+        {
+            return await Quedar(ajuste.EnviadoEn is null ? EstadoAjusteDux.Pendiente : EstadoAjusteDux.SinConfirmar,
+                ajuste.EnviadoEn is null ? "Dux tardó demasiado en responder: no se mandó nada. Aprobalo de nuevo." : "Dux tardó demasiado en responder después de mandarlo: «Buscar en Dux y reintentar» lo busca antes de volver a mandar.");
+        }
+    }
+
+    /// <summary>Por qué un ajuste no se pudo tomar.</summary>
+    private static async Task<string> PorQueNoSeTomo(AppDbContext db, AjusteDux ajuste, CancellationToken ct)
+    {
+        var ultimo = await db.ConteosTotales.AsNoTracking().Where(c => c.ArticuloId == ajuste.ArticuloId).OrderByDescending(c => c.FechaHora).Select(c => c.Id).FirstOrDefaultAsync(ct);
+        if (ultimo != ajuste.ConteoId) return "Hay un conteo más nuevo de este producto: vale sólo el último.";
+        if (await db.AjustesDux.AnyAsync(o => o.ArticuloId == ajuste.ArticuloId && o.Id != ajuste.Id && (o.Estado == EstadoAjusteDux.Enviando || o.Estado == EstadoAjusteDux.SinConfirmar), ct))
+            return "Hay otro ajuste de este producto mandándose o sin confirmar: resolvelo primero con «Buscar en Dux y reintentar».";
+        return $"No se tomó: está {Texto(ajuste.Estado)} (puede que otro administrador ya lo esté mandando).";
     }
 
     private static string Explicar(EnvioDux e) => e.Estado switch
@@ -341,15 +403,49 @@ public static class AjustesDux
         return encontrados.FirstOrDefault(m => m.CodExterno == ajuste.CodExterno) is { Id: > 0 } m ? m.Id : null;
     }
 
-    /// <summary>Un ingreso o egreso de ese producto (y variante) registrado en Dux después del conteo, que no sea de MoroRack.</summary>
-    private static async Task<long?> PosteriorAlConteo(DuxCliente dux, string token, AjusteDux ajuste, ConteoTotal conteo, long deposito, CancellationToken ct)
+    /// <summary>Lo que Dux tenía ese día al contar: los números de los ingresos/egresos y de los ajustes de stock de ese producto.</summary>
+    public sealed record MovimientosConocidos(List<long> IngresosEgresos, List<long> Ajustes);
+
+    /// <summary>
+    /// Al contar: los ingresos/egresos y ajustes de stock de ese producto de ese día (Dux da sólo la fecha, sin hora). Null si
+    /// no se pudieron leer: entonces el ajuste no se puede aprobar.
+    /// </summary>
+    public static async Task<string?> MovimientosDelDia(AppDbContext db, DuxCliente dux, TokenDux tokens, Articulo articulo, ILogger log, CancellationToken ct)
     {
-        var lista = await dux.Movimientos(token, FechaArgentina(conteo.FechaHora), FechaArgentina(DateTimeOffset.UtcNow), deposito, null, ajuste.CodItem, ct);
-        foreach (var m in lista.Where(m => m.CodExterno != ajuste.CodExterno && (m.Registrado is null || m.Registrado > conteo.FechaHora)))
+        var conexion = await db.ConexionesDux.AsNoTracking().SingleOrDefaultAsync(ct);
+        if (tokens.Obtener(conexion) is not { } token || conexion?.IdDeposito is not { } deposito) return null;
+        var hoy = FechaArgentina(DateTimeOffset.UtcNow);
+        try
         {
-            var detalle = await dux.Movimiento(token, m.Id, ct);
-            if (detalle is null || (detalle.Registrado is { } r && r <= conteo.FechaHora)) continue;
-            if (detalle.Items.Any(i => string.Equals(i.CodItem, ajuste.CodItem, StringComparison.OrdinalIgnoreCase) && i.IdDetItem == ajuste.IdDetItem)) return m.Id;
+            var ingresos = (await dux.Movimientos(token, hoy, hoy, deposito, null, articulo.Codigo, ct)).Select(m => m.Id).ToList();
+            var ajustes = await dux.AjustesDeStock(token, hoy, hoy, deposito, articulo.Codigo, ct);
+            return JsonSerializer.Serialize(new MovimientosConocidos(ingresos, ajustes), Json);
+        }
+        catch (DuxException ex)
+        {
+            log.LogWarning("No se pudieron leer los movimientos de Dux al contar: {Motivo}", ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Un ingreso/egreso o un ajuste de stock de ese producto (y variante) que no estaba al contar y no es de MoroRack. Como
+    /// Dux da sólo la fecha, se comparan los números: uno nuevo del mismo día (o de los siguientes) es posterior al conteo.
+    /// </summary>
+    private static async Task<string?> PosteriorAlConteo(DuxCliente dux, string token, AjusteDux ajuste, ConteoTotal conteo, long deposito, CancellationToken ct)
+    {
+        var conocidos = JsonSerializer.Deserialize<MovimientosConocidos>(conteo.MovimientosDux!, Json) ?? new([], []);
+        var (desde, hasta) = (FechaArgentina(conteo.FechaHora), FechaArgentina(DateTimeOffset.UtcNow));
+        bool EsEste(string? cod, long? det) => string.Equals(cod, ajuste.CodItem, StringComparison.OrdinalIgnoreCase) && det == ajuste.IdDetItem;
+        foreach (var m in await dux.Movimientos(token, desde, hasta, deposito, null, ajuste.CodItem, ct))
+        {
+            if (m.CodExterno == ajuste.CodExterno || conocidos.IngresosEgresos.Contains(m.Id)) continue;
+            if (await dux.Movimiento(token, m.Id, ct) is { } detalle && detalle.Items.Any(i => EsEste(i.CodItem, i.IdDetItem))) return $"un ingreso o egreso (n.º {m.Id})";
+        }
+        foreach (var a in await dux.AjustesDeStock(token, desde, hasta, deposito, ajuste.CodItem, ct))
+        {
+            if (conocidos.Ajustes.Contains(a)) continue;
+            if ((await dux.DetallesDeAjuste(token, a, ct)).Any(i => EsEste(i.CodItem, i.IdDetItem))) return $"un ajuste de stock (n.º {a})";
         }
         return null;
     }
@@ -384,7 +480,6 @@ public static class AjustesDux
         EstadoAjusteDux.Revisar => "para revisar",
         EstadoAjusteDux.Rechazado => "rechazado por Dux",
         EstadoAjusteDux.Simulado => "simulado",
-        EstadoAjusteDux.CargadoAMano => "cargado a mano",
         _ => e.ToString(),
     };
 

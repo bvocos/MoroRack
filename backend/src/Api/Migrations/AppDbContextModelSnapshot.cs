@@ -90,6 +90,12 @@ namespace Api.Migrations
                         .HasPrecision(14, 3)
                         .HasColumnType("numeric(14,3)");
 
+                    b.Property<Guid?>("Toma")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("TomadoEn")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<uint>("Version")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -474,6 +480,9 @@ namespace Api.Migrations
                     b.Property<Guid>("IdLectura")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("MovimientosDux")
+                        .HasColumnType("jsonb");
+
                     b.Property<decimal>("Pendiente")
                         .HasPrecision(14, 3)
                         .HasColumnType("numeric(14,3)");
@@ -488,6 +497,10 @@ namespace Api.Migrations
 
                     b.Property<Guid?>("UsuarioId")
                         .HasColumnType("uuid");
+
+                    b.Property<decimal>("VendidasSinSalir")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)");
 
                     b.HasKey("Id");
 

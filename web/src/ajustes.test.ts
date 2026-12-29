@@ -1,21 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { csv, filaExcel, type AjusteDux } from './ajustes'
+import { cuentaDiferencia } from './ajustes'
 
-const ajuste = (cambios: Partial<AjusteDux> = {}): AjusteDux => ({
-  id: '1', estado: 'Simulado', articuloId: 'a', nombre: 'Remera M Negro', talle: 'M', color: 'Negro', codItem: 'REM', dux: 4, pendiente: 0,
-  contado: 5, deposito: 5, local: null, diferencia: 1, tipo: 'INGRESO', cantidad: 1, grande: false, contadoPor: 'bruno',
-  contadoEn: '2026-12-28T12:00:00Z', vencido: false, motivo: null, codExterno: 'MORORACK-AJ-1', ...cambios,
-})
-
-describe('exportación de ajustes para cargar en Dux', () => {
-  it('lleva la variante por talle y color, el tipo y la diferencia (nunca el total)', () => {
-    expect(filaExcel(ajuste({ tipo: 'EGRESO', cantidad: 2.5, diferencia: -2.5, contado: 1.5 })))
-      .toEqual(['REM', 'Remera M Negro', 'M', 'Negro', 'EGRESO', 2.5, 'MORORACK-AJ-1'])
+describe('la cuenta de la diferencia al aprobar', () => {
+  it('resta las vendidas sin salir y suma lo pagado sin retirar a Dux', () => {
+    expect(cuentaDiferencia({ contado: 12, vendidasSinSalir: 1, dux: 10, pendiente: 0, diferencia: 1 })).toBe('12 contadas − 1 vendidas sin salir − (Dux 10) = +1')
+    expect(cuentaDiferencia({ contado: 3, vendidasSinSalir: 0, dux: 4, pendiente: 1.5, diferencia: -2.5 })).toBe('3 contadas − (Dux 4 + 1,5 pagado sin retirar) = -2,5')
   })
-  it('usa coma decimal y no deja fórmulas', () => {
-    const texto = csv([filaExcel(ajuste({ nombre: '=SUMA(A1)', cantidad: 1.25 }))])
-    expect(texto.split('\r\n')[0]).toBe('"Código";"Producto";"Talle";"Color";"Tipo";"Cantidad";"Código externo"')
-    expect(texto).toContain('"\'=SUMA(A1)"')
-    expect(texto).toContain(';1,25;')
+  it('sin stock de Dux lo dice', () => {
+    expect(cuentaDiferencia({ contado: 2, vendidasSinSalir: 0, dux: null, pendiente: 0, diferencia: 2 })).toBe('2 contadas − (Dux s/d) = +2')
   })
 })

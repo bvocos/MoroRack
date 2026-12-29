@@ -1,8 +1,10 @@
 <script setup lang="ts">
 // «Contar todo» un producto: lo que espera Dux, lo ubicado, y lo que hay de verdad en cada ubicación (y en el local si está
-// marcado Local). Sólo se registra completo. Los estantes que no coinciden se corrigen con un movimiento «Ajuste»; la
+// marcado Local), menos lo ya vendido que todavía no salió. Dux se lee en vivo al abrir y otra vez al confirmar: si cambió,
+// se avisa y hay que revisar lo contado. Sólo se registra completo. Los estantes que no coinciden se corrigen con un movimiento «Ajuste»; la
 // diferencia con Dux queda como ajuste pendiente para que la apruebe un Administrador.
 import { computed, ref, watch } from 'vue'
+import { AxiosError } from 'axios'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
@@ -18,6 +20,7 @@ interface Vista {
   articulo: ArticuloStock
   revision: number
   stockDux: number | null
+  sinDux: string | null
   pendiente: number
   esperado: number | null
   ubicado: number
@@ -30,6 +33,7 @@ interface Resultado {
   pendiente: number
   contadoDeposito: number
   contadoLocal: number | null
+  vendidasSinSalir: number
   ajustados: { codigo: string; antes: number; ahora: number }[]
   ajuste: { id: string; diferencia: number; estado: string } | null
   sinDux: string | null
@@ -38,6 +42,8 @@ interface Resultado {
 const vista = ref<Vista | null>(null)
 const filas = ref<{ id: string; codigo: string; esperado: number; texto: string }[]>([])
 const local = ref('')
+const vendidas = ref('0')
+const cambioDux = ref('')
 const completo = ref(false)
 const otra = ref('')
 const error = ref('')
@@ -51,6 +57,8 @@ watch(() => props.articuloId, async id => {
   error.value = ''
   completo.value = false
   local.value = ''
+  vendidas.value = '0'
+  cambioDux.value = ''
   otra.value = ''
   idLectura = crypto.randomUUID()
   if (!id) return
@@ -61,10 +69,14 @@ watch(() => props.articuloId, async id => {
   } catch (e) { error.value = mensajeError(e) }
 }, { immediate: true })
 
-const cantidades = computed(() => filas.value.map(f => f.texto.trim() === '' ? null : leerCantidad(f.texto)))
-const cantidadLocal = computed(() => local.value.trim() === '' ? null : leerCantidad(local.value))
+/** Al contar, 0 es una cantidad válida (no hay nada en ese lugar). */
+const leerContado = (texto: string) => /^\s*0+([.,]0{1,3})?\s*$/.test(texto) ? 0 : leerCantidad(texto)
+const cantidades = computed(() => filas.value.map(f => f.texto.trim() === '' ? null : leerContado(f.texto)))
+const cantidadLocal = computed(() => local.value.trim() === '' ? null : leerContado(local.value))
 const totalContado = computed(() => cantidades.value.reduce<number>((s, c) => s + (c ?? 0), 0) + (vista.value?.enLocal ? cantidadLocal.value ?? 0 : 0))
-const faltaCargar = computed(() => cantidades.value.some(c => c === null) || (vista.value?.enLocal && cantidadLocal.value === null))
+const cantidadVendidas = computed(() => vendidas.value.trim() === '' ? 0 : leerContado(vendidas.value))
+const vendidasDeMas = computed(() => cantidadVendidas.value !== null && cantidadVendidas.value > totalContado.value)
+const faltaCargar = computed(() => cantidades.value.some(c => c === null) || (vista.value?.enLocal && cantidadLocal.value === null) || cantidadVendidas.value === null || vendidasDeMas.value)
 const listo = computed(() => !!vista.value && !faltaCargar.value && completo.value && !enviando.value)
 
 async function agregarUbicacion() {
@@ -89,9 +101,18 @@ async function registrar() {
       articuloId: vista.value.articulo.id, revision: vista.value.revision, idLectura, completo: true,
       ubicaciones: filas.value.map((f, i) => ({ ubicacionId: f.id, cantidad: cantidades.value[i] })),
       local: vista.value.enLocal ? cantidadLocal.value : null,
+      vendidasSinSalir: cantidadVendidas.value ?? 0, stockDuxVisto: vista.value.stockDux,
     })
     resultado.value = data
-  } catch (e) { error.value = mensajeError(e) }
+  } catch (e) {
+    const r = e instanceof AxiosError ? e.response : undefined
+    if (r?.status === 409 && r.data?.motivo === 'duxCambio') {
+      // Hubo una venta o un movimiento en Dux mientras se contaba: se muestra lo nuevo y hay que volver a confirmar.
+      vista.value = { ...vista.value, stockDux: r.data.detalle?.stockDux ?? null, esperado: r.data.detalle?.esperado ?? null }
+      cambioDux.value = r.data.title
+      completo.value = false
+    } else error.value = mensajeError(e)
+  }
   finally { enviando.value = false }
 }
 
@@ -102,6 +123,8 @@ const signo = (n: number) => (n > 0 ? '+' : '') + verCantidad(n)
   <Dialog :visible="!!articuloId" modal header="Contar todo" :style="{ width: '34rem', maxWidth: '96vw' }" data-prueba="contar-todo"
     @update:visible="emit('cerrar', !!resultado)">
     <Message v-if="error" severity="error" role="alert">{{ error }}</Message>
+    <Message v-if="cambioDux" severity="warn" role="alert" data-prueba="dux-cambio">{{ cambioDux }}</Message>
+    <Message v-if="vista?.sinDux && !resultado" severity="warn">{{ vista.sinDux }} Sin stock de Dux no se calcula la diferencia.</Message>
     <template v-if="vista && !resultado">
       <header class="cabecera">
         <FotoProducto :articulo-id="vista.articulo.id" :nombre="nombreCompleto(vista.articulo)" chica />
@@ -132,13 +155,19 @@ const signo = (n: number) => (n > 0 ? '+' : '') + verCantidad(n)
         <InputText v-model="otra" placeholder="Otra ubicación donde hay (escaneala)" aria-label="Otra ubicación" size="small" autocapitalize="characters" />
         <Button type="submit" label="Agregar" size="small" outlined :disabled="!otra.trim()" />
       </form>
+      <div class="vendidas">
+        <label for="ct-vendidas">¿Hay unidades ya vendidas por Mercado Libre o en el local que todavía no salieron?</label>
+        <InputText id="ct-vendidas" v-model="vendidas" inputmode="decimal" size="small" data-prueba="vendidas-sin-salir" :invalid="cantidadVendidas === null || vendidasDeMas" />
+        <small class="nota">No cuentes los pedidos de Tienda Nube: ya están en lo pagado sin retirar. Local y depósito son un solo depósito en Dux.</small>
+        <small v-if="vendidasDeMas" class="error">No pueden ser más que lo contado.</small>
+      </div>
       <p class="totales"><span>Total contado: <b data-prueba="total-contado">{{ verCantidad(totalContado) }}</b></span></p>
       <label class="confirmar"><input v-model="completo" type="checkbox" data-prueba="es-todo"> Esto es todo lo que hay de este producto.</label>
       <small v-if="!completo" class="nota">Sin confirmar, el conteo no se registra ni genera ajustes.</small>
     </template>
     <template v-if="resultado">
       <Message severity="success" role="status" data-prueba="resultado-conteo">
-        Conteo registrado: {{ verCantidad(resultado.contadoDeposito) }} en el depósito<template v-if="resultado.contadoLocal !== null"> y {{ verCantidad(resultado.contadoLocal) }} en el local</template>.
+        Conteo registrado: {{ verCantidad(resultado.contadoDeposito) }} en el depósito<template v-if="resultado.contadoLocal !== null"> y {{ verCantidad(resultado.contadoLocal) }} en el local</template><template v-if="resultado.vendidasSinSalir">, menos {{ verCantidad(resultado.vendidasSinSalir) }} vendidas sin salir</template>.
       </Message>
       <ul v-if="resultado.ajustados.length" class="ajustados" data-prueba="ajustados">
         <li v-for="a in resultado.ajustados" :key="a.codigo">{{ a.codigo }}: tenía {{ verCantidad(a.antes) }}, quedó en {{ verCantidad(a.ahora) }} (ajuste).</li>
@@ -158,6 +187,8 @@ const signo = (n: number) => (n > 0 ? '+' : '') + verCantidad(n)
 
 <style scoped>
 .cabecera { display: flex; align-items: center; gap: .6rem; margin-bottom: .5rem; }
+.vendidas { display: flex; flex-direction: column; gap: .25rem; margin: .6rem 0; }
+.vendidas .error { color: var(--p-red-600, #c62828); }
 .totales { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin: .5rem 0; }
 .nota { color: var(--suave); }
 .tabla { width: 100%; border-collapse: collapse; }

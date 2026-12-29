@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { PUERTO_DUX, sesionDe } from './entorno'
 import { apiDe, escanear, guardarPorApi, idArticulo, irAStock } from './ayudas'
+import { revisar } from './pedidos'
 
 /**
  * «Contar todo» y los ajustes de stock en Dux, siempre contra el Dux falso. Productos propios (AJU-*), guardados en PALLET-1.
  * En Simulación no sale ningún POST; en Activo se manda la diferencia una sola vez (doble clic, dos administradores, 503
- * que igual se registró), y una venta entre el conteo y la aprobación pide contar de nuevo. Al final vuelve a Simulación.
+ * que igual se registró); una venta o un ajuste manual en Dux entre el conteo y la aprobación piden contar de nuevo, y una
+ * venta mientras se cuenta pide revisar lo contado. Se aprueba después de revisar Tienda Nube. Al final vuelve a Simulación.
  */
 test.describe.configure({ mode: 'serial' })
 
@@ -25,14 +27,17 @@ async function contarPorApi(api: APIRequestContext, barras: string, cantidad: nu
   const vista = await (await api.get(`/api/stock/contar-todo/${articuloId}`)).json()
   const lugar = (await (await api.get(`/api/stock/lectura?codigo=${LUGAR}`)).json()).ubicacion.id
   const r = await api.post('/api/stock/contar-todo', { data: {
-    articuloId, revision: vista.revision, idLectura: randomUUID(), ubicaciones: [{ ubicacionId: lugar, cantidad }], local: local ?? null, completo: true } })
+    articuloId, revision: vista.revision, idLectura: randomUUID(), ubicaciones: [{ ubicacionId: lugar, cantidad }], local: local ?? null, completo: true,
+    stockDuxVisto: vista.stockDux } })
   expect(r.ok(), await r.text()).toBe(true)
   return (await r.json()).ajuste as { id: string; diferencia: number }
 }
 
 const fila = (page: Page, id: string) => page.locator(`[data-prueba="ajuste"][data-id="${id}"]`)
 
+/** Aprueba después de una revisión de Tienda Nube (sin una posterior al conteo no se aprueba). */
 async function aprobarEnPantalla(page: Page, id: string) {
+  await revisar()
   await page.goto('/dux')
   await fila(page, id).getByRole('checkbox').check()
   await page.locator('[data-prueba="aprobar"]').click()
@@ -52,6 +57,7 @@ test('contar todo con talles y local: ajusta el estante, deja el ajuste pendient
 
   // Talle M: Dux 4, había 3 en el estante y hay 5. El estante se corrige con un «Ajuste» y la diferencia con Dux es +1.
   await escanear(page, BARRAS.m)
+  await expect(page.locator('.consulta header')).toContainText('Remera para Ajustar')
   await page.locator('[data-prueba="contar-todo-abrir"]').click()
   const dialogo = page.locator('[data-prueba="contar-todo"]')
   await expect(dialogo.locator('[data-prueba="dux-espera"]')).toHaveText('4')
@@ -61,37 +67,57 @@ test('contar todo con talles y local: ajusta el estante, deja el ajuste pendient
   await expect(dialogo.locator('[data-prueba="registrar-conteo"]')).toBeDisabled()
   await dialogo.locator('[data-prueba="es-todo"]').check()
   await info.attach('contar-todo', { body: await page.screenshot(), contentType: 'image/png' })
+  // Mientras se contaba, se vendió uno en Dux: al confirmar avisa, muestra lo nuevo y pide confirmar de nuevo.
+  await controlDux({ stock: { cod: 'AJU-REM', det: 1901, delta: -1 } })
+  await dialogo.locator('[data-prueba="registrar-conteo"]').click()
+  await expect(dialogo.locator('[data-prueba="dux-cambio"]')).toContainText('Dux pasó de 4 a 3')
+  await expect(dialogo.locator('[data-prueba="dux-espera"]')).toHaveText('3')
+  await expect(dialogo.locator('[data-prueba="registrar-conteo"]')).toBeDisabled()
+  await info.attach('dux-cambio-al-contar', { body: await page.screenshot(), contentType: 'image/png' })
+  await dialogo.locator('[data-prueba="es-todo"]').check()
   await dialogo.locator('[data-prueba="registrar-conteo"]').click()
   await expect(dialogo.locator('[data-prueba="ajustados"]')).toContainText(`${LUGAR}: tenía 3, quedó en 5`)
-  await expect(dialogo.locator('[data-prueba="ajuste-pendiente"]')).toContainText('+1')
+  await expect(dialogo.locator('[data-prueba="ajuste-pendiente"]')).toContainText('+2')
   await info.attach('contar-todo-resultado', { body: await page.screenshot(), contentType: 'image/png' })
   await dialogo.getByRole('button', { name: 'Listo' }).click()
 
-  // Del local: pide también cuántos hay en el local. 2 en el estante + 4 en el local − Dux 5 = +1.
+  // Del local: pide también cuántos hay en el local, y las vendidas que todavía no salieron. 2 + 5 en el local − 1 vendida − Dux 5 = +1.
   await escanear(page, BARRAS.local)
+  await expect(page.locator('.consulta header')).toContainText('Gorra para Ajustar del Local')
   await page.locator('[data-prueba="contar-todo-abrir"]').click()
+  await expect(dialogo).toContainText('Gorra para Ajustar del Local')
   await dialogo.getByLabel(`Contado en ${LUGAR}`).fill('2')
   await dialogo.locator('[data-prueba="es-todo"]').check()
   await expect(dialogo.locator('[data-prueba="registrar-conteo"]')).toBeDisabled()
-  await dialogo.getByLabel('Contado en el local').fill('4')
+  await dialogo.getByLabel('Contado en el local').fill('5')
+  await expect(dialogo.locator('[data-prueba="vendidas-sin-salir"]')).toHaveValue('0')
+  await dialogo.locator('[data-prueba="vendidas-sin-salir"]').fill('8')
+  await expect(dialogo.locator('[data-prueba="registrar-conteo"]')).toBeDisabled()
+  await dialogo.locator('[data-prueba="vendidas-sin-salir"]').fill('1')
+  await info.attach('contar-todo-vendidas', { body: await page.screenshot(), contentType: 'image/png' })
   await dialogo.locator('[data-prueba="registrar-conteo"]').click()
-  await expect(dialogo.locator('[data-prueba="resultado-conteo"]')).toContainText('2 en el depósito y 4 en el local')
+  await expect(dialogo.locator('[data-prueba="resultado-conteo"]')).toContainText('2 en el depósito y 5 en el local, menos 1 vendidas sin salir')
   await expect(dialogo.locator('[data-prueba="ajuste-pendiente"]')).toContainText('+1')
   await dialogo.getByRole('button', { name: 'Listo' }).click()
   await contexto.close()
 
   // El Administrador los ve y los aprueba en Simulación: no sale ningún POST.
   const pa = await (await browser.newContext({ storageState: sesionDe('admin') })).newPage()
+  await revisar()
   await pa.goto('/dux')
   const lista = pa.locator('[data-prueba="lista-ajustes"]')
   await expect(lista).toContainText('Remera para Ajustar')
-  await expect(lista).toContainText('Gorra para Ajustar del Local')
+  const gorra = lista.locator('[data-prueba="ajuste"]', { hasText: 'Gorra para Ajustar del Local' })
+  await expect(gorra.locator('[data-prueba="vendidas"]')).toContainText('1 vendidas sin salir')
+  await expect(gorra.locator('[data-prueba="aviso-ventas"]')).toContainText('Puede haber ventas sin despachar')
+  await expect(pa.locator('[data-prueba="revision-tienda-nube"]')).not.toContainText('nunca')
   await expect(pa.locator('[data-modo="Simulacion"]')).toHaveAttribute('aria-checked', 'true')
   await info.attach('ajustes-pendientes', { body: await pa.screenshot({ fullPage: true }), contentType: 'image/png' })
   for (const nombre of ['Remera para Ajustar', 'Gorra para Ajustar del Local'])
     await lista.locator('[data-prueba="ajuste"]', { hasText: nombre }).getByRole('checkbox').check()
   await pa.locator('[data-prueba="aprobar"]').click()
-  await expect(pa.locator('[data-prueba="aviso-ajustes"]')).toContainText('Simulación: no se mandó nada. Se habría mandado un INGRESO de 1')
+  await expect(pa.locator('[data-prueba="aviso-ajustes"]')).toContainText('Simulación: no se mandó nada. Se habría mandado un INGRESO de 2')
+  await expect(pa.locator('[data-prueba="aviso-ajustes"]')).toContainText('Se habría mandado un INGRESO de 1')
   await info.attach('simulacion', { body: await pa.screenshot({ fullPage: true }), contentType: 'image/png' })
   expect(await controlDux()).toBe(postsAntes)
 })
@@ -125,6 +151,7 @@ test('en Activo: venta en el medio, doble clic, dos administradores, 503 que igu
     // Se cuenta de nuevo (8 − 5 = +3) y se aprueba con doble clic: un solo POST, con id_det_item, y Dux queda en 8.
     const segundo = await contarPorApi(encargado, BARRAS.l, 8)
     expect(segundo.diferencia).toBe(3)
+    await revisar()
     await pa.goto('/dux')
     await fila(pa, segundo.id).getByRole('checkbox').check()
     await pa.locator('[data-prueba="aprobar"]').dblclick()
@@ -137,6 +164,7 @@ test('en Activo: venta en el medio, doble clic, dos administradores, 503 que igu
     // Dos administradores aprueban el mismo a la vez: se manda una sola vez.
     posts = await controlDux()
     const tercero = await contarPorApi(encargado, BARRAS.l, 9)
+    await revisar()
     const pb = await (await browser.newContext({ storageState: sesionDe('admin') })).newPage()
     await Promise.all([pa.goto('/dux'), pb.goto('/dux')])
     await fila(pa, tercero.id).getByRole('checkbox').check()
@@ -153,7 +181,15 @@ test('en Activo: venta en el medio, doble clic, dos administradores, 503 que igu
     expect(await controlDux()).toBe(posts + 1)
 
     // 503 que igual quedó registrado: se busca por su código y no se manda otra vez.
+    // Dos ajustes manuales en Dux después del conteo que se compensan: el stock no cambia, pero hay que contar de nuevo.
     await guardarPorApi(encargado, LUGAR, BARRAS.e503, 3)
+    const conManual = await contarPorApi(encargado, BARRAS.e503, 3)
+    await controlDux({ ajusteManual: { cod: 'AJU-503', det: null, variacion: -1 } })
+    await controlDux({ ajusteManual: { cod: 'AJU-503', det: null, variacion: 1 } })
+    await aprobarEnPantalla(pa, conManual.id)
+    await expect(fila(pa, conManual.id).locator('[data-prueba="estado"]')).toHaveText('Contar de nuevo')
+    await expect(fila(pa, conManual.id)).toContainText('un ajuste de stock')
+
     const conCorte = await contarPorApi(encargado, BARRAS.e503, 3)
     posts = await controlDux({ registrarY503: 1 })
     await aprobarEnPantalla(pa, conCorte.id)

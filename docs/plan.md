@@ -268,20 +268,50 @@ La foto de Tienda Nube al armar y embalar un pedido, y en Stock al guardar, move
 - **Base:** una migración que sólo agrega (`FotosTiendaNube`).
 - **Pruebas:** xUnit (variante o producto, una vez por día, producto que ya no está, emparejado dudoso por fotos distintas y por una elección para otro artículo, falla de Tienda Nube que no frena los pedidos, direcciones aceptadas) y Playwright (`dispositivos-fotos.spec.ts` en computadora, tablet y celular: armar, embalar, consultar, guardar con la foto demorada sin frenar la pistola, retirar sin foto).
 
-### Conteo y ajuste en Dux (rama `dux-ajustes`; en revisión, no se une sin el OK de Bruno)
+### Conteo y ajuste en Dux (rama `dux-ajustes`, PR #27; queda en Simulación)
 
 La primera escritura en Dux, autorizada por Bruno el 28/12/2026 sólo para ajustes de stock aprobados por un Administrador. En Tienda Nube se sigue sin escribir.
 
-- **Documentación confirmada (`POST /v2/ingresos-egresos-stock`):** `items[]` lleva `cod_item`, `tipo` (INGRESO o EGRESO), `cantidad` y `id_det_item`, «obligatorio si el producto tiene variantes» (sale de `GET /v2/items`, `stock[].id_det_item`). El POST no acepta talle ni color: las variantes van por `id_det_item` (`Articulo.IdDetalle`). Ante un 503 la documentación pide verificar si se registró antes de reintentar. No dice si `cod_externo` es único ni documenta el encabezado del entorno de pruebas ni el Excel de importación.
-- **Contar todo** (Stock, al consultar un producto): muestra lo que Dux espera (Dux + pagado sin retirar) y lo ubicado; se carga lo real por ubicación y, si está marcado Local, lo del local. Sin «esto es todo lo que hay» no se registra; tienen que estar todas las ubicaciones con saldo. Cada ubicación queda como conteo físico (los de José).
+- **Documentación confirmada:**
+  - `POST /v2/ingresos-egresos-stock`: `items[]` lleva `cod_item`, `tipo` (INGRESO o EGRESO), `cantidad` y `id_det_item`, «obligatorio si el producto tiene variantes». No acepta talle ni color: las variantes van por `id_det_item` (`Articulo.IdDetalle`). Ante un 503, la documentación pide verificar si se registró antes de reintentar.
+  - Los listados de ingresos/egresos y de ajustes (`GET /v2/ajustes-stock`, ítems en `/v2/ajustes-stock/{id}/detalles`) dan las fechas como yyyy-MM-dd, sin hora, en la zona de la cuenta.
+  - No dice si `cod_externo` es único ni documenta el encabezado del entorno de pruebas.
+- **Un solo depósito en Dux:** local y depósito son el mismo depósito en Dux, y todas las ventas se cargan en el momento.
+- **Contar todo** (Stock, al consultar un producto):
+  - lee Dux en vivo al abrir y muestra lo que espera (Dux + pagado sin retirar) y lo ubicado;
+  - se carga lo real por ubicación (0 vale) y, si está marcado Local, lo del local;
+  - pregunta «¿Hay unidades ya vendidas por Mercado Libre o en el local que todavía no salieron?», con 0 por defecto y sin los pedidos de Tienda Nube (ya están en lo pagado sin retirar); no pueden superar lo contado;
+  - sin «esto es todo lo que hay» no se registra, y tienen que estar todas las ubicaciones con saldo;
+  - al confirmar se relee Dux: si cambió, avisa que hubo una venta o un movimiento, muestra el número nuevo y pide revisar lo contado y confirmar de nuevo;
+  - cada ubicación queda como conteo físico (los de José).
 - **Ajuste interno:** si un estante no coincide, un movimiento de motivo «Ajuste» (nuevo, al final del enum), sin tocar los anteriores. No se deshace: se cuenta de nuevo.
-- **Diferencia con Dux** = depósito + local − (Dux leído en ese momento + pagado sin retirar). Queda como ajuste pendiente (`ConteosTotales`, `AjustesDux`) con quién, cuándo y los números. Sin stock de Dux no se calcula. Un conteo nuevo reemplaza al pendiente anterior.
-- **Aprobación (sólo Administrador, pantalla Dux):** pendientes con foto, nombre, Dux, contado y diferencia; las grandes (5 o más, o 20 % o más de lo esperado) se destacan. Antes de mandar se relee Dux: si cambió el stock, lo pagado sin retirar, hay un ingreso o egreso posterior al conteo o el conteo tiene más de 24 horas, pide contar de nuevo.
-- **Envío:** INGRESO o EGRESO por la diferencia, con sucursal y personal elegidos en la pantalla Dux y el depósito de la conexión. `cod_externo` único por ajuste (`MORORACK-AJ-…`). Se toma de a uno (doble clic o dos administradores no lo mandan dos veces). Ante 503, corte o respuesta dudosa se busca el código en Dux; si no aparece queda «Sin confirmar» y «Reintentar» vuelve a buscar antes de mandar. 403 y 409 se explican. Después se relee Dux y se verifica.
-- **Alternativa:** exportar los simulados o rechazados (código, producto, talle, color, tipo, cantidad, código externo) y marcarlos como cargados a mano. Las columnas son provisorias hasta ver la planilla de importación de Dux.
+- **Diferencia con Dux** = depósito + local − vendidas sin salir − (Dux leído en ese momento + pagado sin retirar).
+  - Queda como ajuste pendiente (`ConteosTotales`, `AjustesDux`) con quién, cuándo y los números.
+  - Sin stock de Dux no se calcula.
+  - Al contar se guardan también los números de los ingresos/egresos y ajustes de stock de ese producto de ese día. Si no se pudieron leer, no se aprueba.
+- **Sólo vale el último conteo:** un conteo nuevo reemplaza lo pendiente, para contar de nuevo, rechazado, simulado o tomado sin mandar. Al tomar un ajuste se comprueba que sea del último conteo y que no haya otro de ese artículo mandándose o sin confirmar.
+- **Aprobación (sólo Administrador, pantalla Dux):**
+  - muestra los pendientes con foto, nombre, Dux, contado, vendidas sin salir y la cuenta de la diferencia; las grandes (5 o más, o 20 % o más de lo esperado) se destacan;
+  - si el conteo da más que Dux, avisa «Puede haber ventas sin despachar»;
+  - muestra cuántos pedidos abiertos tienen productos sin emparejar (no entran en lo pagado sin retirar), con un enlace para resolverlos;
+  - no aprueba si Tienda Nube no se revisó con éxito después del conteo;
+  - antes de mandar se relee Dux, y pide contar de nuevo en cualquiera de estos casos: cambió el stock; cambió lo pagado sin retirar; aparece un ingreso/egreso o un ajuste de ese producto que no estaba al contar; el conteo tiene más de 24 horas.
+- **Envío:**
+  - INGRESO o EGRESO por la diferencia, con sucursal y personal elegidos en la pantalla Dux y el depósito de la conexión;
+  - `cod_externo` único por ajuste (`MORORACK-AJ-…`);
+  - la toma guarda `TomadoEn` y una marca propia, bajo el cerrojo del stock. Una vez tomado, el proceso sigue aunque se cierre el navegador, hasta 3 minutos. Recién a los 10 minutos se da por colgado y se puede retomar (buscando antes en Dux). Uno tomado y sin mandar se puede descartar o reemplazar;
+  - justo antes del POST se comprueba en la base que la toma siga siendo suya;
+  - ante un 429 no se reintenta: queda para aprobar de nuevo;
+  - ante 503, corte o respuesta dudosa se busca el código en Dux; si no aparece queda «Sin confirmar» y «Buscar en Dux y reintentar» vuelve a buscar antes de mandar;
+  - 403 y 409 se explican;
+  - después se relee Dux y se verifica.
+- **Sin Excel ni «cargado a mano»:** la API acepta variantes, así que no hacen falta.
 - **Modos:** Simulación (inicial, no sale ningún POST), Prueba (uno solo, de una unidad) y Activo. Cambiarlo es sólo del Administrador, con confirmación, y queda en la auditoría.
-- **Base:** una migración que sólo agrega (`ConfiguracionesAjustesDux`, `ConteosTotales`, `AjustesDux`).
-- **Pruebas:** siempre con un Dux falso. xUnit (variantes, local, pedido pendiente, venta entre el conteo y la aprobación, 503 registrado y no registrado, doble clic, dos administradores, 403, 409, Prueba, modo, Simulación sin POST) y Playwright (`ajustes-dux.spec.ts`).
+- **Base:** dos migraciones que sólo agregan. `AjustesDux` crea las tablas `ConfiguracionesAjustesDux`, `ConteosTotales` y `AjustesDux`. `AjustesDuxRevision` agrega `VendidasSinSalir`, `MovimientosDux`, `TomadoEn` y `Toma`.
+- **Pruebas:** siempre con un Dux falso, que devuelve las fechas sin hora como el real.
+  - xUnit cubre: variantes, local, pedido pendiente, venta entre el conteo y la aprobación, 503 registrado y no registrado, doble clic, dos administradores, 403, 409, Prueba, modo y Simulación sin POST.
+  - xUnit, una prueba por punto de la revisión del 29/12: vendidas sin salir, último conteo, movimientos y ajustes del mismo día, lectura fallida, ajuste trabado, cierre del navegador, 429, toma ajena, Tienda Nube sin revisar, Dux en vivo y sin Excel.
+  - Playwright: `ajustes-dux.spec.ts`.
 
 ### Fase 6. Recepción y cuarentena
 

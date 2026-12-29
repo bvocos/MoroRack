@@ -3,6 +3,7 @@
 // cargan, y los pendientes para aprobar o descartar. Antes de mandar, la API relee Dux; ante una respuesta dudosa busca el
 // código del ajuste antes de reintentar.
 import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
@@ -12,13 +13,15 @@ import Tag from 'primevue/tag'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { verCantidad } from '@/stock'
 import FotoProducto from './FotoProducto.vue'
-import { descargarCsv, ESTADOS_AJUSTE, filaExcel, MODOS, type AjusteDux, type ModoAjustes } from '@/ajustes'
+import { cuentaDiferencia, ESTADOS_AJUSTE, MODOS, type AjusteDux, type ModoAjustes } from '@/ajustes'
 
 interface Configuracion { modo: ModoAjustes; idSucursal: number | null; sucursal: string | null; idPersonal: number | null; personal: string | null; deposito: string | null }
 interface Opcion { id: number; nombre: string }
 
 const config = ref<Configuracion | null>(null)
 const ajustes = ref<AjusteDux[]>([])
+const pedidosSinEmparejar = ref(0)
+const tiendaNubeRevisadaEn = ref<string | null>(null)
 const sucursales = ref<Opcion[]>([])
 const personales = ref<Opcion[]>([])
 const elegidos = ref<string[]>([])
@@ -31,17 +34,18 @@ const motivo = ref('')
 const verTodos = ref(false)
 
 const pendientes = computed(() => ajustes.value.filter(a => a.estado === 'Pendiente' || a.estado === 'Rechazado'))
-const sinConfirmar = computed(() => ajustes.value.filter(a => a.estado === 'SinConfirmar' || a.estado === 'Enviando'))
-const paraExcel = computed(() => ajustes.value.filter(a => a.estado === 'Simulado' || a.estado === 'Rechazado'))
+const sinConfirmar = computed(() => ajustes.value.filter(a => a.estado === 'SinConfirmar' || (a.estado === 'Enviando' && a.trabado)))
 
 async function cargar() {
   try {
     const [c, l] = await Promise.all([
       http.get<Configuracion>('/dux/ajustes/configuracion'),
-      http.get<{ ajustes: AjusteDux[] }>('/dux/ajustes', { params: verTodos.value ? { estado: 'todos' } : {} }),
+      http.get<{ ajustes: AjusteDux[]; pedidosSinEmparejar: number; tiendaNubeRevisadaEn: string | null }>('/dux/ajustes', { params: verTodos.value ? { estado: 'todos' } : {} }),
     ])
     config.value = c.data
     ajustes.value = l.data.ajustes
+    pedidosSinEmparejar.value = l.data.pedidosSinEmparejar
+    tiendaNubeRevisadaEn.value = l.data.tiendaNubeRevisadaEn
     elegidos.value = elegidos.value.filter(id => ajustes.value.some(a => a.id === id))
     error.value = ''
   } catch (e) { error.value = mensajeError(e) }
@@ -86,7 +90,8 @@ async function accion(ruta: 'aprobar' | 'reintentar', ids: string[]) {
   if (!ids.length || ocupado.value) return
   ocupado.value = true
   try {
-    const { data } = await http.post<{ resultados: { id: string; estado: string; mensaje: string }[] }>(`/dux/ajustes/${ruta}`, { ids })
+    // Releer Dux y mandar puede tardar: aunque el navegador corte, la aprobación sigue en el servidor.
+    const { data } = await http.post<{ resultados: { id: string; estado: string; mensaje: string }[] }>(`/dux/ajustes/${ruta}`, { ids }, { timeout: 240000 })
     const malos = data.resultados.filter(r => !['Verificado', 'Simulado'].includes(r.estado))
     aviso.value = malos.length
       ? { tipo: 'warn', texto: data.resultados.map(r => r.mensaje).join(' ') }
@@ -105,18 +110,6 @@ async function descartar() {
   } catch (e) { aviso.value = { tipo: 'error', texto: mensajeError(e) } }
   descartando.value = false
   motivo.value = ''
-  await cargar()
-}
-
-function exportar() {
-  descargarCsv('ajustes-dux.csv', paraExcel.value.map(filaExcel))
-}
-
-async function cargadosAMano() {
-  try {
-    const { data } = await http.post<{ cargados: number }>('/dux/ajustes/cargados-a-mano', { ids: paraExcel.value.map(a => a.id) })
-    aviso.value = { tipo: 'success', texto: `Marcados como cargados a mano: ${data.cargados}.` }
-  } catch (e) { aviso.value = { tipo: 'error', texto: mensajeError(e) } }
   await cargar()
 }
 
@@ -150,6 +143,12 @@ const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 
         <div class="campo"><span class="etiqueta">Depósito</span><b>{{ config.deposito ?? 'sin elegir' }}</b></div>
       </div>
 
+      <Message v-if="pedidosSinEmparejar" severity="warn" data-prueba="pedidos-sin-emparejar">
+        {{ pedidosSinEmparejar === 1 ? 'Hay 1 pedido abierto' : `Hay ${pedidosSinEmparejar} pedidos abiertos` }} con productos sin emparejar: no entran en lo pagado sin retirar.
+        <RouterLink to="/tienda-nube">Resolverlos</RouterLink> antes de aprobar.
+      </Message>
+      <p class="nota" data-prueba="revision-tienda-nube">Tienda Nube revisada bien por última vez: {{ tiendaNubeRevisadaEn ? fecha.format(new Date(tiendaNubeRevisadaEn)) : 'nunca' }}. Un ajuste se aprueba sólo si Tienda Nube se revisó después del conteo.</p>
+
       <Message v-if="aviso" :severity="aviso.tipo" role="status" data-prueba="aviso-ajustes">{{ aviso.texto }}</Message>
 
       <div class="acciones">
@@ -157,8 +156,6 @@ const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 
         <Button :label="`Descartar (${elegidos.length})`" severity="secondary" outlined :disabled="!elegidos.length || ocupado" data-prueba="descartar" @click="descartando = true" />
         <Button v-if="sinConfirmar.length" :label="`Buscar en Dux y reintentar (${sinConfirmar.length})`" icon="pi pi-refresh" severity="warn" outlined :disabled="ocupado"
           @click="accion('reintentar', sinConfirmar.map(a => a.id))" />
-        <Button v-if="paraExcel.length" label="Exportar para cargar en Dux" icon="pi pi-download" text @click="exportar" />
-        <Button v-if="paraExcel.length" label="Marcar como cargados a mano" text @click="cargadosAMano" />
         <label class="tilde"><input v-model="verTodos" type="checkbox" @change="cargar"> Ver también los terminados</label>
       </div>
 
@@ -172,11 +169,12 @@ const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 
             <td>
               <strong>{{ a.nombre }}</strong>
               <small>Contó {{ a.contadoPor }} · {{ fecha.format(new Date(a.contadoEn)) }}<template v-if="a.vencido"> · tiene más de 24 horas</template></small>
+              <small v-if="a.aviso" class="aviso-fila" data-prueba="aviso-ventas">{{ a.aviso }}</small>
               <small v-if="a.motivo" class="motivo">{{ a.motivo }}</small>
             </td>
             <td>{{ a.dux === null ? 's/d' : verCantidad(a.dux) }}<small v-if="a.pendiente"> + {{ verCantidad(a.pendiente) }}</small></td>
-            <td>{{ verCantidad(a.contado) }}<small v-if="a.local !== null"> ({{ verCantidad(a.local) }} en el local)</small></td>
-            <td class="diferencia" data-prueba="diferencia"><b>{{ signo(a.diferencia) }}</b><Tag v-if="a.grande" severity="danger" value="Grande" /></td>
+            <td>{{ verCantidad(a.contado) }}<small v-if="a.local !== null"> ({{ verCantidad(a.local) }} en el local)</small><small v-if="a.vendidasSinSalir" data-prueba="vendidas"> − {{ verCantidad(a.vendidasSinSalir) }} vendidas sin salir</small></td>
+            <td class="diferencia" data-prueba="diferencia" :title="cuentaDiferencia(a)"><b>{{ signo(a.diferencia) }}</b><Tag v-if="a.grande" severity="danger" value="Grande" /><small class="cuenta">{{ cuentaDiferencia(a) }}</small></td>
             <td><Tag :severity="ESTADOS_AJUSTE[a.estado]?.tipo ?? 'secondary'" :value="ESTADOS_AJUSTE[a.estado]?.texto ?? a.estado" data-prueba="estado" /></td>
           </tr>
         </tbody>
@@ -204,6 +202,8 @@ const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 
 </template>
 
 <style scoped>
+.aviso-fila { display: block; color: var(--p-orange-700, #b45309); }
+.cuenta { display: block; color: var(--p-text-muted-color); font-size: .8em; }
 .ajustes { padding: 1.25rem 0 1.5rem; border-top: 1px solid var(--linea); }
 h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
 .nota { color: var(--suave); }

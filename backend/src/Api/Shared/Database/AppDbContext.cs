@@ -216,7 +216,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
             c.HasIndex(x => new { x.ArticuloId, x.FechaHora });
             c.Property(x => x.Usuario).HasColumnType("text");
             c.Property(x => x.DetalleJson).HasColumnType("jsonb");
-            foreach (var p in new[] { "ContadoDeposito", "ContadoLocal", "StockDux", "Pendiente", "Diferencia" }) c.Property(p).HasPrecision(14, 3);
+            foreach (var p in new[] { "ContadoDeposito", "ContadoLocal", "StockDux", "Pendiente", "VendidasSinSalir", "Diferencia" }) c.Property(p).HasPrecision(14, 3);
+            c.Property(x => x.MovimientosDux).HasColumnType("jsonb");
             c.HasOne<Articulo>().WithMany().HasForeignKey(x => x.ArticuloId).OnDelete(DeleteBehavior.Restrict);
         });
         b.Entity<AjusteDux>(a =>

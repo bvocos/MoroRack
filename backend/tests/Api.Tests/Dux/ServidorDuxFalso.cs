@@ -109,6 +109,69 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
         lock (cerrojo) return Items.Single(i => i.CodItem == codItem).Stock.Single(s => s.Id == deposito && s.IdDetItem == idDetItem).Disponible;
     }
 
+    /// <summary>Un ajuste manual de stock cargado en Dux (<c>GET /v2/ajustes-stock</c>): cada ítem con su variación, con signo.</summary>
+    public List<AjusteManualFalso> AjustesManuales { get; } = [];
+
+    public AjusteManualFalso CargarAjusteManual(string codItem, long? idDetItem, decimal variacion, long deposito = 1)
+    {
+        lock (cerrojo)
+        {
+            var a = new AjusteManualFalso(++proximoMovimiento, DateTimeOffset.UtcNow, deposito, [(codItem, idDetItem, variacion)]);
+            foreach (var (cod, det, v) in a.Items) CambiarStockSinCerrojo(cod, det, v, deposito);
+            AjustesManuales.Add(a);
+            return a;
+        }
+    }
+
+    private void CambiarStockSinCerrojo(string codItem, long? idDetItem, decimal delta, long deposito)
+    {
+        var item = Items.Single(i => i.CodItem == codItem);
+        var i = item.Stock.FindIndex(s => s.Id == deposito && s.IdDetItem == idDetItem);
+        item.Stock[i] = item.Stock[i] with { Disponible = (item.Stock[i].Disponible ?? 0) + delta };
+    }
+
+    /// <summary>Dux devuelve las fechas como yyyy-MM-dd, sin hora, en la zona horaria de la cuenta (Argentina).</summary>
+    private static readonly TimeZoneInfo Argentina = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Argentina Standard Time" : "America/Argentina/Buenos_Aires");
+    internal static string Dia(DateTimeOffset f) => TimeZoneInfo.ConvertTime(f, Argentina).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private bool EnElRango(PedidoDux pedido, DateTimeOffset registrado, out HttpResponseMessage? error)
+    {
+        error = null;
+        if (pedido.Parametro("fecha_desde") is not { } d || pedido.Parametro("fecha_hasta") is not { } h)
+        {
+            error = Error(HttpStatusCode.BadRequest, "VALIDACION", "fecha_desde y fecha_hasta son obligatorias.");
+            return false;
+        }
+        var dia = Dia(registrado);
+        return string.CompareOrdinal(dia, d) >= 0 && string.CompareOrdinal(dia, h) <= 0;
+    }
+
+    private HttpResponseMessage ListarAjustesManuales(PedidoDux pedido)
+    {
+        var lista = new List<AjusteManualFalso>();
+        foreach (var a in AjustesManuales)
+        {
+            if (!EnElRango(pedido, a.Registrado, out var error)) { if (error is not null) return error; continue; }
+            lista.Add(a);
+        }
+        IEnumerable<AjusteManualFalso> filtrados = lista;
+        if (pedido.Parametro("producto") is { } p) filtrados = filtrados.Where(a => a.Items.Any(i => i.CodItem.Contains(p, StringComparison.OrdinalIgnoreCase)));
+        if (pedido.Parametro("id_deposito") is { } dep) filtrados = filtrados.Where(a => a.Deposito.ToString(CultureInfo.InvariantCulture) == dep);
+        return Pagina(pedido, filtrados.Select(a => Objeto(("id_ajuste_stock", Num(a.Id)), ("fecha", Dia(a.Registrado)), ("id_deposito", Num(a.Deposito)),
+            ("deposito", "Depósito central"), ("estado", "EMITIDO"), ("cantidad_ingreso", Num(a.Items.Where(i => i.Variacion > 0).Sum(i => i.Variacion))),
+            ("cantidad_egreso", Num(-a.Items.Where(i => i.Variacion < 0).Sum(i => i.Variacion))))));
+    }
+
+    private HttpResponseMessage DetallesAjusteManual(PedidoDux pedido)
+    {
+        var r = pedido.Ruta;
+        var id = long.Parse(r["v2/ajustes-stock/".Length..r.LastIndexOf('/')], CultureInfo.InvariantCulture);
+        return AjustesManuales.SingleOrDefault(a => a.Id == id) is { } a
+            ? Pagina(pedido, a.Items.Select((i, n) => Objeto(("id_det_ajuste_stock", Num(a.Id * 10 + n)), ("cod_item", i.CodItem), ("item", $"Ítem {i.CodItem}"),
+                ("id_det_item", Num(i.IdDetItem)), ("tipo_movimiento", i.Variacion > 0 ? "INGRESO" : "EGRESO"), ("variacion", Num(i.Variacion)))))
+            : Error(HttpStatusCode.NotFound, "NO_ENCONTRADO", "No existe ese ajuste.");
+    }
+
     private MovimientoStockFalso Aplicar(MovimientoStockFalso m)
     {
         foreach (var (cod, det, tipo, cantidad) in m.Items)
@@ -158,8 +221,8 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
 
     private JsonObject MovimientoJson(MovimientoStockFalso m, bool conItems)
     {
-        var o = Objeto(("id_ingreso_egreso_stock", Num(m.Id)), ("fecha", m.Registrado.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
-            ("fecha_registro", m.Registrado.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture)), ("tipo", m.Items[0].Tipo),
+        var o = Objeto(("id_ingreso_egreso_stock", Num(m.Id)), ("fecha", Dia(m.Registrado)),
+            ("fecha_registro", Dia(m.Registrado)), ("tipo", m.Items[0].Tipo),
             ("deposito", "Depósito central"), ("cod_externo", m.CodExterno), ("estado", "EMITIDO"));
         if (conItems)
             o["items"] = new JsonArray(m.Items.Select(i => (JsonNode?)Objeto(("cod_item", i.CodItem), ("item", $"Ítem {i.CodItem}"), ("tipo", i.Tipo),
@@ -169,11 +232,13 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
 
     private HttpResponseMessage ListarMovimientos(PedidoDux pedido)
     {
-        if (pedido.Parametro("fecha_desde") is not { } d || pedido.Parametro("fecha_hasta") is not { } h)
-            return Error(HttpStatusCode.BadRequest, "VALIDACION", "fecha_desde y fecha_hasta son obligatorias.");
-        var desde = DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var hasta = DateOnly.ParseExact(h, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        IEnumerable<MovimientoStockFalso> lista = MovimientosStock.Where(m => DateOnly.FromDateTime(m.Registrado.UtcDateTime) >= desde.AddDays(-1) && DateOnly.FromDateTime(m.Registrado.UtcDateTime) <= hasta.AddDays(1));
+        var enRango = new List<MovimientoStockFalso>();
+        foreach (var m in MovimientosStock)
+        {
+            if (!EnElRango(pedido, m.Registrado, out var error)) { if (error is not null) return error; continue; }
+            enRango.Add(m);
+        }
+        IEnumerable<MovimientoStockFalso> lista = enRango;
         if (pedido.Parametro("cod_externo") is { } c) lista = lista.Where(m => m.CodExterno == c);
         if (pedido.Parametro("producto") is { } p) lista = lista.Where(m => m.Items.Any(i => i.CodItem.Contains(p, StringComparison.OrdinalIgnoreCase)));
         if (pedido.Parametro("id_deposito") is { } dep) lista = lista.Where(m => m.Deposito.ToString(CultureInfo.InvariantCulture) == dep);
@@ -292,6 +357,8 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
             "v2/ingresos-egresos-stock" when pedido.Metodo == "POST" => CrearMovimiento(pedido),
             "v2/ingresos-egresos-stock" => ListarMovimientos(pedido),
             var r when r.StartsWith("v2/ingresos-egresos-stock/", StringComparison.Ordinal) => UnMovimiento(r),
+            "v2/ajustes-stock" => ListarAjustesManuales(pedido),
+            var r when r.StartsWith("v2/ajustes-stock/", StringComparison.Ordinal) && r.EndsWith("/detalles", StringComparison.Ordinal) => DetallesAjusteManual(pedido),
             _ => Error(HttpStatusCode.NotFound, "NO_ENCONTRADO", $"No existe {pedido.Ruta}."),
         };
     }
@@ -386,6 +453,8 @@ internal sealed class ServidorDuxFalso : HttpMessageHandler
     // El HttpClientFactory rota los manejadores: éste vive lo que dura la prueba.
     protected override void Dispose(bool disposing) { }
 }
+
+internal sealed record AjusteManualFalso(long Id, DateTimeOffset Registrado, long Deposito, List<(string CodItem, long? IdDetItem, decimal Variacion)> Items);
 
 internal sealed record MovimientoStockFalso(long Id, DateTimeOffset Registrado, long Deposito, string? CodExterno,
     List<(string CodItem, long? IdDetItem, string Tipo, decimal Cantidad)> Items);

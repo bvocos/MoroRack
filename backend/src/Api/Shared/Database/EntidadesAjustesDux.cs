@@ -26,8 +26,6 @@ public enum EstadoAjusteDux
     Rechazado,
     /// <summary>Aprobado en Simulación: lo que se habría mandado, sin mandar nada.</summary>
     Simulado,
-    /// <summary>Exportado al Excel y cargado a mano en Dux.</summary>
-    CargadoAMano,
 }
 
 /// <summary>Cómo se mandan los ajustes a Dux: una sola fila. El depósito es el de la conexión con Dux.</summary>
@@ -66,7 +64,17 @@ public sealed class ConteoTotal
     public decimal? StockDux { get; set; }
     /// <summary>Lo pagado sin retirar en ese momento.</summary>
     public decimal Pendiente { get; set; }
-    /// <summary>Contado (depósito + local) − (Dux + pendiente). Null sin stock de Dux.</summary>
+    /// <summary>
+    /// Unidades ya vendidas por Mercado Libre o en el local que todavía no salieron (Dux ya las descontó). No incluye los
+    /// pedidos de Tienda Nube, que están en <see cref="Pendiente"/>. No supera lo contado.
+    /// </summary>
+    public decimal VendidasSinSalir { get; set; }
+    /// <summary>
+    /// Los ingresos/egresos y ajustes de stock de ese producto que Dux tenía ese día al contar (sus números, en JSON). Dux
+    /// da sólo la fecha, sin hora: al aprobar, uno que no estaba es posterior al conteo. Null: no se pudieron leer y no se aprueba.
+    /// </summary>
+    public string? MovimientosDux { get; set; }
+    /// <summary>Contado (depósito + local) − vendidas sin salir − (Dux + pendiente). Null sin stock de Dux.</summary>
     public decimal? Diferencia { get; set; }
     /// <summary>Por ubicación: lo que tenía MoroRack y lo contado.</summary>
     public string DetalleJson { get; set; } = "[]";
@@ -90,6 +98,11 @@ public sealed class AjusteDux
     public string? AprobadoPor { get; set; }
     public DateTimeOffset? AprobadoEn { get; set; }
     public ModoAjustesDux? Modo { get; set; }
+    /// <summary>Cuándo lo tomó un proceso para revisarlo y mandarlo: si pasó el plazo, quedó colgado y se puede retomar.</summary>
+    public DateTimeOffset? TomadoEn { get; set; }
+    /// <summary>Qué proceso lo tiene tomado: justo antes de mandar se comprueba en la base que siga siendo el mismo.</summary>
+    public Guid? Toma { get; set; }
+    /// <summary>Cuándo se mandó el POST (se guarda antes de mandarlo). Null: no se mandó, o Dux lo rechazó sin registrarlo.</summary>
     public DateTimeOffset? EnviadoEn { get; set; }
     public long? IdIngresoEgreso { get; set; }
     /// <summary>Por qué se descartó, se pidió contar de nuevo, o qué respondió Dux.</summary>
