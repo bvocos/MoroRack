@@ -78,6 +78,14 @@ Croquis con escala, contorno real, sectores, estanterías y zonas en un editor 2
 - **Plano en PDF:** se puede importar un PDF, tomar su contorno y ponerlo a escala.
 - **Base:** cuatro migraciones que sólo agregan columnas opcionales (`MedidasUtiles`, `DistribucionInternaRack`, `TiposMobiliario` y `ExclusionesPlano`). No cambian muebles, ubicaciones ni datos.
 
+#### Multiplanta por establecimiento
+
+En **Administrar plantas** se configura el nombre, el nivel físico, la elevación y la función operativa. La migración `Plantas` asignó el plano existente a **Principal · Planta baja** sin cambiar los identificadores de muebles y ubicaciones ni los saldos. La API impide eliminar la planta baja o cualquier planta con muebles activos o ubicaciones.
+
+Cada planta tiene su propio perímetro, exclusiones, sectores, zonas, mobiliario y ubicaciones. Elegí la planta antes de importar un PDF, DXF o imagen. El selector conserva la planta al recargar. **3D conjunto** permite consultar varias plantas según su elevación.
+
+El editor lee y guarda el plano con `GET` y `PUT /api/deposito?plantaId=…`. Sin ese parámetro se usa planta baja por compatibilidad. El croquis y la navegación a etiquetas también usan la planta activa. En Playwright, usá `esPlano` y `esGuardadoPlano` de `web/e2e/ayudas.ts` para reconocer la ruta. Si probás el aislamiento, verificá además el valor de `plantaId` y que el plano de la otra planta siga intacto.
+
 Lo que deja para la fase 4:
 
 - **Una ubicación con mercadería no puede quedar inactiva sin aviso.** Hoy el guardado del plano avisa si cambia una etiqueta pegada; con stock, tiene que avisar también (o frenar) si se quita o se renumera una ubicación que tiene algo guardado.

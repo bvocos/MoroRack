@@ -55,6 +55,7 @@ Respondé en español rioplatense. Informá únicamente cambios, resultados de p
 
 ## Estado relevante
 
-- Integración `e11b20b` sobre fase 5. Incluye redimensionamiento con anclas, movimiento libre con validación al guardar, doble acceso, tramos, nichos irregulares y transparencia 3D. La distribución interna usa JSON y conserva una huella por mueble. Dividir o unir nichos exige resolver antes el stock afectado.
-- Integración validada con 164 pruebas web, 152 de API y 17 de navegador seleccionadas. Quedaron pendientes la confirmación del despliegue en Railway y la medición de rendimiento 3D en distintas GPU.
+- Depósito admite [multiplanta por establecimiento](docs/plan.md#multiplanta-por-establecimiento). Conservá `plantaId` al leer y guardar. La selección se comparte entre 2D y 3D y se limpia al cambiar de planta.
+- El editor admite anclajes, movimiento libre con validación al guardar, doble acceso, tramos, nichos, contenedores removibles y transparencia 3D. La distribución interna usa JSON y conserva una huella por mueble. Dividir o unir nichos exige resolver antes el stock afectado.
+- Para pruebas que modifican el plano compartido, reutilizá `test` de `web/e2e/planoAislado.ts`. Requiere un solo worker y verifica la base descartable de la tanda antes de restaurar los datos. Sigue pendiente medir el rendimiento 3D en celulares reales con distintas GPU.
 - Al cerrar una tarea, actualizá solo la sección afectada si cambió una decisión, funcionalidad, prueba pendiente o limitación. Conservá una única referencia por tema y enlazala. Evitá acumular bitácoras.
