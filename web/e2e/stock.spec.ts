@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { sesionDe } from './entorno'
 import { apiDe, aviso, cambiarModo, enUbicacion, escanear, guardarPorApi, irAStock, retener, saldo } from './ayudas'
 import { visible } from './nombres'
+import { test as pruebaAislada } from './planoAislado'
 
 test.use({ storageState: sesionDe('armador') })
 
@@ -48,7 +49,7 @@ test('carga progresiva móvil separa asignación y conteo sin duplicar lecturas'
 })
 
 for (const [codigo, tipo] of [['P01-E01-N01-C01', 'rack'], ['P01-E02-N01-C01', 'modular'], ['P01-E03-N01-C01', 'cajones'], ['RECEPCION', 'zona']]) {
-  test(`guarda, retira y consulta en ${tipo} (${codigo})`, async ({ page }) => {
+  pruebaAislada(`guarda, retira y consulta en ${tipo} (${codigo})`, async ({ page }) => {
     await irAStock(page, 'guardar')
     await enUbicacion(page, codigo)
     // Dos lecturas seguidas, sin esperar la primera: suman las dos.

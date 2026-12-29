@@ -101,6 +101,8 @@ export default async function preparar() {
 
   const base = `mororack_e2e_${randomBytes(6).toString('hex')}`
   await sql(maestra, `CREATE DATABASE "${base}"`)
+  process.env.MORORACK_TANDA = randomBytes(16).toString('hex')
+  await sql(maestra, `COMMENT ON DATABASE "${base}" IS 'e2e:${process.env.MORORACK_TANDA}'`)
   const conexionApi = maestra.replace(/Database=[^;]*/i, `Database=${base}`)
   // Sólo el nombre de la base de esta corrida (sin contraseña): algunas pruebas preparan ahí datos de una versión anterior.
   writeFileSync(join(DIR_ESTADO, 'base.txt'), base)
