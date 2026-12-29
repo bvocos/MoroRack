@@ -1,12 +1,12 @@
 ﻿<script setup lang="ts">
 import { equipos } from './estaciones'
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { accesoDe } from './acceso'
 import { tramosDe } from './modulosRack'
 import { almacena, ficha, tipoDe, conCajones } from './mobiliario'
 import { codigoEstanteria, type Estanteria } from './modelo'
 
-const props = defineProps<{ ocupacion?:string; pieza: Estanteria; nivel: number; trazo: number; color: string }>()
+const props = defineProps<{ ocupacion?:string; pieza: Estanteria; nivel: number; trazo: number; pixelEtiqueta: number; color: string }>()
 const e = computed(() => props.pieza)
 const tramos = computed(() => almacena(e.value) ? tramosDe(e.value) : [])
 const celdas = computed(() => e.value.distribucion?.nichos
@@ -16,6 +16,49 @@ const acceso = computed(() => accesoDe(e.value))
 const metal = computed(() => ficha(e.value).estructura === 'metal')
 const base = computed(() => mesa.value?.colorSuperficie ?? (metal.value ? props.color : '#faf9f4'))
 const codigo = computed(() => codigoEstanteria(e.value))
+
+// Medidas en píxeles CSS. El SVG mide los textos sin la transformación de zoom.
+// Ocultar las caras con visibility conserva sus medidas al alejar el plano.
+const rotulo = ref<SVGTextElement>()
+const caras = ref<SVGTextElement[]>([])
+const medidas = ref({ ancho: 0, alto: 0, cara: 0 })
+function medirTextos() {
+  if (!rotulo.value) return
+  const { width, height } = rotulo.value.getBBox()
+  medidas.value = { ancho: width, alto: height, cara: Math.max(0, ...caras.value.map(t => t.getBBox().width)) }
+}
+
+// Medir sólo al cambiar el contenido o cargar la fuente. El zoom no realimenta el cálculo.
+onMounted(() => {
+  medirTextos()
+  if (document.fonts.status === 'loading') void document.fonts.ready.then(medirTextos)
+})
+watch([codigo, () => acceso.value?.pasilloB], medirTextos, { flush: 'post' })
+
+const altoCara = 16
+const radio = 4
+const margen = 5 + 1 // semilado del tirador más un píxel de separación
+const etiqueta = computed(() => {
+  const { ancho, profundidad, rotacion } = e.value
+  const w = ancho / props.pixelEtiqueta
+  const h = profundidad / props.pixelEtiqueta
+  const m = medidas.value
+  const vertical = profundidad > ancho
+  const largoTexto = (vertical ? m.alto : m.ancho) + 2 // incluye el halo blanco
+  const altoTexto = (vertical ? m.ancho : m.alto) + 2
+  const escala = Math.min(1, w / largoTexto, h / altoTexto)
+  const anchoCara = Math.ceil(m.cara) + 2 * radio
+  const centroCara = h / 2 - margen - altoCara / 2
+  const mostrar = m.cara > 0 && w >= anchoCara + 2 * margen &&
+    centroCara - altoCara / 2 >= altoTexto * escala / 2 + 1
+  // Mantener la lectura derecha aun cuando el mueble esté invertido.
+  const enderezar = (angulo: number) => {
+    const grados = ((angulo % 360) + 360) % 360
+    return grados > 90 && grados < 270 ? 180 : 0
+  }
+  const eje = vertical ? -90 : 0
+  return { escala, anchoCara, centroCara, mostrar, giro: eje + enderezar(rotacion + eje), giroCara: enderezar(rotacion) }
+})
 </script>
 
 <template>
@@ -59,14 +102,16 @@ const codigo = computed(() => codigoEstanteria(e.value))
       <rect v-if="ocupacion" data-ocupacion="mueble" :x="-e.ancho/2" :y="-e.profundidad/2" :width="e.ancho" :height="e.profundidad" :fill="ocupacion" opacity=".86"/>
       <g v-if="acceso" pointer-events="none">
         <line :x1="-e.ancho/2" :x2="e.ancho/2" :y1="-e.profundidad/2" :y2="-e.profundidad/2" stroke="#1656aa" :stroke-width="trazo*3" />
-        <g v-for="lado in [1,-1]" :key="lado" :transform="`translate(${-e.ancho*.26} ${lado*e.profundidad/2}) scale(${trazo})`">
-          <rect x="-19" y="-8" width="38" height="16" rx="4" :fill="lado === 1 ? '#1d2a26' : '#1656aa'" />
-          <text text-anchor="middle" y="4" font-size="11" fill="white">{{ lado === 1 ? 'A · '+e.pasillo : 'B · '+acceso.pasilloB }}</text>
+        <g v-for="lado in [1,-1]" :key="lado" :visibility="etiqueta.mostrar ? 'visible' : 'hidden'"
+          :transform="`scale(${pixelEtiqueta}) translate(0 ${lado * etiqueta.centroCara}) rotate(${etiqueta.giroCara})`">
+          <rect :x="-etiqueta.anchoCara/2" :y="-altoCara/2" :width="etiqueta.anchoCara" :height="altoCara"
+            :rx="radio" :fill="lado === 1 ? '#1d2a26' : '#1656aa'" />
+          <text ref="caras" text-anchor="middle" dominant-baseline="central" font-size="11" fill="white">{{ lado === 1 ? 'A · '+e.pasillo : 'B · '+acceso.pasilloB }}</text>
         </g>
       </g>
-      <text text-anchor="middle" dominant-baseline="central" :font-size="Math.min(.28, e.ancho / 5.5, e.profundidad * .48)"
-        font-weight="700" fill="#152220" stroke="#fff" paint-order="stroke" :stroke-width="trazo * 2"
-        :transform="`rotate(${-e.rotacion})`">{{ codigo }}</text>
+      <text ref="rotulo" text-rendering="geometricPrecision" text-anchor="middle" dominant-baseline="central" font-size="1em"
+        font-weight="700" fill="#152220" stroke="#fff" paint-order="stroke" stroke-width="2"
+        :transform="`rotate(${etiqueta.giro}) scale(${pixelEtiqueta * etiqueta.escala})`">{{ codigo }}</text>
     </g>
   </g>
 </template>

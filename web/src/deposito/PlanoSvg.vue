@@ -96,6 +96,13 @@ const trazo = computed(() => {
   return vista.w / ancho
 })
 
+// El viewBox se ajusta por el eje más restrictivo, incluso al redimensionar el panel.
+const pantalla = ref<{ width: number; height: number }>()
+const pixelEtiqueta = computed(() => {
+  const caja = pantalla.value
+  return caja ? Math.max(vista.w / caja.width, vista.h / caja.height) : trazo.value
+})
+
 function encuadrar() {
   const { ancho, largo } = plano.value
   const margen = Math.max(ancho, largo) * 0.06 + 0.5
@@ -127,6 +134,7 @@ onMounted(()=>{
     if(!entrada) return
     const {width,height}=entrada.contentRect
     if(!width||!height) return
+    pantalla.value = { width, height }
     if(Math.abs(width/height-anterior)>.02 && !gesto) encuadrar()
     anterior=width/height
   })
@@ -323,7 +331,7 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
     </g>
 
     <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : {...e,...movimiento?.grupo?.get(e.id)})" class="pieza estanteria" :class="{ elegida: e.id === seleccion || conjunto?.includes(e.id), marcada: marcados.has(e.id) }">
-      <MuebleSvg :ocupacion="ocupacion?.get(e.id)" :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
+      <MuebleSvg :pixel-etiqueta="pixelEtiqueta" :ocupacion="ocupacion?.get(e.id)" :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
       <g v-if="fijos?.has(e.id)" pointer-events="none" :transform="'translate('+(-e.ancho*.38)+' 0) scale('+trazo*1.25+')'">
         <title>Bloqueado</title>
         <rect x="-7" y="-3" width="14" height="11" rx="2" fill="#1d2a26"/>
