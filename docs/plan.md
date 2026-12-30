@@ -339,6 +339,12 @@ Ingreso de mercadería, etiqueta para lo que no tiene código, sugerencia de ubi
 
 Clasificación ABC, lista diaria de ubicaciones a contar, registro de diferencias e indicadores: errores por semana, pedidos por día y ubicaciones vacías.
 
+### Fase 26. Escalabilidad 3D (validación de escritorio completada)
+
+Se evaluaron las optimizaciones de transparencia, actualización incremental, apertura y carga diferida del motor con escenas de 10 a 1.000 muebles. El [informe de mediciones](informe-oclusion-nichos.md) detalla el equipo, las escenas y los tiempos de edición y cambio de planta.
+
+**Pendiente** validar en dispositivos móviles físicos, incluido Safari en iPhone, y medir la VRAM y el consumo energético en navegación y reposo.
+
 ### Ideas para después
 
 Ventas del local y de Mercado Libre, avisos de reposición, app instalable en el celular, más de un depósito.
