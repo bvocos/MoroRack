@@ -113,6 +113,7 @@ const tablaElegida = new Color('#d16f21')
 // `pantalla`: dónde cae en la pantalla un punto del plano (metros; z, la altura), para que las pruebas toquen el 3D de verdad.
 const medicion = {
   armado: 0, dibujos: 0, ultimoDibujo: 0,
+  instanciasTransparentes: () => lotes.map(l => l.velo.count),
   pantalla(x: number, y: number, z = 0): { x: number; y: number } | null {
     if (!renderer || !camara) return null
     const p = new Vector3(x, z, y).project(camara)
@@ -142,6 +143,7 @@ function dibujar() {
     }
   }
   if (controles && filtro.actualizar(camara,controles.target,props.seleccion,automatica.value,t,aplicarAlpha)) pedirCuadro()
+  for (const lote of lotes) lote.sincronizar()
   renderer.render(mundo, camara)
   medicion.dibujos++
   medicion.ultimoDibujo = performance.now() - t
