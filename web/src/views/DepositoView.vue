@@ -306,6 +306,12 @@ const estacion = computed(()=>rackActual.value && doc.value ? integrantes(doc.va
 const adicionales=ref<string[]>([])
 const panelVisible=ref(true)
 const herramientasVisibles=ref(true)
+const opcionesPlano = ref(false)
+function cerrarOpcionesPlano() {
+  if (modo.value !== 'normal') return
+  opcionesPlano.value = false
+  document.getElementById('mas-plano')?.focus()
+}
 const herramienta=ref<'rectangulo'|'medir'|null>(null)
 const regla=ref<Punto[]>([])
 const magnetico=ref(false)
@@ -1359,32 +1365,87 @@ const rangoCodigos = (e: Estanteria) => {
       </div>
 
       <ContextMenu ref="menuPieza" :model="opcionesPieza"/>
-      <div class="herramientas barra-vista" v-if="!esCelular && modo==='normal'">
-        <Button v-if="puedeEditar && !esCelular" size="small" :label="editable?'Edición':'Consulta'" :icon="editable?'pi pi-pencil':'pi pi-eye'"
-          :title="editable?'Pasar a consulta sin perder el borrador':'Editar el plano'" :aria-pressed="editable"
-          :disabled="!!movimiento || !!tamano || guardando" @click="edicion=!edicion"/>
-        <strong v-else>Consulta</strong>
-        <form v-if="vista==='2d'" @submit.prevent="buscarRapido" class="rapida" role="search">
-          <input ref="entradaRapida" aria-label="Buscar mueble o ubicación" v-model="consultaRapida" placeholder="Mueble o ubicación (/)" />
-          <Button icon="pi pi-search" type="submit" title="Buscar código (/)" aria-label="Buscar código" size="small" text/>
-        </form>
-        <template v-if="vista==='2d'">
-          <Button icon="pi pi-stop" title="Selección rectangular (Mayús + arrastrar)" aria-label="Selección rectangular" size="small" :text="herramienta!=='rectangulo'" :aria-pressed="herramienta==='rectangulo'" @click="alternarHerramienta('rectangulo')"/>
-          <Button icon="pi pi-arrows-h" title="Medir distancia (M)" aria-label="Medir distancia" size="small" :text="herramienta!=='medir'" :aria-pressed="herramienta==='medir'" @click="alternarHerramienta('medir')"/>
-          <small v-if="herramienta">Arrastrá para {{herramienta==='medir'?'medir':'seleccionar'}} · Esc para cancelar</small>
-          <button type="button" class="lectura" v-if="regla.length===2" @click="regla=[]" title="Quitar medición">{{fmt(Math.hypot(regla[1]!.x-regla[0]!.x,regla[1]!.y-regla[0]!.y))}} m ×</button>
+      <div v-if="!esCelular" class="herramientas barra-vista" role="toolbar" aria-label="Herramientas del plano">
+        <template v-if="modo==='normal'">
+          <Button v-if="puedeEditar && !esCelular" size="small" :label="editable?'Edición':'Consulta'" :icon="editable?'pi pi-pencil':'pi pi-eye'"
+            :title="editable?'Pasar a consulta sin perder el borrador':'Editar el plano'" :aria-pressed="editable"
+            :disabled="!!movimiento || !!tamano || guardando" @click="edicion=!edicion"/>
+          <strong v-else>Consulta</strong>
+          <form v-if="vista==='2d'" @submit.prevent="buscarRapido" class="rapida" role="search">
+            <input ref="entradaRapida" aria-label="Buscar mueble o ubicación" v-model="consultaRapida" placeholder="Mueble o ubicación (/)" />
+            <Button icon="pi pi-search" type="submit" title="Buscar código (/)" aria-label="Buscar código" size="small" text/>
+          </form>
+          <template v-if="vista==='2d'">
+            <Button icon="pi pi-stop" title="Selección rectangular (Mayús + arrastrar)" aria-label="Selección rectangular" size="small" :text="herramienta!=='rectangulo'" :aria-pressed="herramienta==='rectangulo'" @click="alternarHerramienta('rectangulo')"/>
+            <Button icon="pi pi-arrows-h" title="Medir distancia (M)" aria-label="Medir distancia" size="small" :text="herramienta!=='medir'" :aria-pressed="herramienta==='medir'" @click="alternarHerramienta('medir')"/>
+            <small v-if="herramienta">Arrastrá para {{herramienta==='medir'?'medir':'seleccionar'}} · Esc para cancelar</small>
+            <button type="button" class="lectura" v-if="regla.length===2" @click="regla=[]" title="Quitar medición">{{fmt(Math.hypot(regla[1]!.x-regla[0]!.x,regla[1]!.y-regla[0]!.y))}} m ×</button>
+          </template>
+          <Button v-if="editable" icon="pi pi-arrows-alt" size="small" :text="!magnetico" :aria-pressed="magnetico" title="Ajustar a bordes y centros de muebles" aria-label="Ajustar a muebles" @click="magnetico=!magnetico"/>
+          <strong class="seleccion" v-if="rackActual" role="status">{{codigoEstanteria(rackActual)}}{{conjunto.length>1?' · '+conjunto.length+' seleccionados':''}}{{fijo?' · Bloqueado':''}}</strong>
+          <small v-else class="ayuda-seleccion">Ctrl + clic para sumar muebles</small>
+          <Button v-if="rackActual && editable" size="small" text :icon="fijo?'pi pi-lock':'pi pi-lock-open'" :title="fijo?'Desbloquear (B)':'Bloquear en este navegador (B)'" :aria-label="fijo?'Desbloquear':'Bloquear'" @click="alternarBloqueo"/>
+          <Button v-if="rackActual && editable" icon="pi pi-sliders-h" size="small" :text="!acciones" title="Alinear, distribuir y duplicar" aria-label="Organizar selección" :aria-expanded="acciones" @click="acciones=!acciones"/>
+          <Button v-if="multiple" icon="pi pi-times" size="small" text title="Limpiar selección (Esc)" aria-label="Limpiar selección" @click="seleccionarVarios([])"/>
+          <small v-if="!editable && sinGuardar" class="pendiente">Borrador sin guardar</small>
         </template>
-        <Button v-if="editable" icon="pi pi-arrows-alt" size="small" :text="!magnetico" :aria-pressed="magnetico" title="Ajustar a bordes y centros de muebles" aria-label="Ajustar a muebles" @click="magnetico=!magnetico"/>
-        <strong class="seleccion" v-if="rackActual" role="status">{{codigoEstanteria(rackActual)}}{{conjunto.length>1?' · '+conjunto.length+' seleccionados':''}}{{fijo?' · Bloqueado':''}}</strong>
-        <small v-else>Ctrl + clic para sumar muebles</small>
-        <Button v-if="rackActual && editable" size="small" text :icon="fijo?'pi pi-lock':'pi pi-lock-open'" :title="fijo?'Desbloquear (B)':'Bloquear en este navegador (B)'" :aria-label="fijo?'Desbloquear':'Bloquear'" @click="alternarBloqueo"/>
-        <Button v-if="rackActual && editable" icon="pi pi-sliders-h" size="small" :text="!acciones" title="Alinear, distribuir y duplicar" aria-label="Organizar selección" :aria-expanded="acciones" @click="acciones=!acciones"/>
-        <Button v-if="multiple" icon="pi pi-times" size="small" text title="Limpiar selección (Esc)" aria-label="Limpiar selección" @click="seleccionarVarios([])"/>
+        <template v-if="editable && (herramientasVisibles || modo!=='normal')">
+          <SelectorMueble :pieza="rackActual" :contenedores="doc.contenedores??[]" :insertar="insertarPlantilla" @crear="agregarEstanteria" />
+          <span class="alternar" role="group" aria-label="Editar selección">
+            <Button icon="pi pi-copy" size="small" severity="secondary" text :disabled="!elegido" title="Duplicar (Ctrl+D)" aria-label="Duplicar" @click="duplicar" />
+            <Button icon="pi pi-replay" size="small" severity="secondary" text :disabled="!elegido || fijo || multiple" title="Girar 90° a la izquierda (Mayús+R)" aria-label="Girar a la izquierda" @click="girar(-90)" />
+            <Button icon="pi pi-refresh" size="small" severity="secondary" text :disabled="!elegido || fijo || multiple" title="Girar 90° a la derecha (R)" aria-label="Girar a la derecha" @click="girar(90)" />
+            <Button icon="pi pi-trash" size="small" severity="danger" text :disabled="!elegido || fijo || multiple" title="Quitar (Supr)" aria-label="Quitar" @click="quitar" />
+          </span>
+          <label class="ajuste" title="Movimiento libre. Permite girar y pasar sobre otros muebles. Corregí la posición antes de guardar.">
+            <input v-model="libre" type="checkbox" aria-label="Movimiento libre" />Libre
+          </label>
+          <label class="ajuste" title="Ajustar a paredes">
+            <input v-model="iman" type="checkbox" aria-label="Ajustar a paredes" />Paredes
+          </label>
+          <strong style="position:fixed;bottom:2rem;left:2rem;z-index:10;background:white;padding:.5rem;pointer-events:none" v-if="movimiento?.guias.length" role="status">{{ movimiento.guias.length }} guía(s) · ajuste activo</strong>
+          <Button v-if="modo==='normal'" id="mas-plano" icon="pi pi-ellipsis-h" size="small" :text="!opcionesPlano"
+            title="Fila, sectores, zonas, giro del plano y exclusiones" aria-label="Más herramientas del plano"
+            aria-controls="opciones-plano" :aria-expanded="opcionesPlano" @click="opcionesPlano=!opcionesPlano"
+            @keydown.esc.stop="opcionesPlano=false" />
+        </template>
+        <span v-if="editable" class="alternar">
+          <Button icon="pi pi-undo" size="small" severity="secondary" text :disabled="!historial.puedeDeshacer" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" @click="deshacer" />
+          <Button icon="pi pi-undo espejo" size="small" severity="secondary" text :disabled="!historial.puedeRehacer" title="Rehacer (Ctrl+Y)" aria-label="Rehacer" @click="rehacer" />
+        </span>
+        <Button v-if="editable && vista === '2d'" icon="pi pi-expand" size="small" severity="secondary" text title="Ver todo el plano" aria-label="Ver todo el plano" @click="plano?.encuadrar()" />
+        <span class="alternar" role="group" aria-label="Vista">
+          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
+          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
+        </span>
+        <Button v-if="!editable && vista === '2d'" icon="pi pi-expand" label="Ver todo" size="small" severity="secondary" text @click="plano?.encuadrar()" />
         <span class="empuje"/>
-        <small v-if="!editable && sinGuardar" class="pendiente">Borrador sin guardar</small>
-        <Button :aria-label="completa?'Salir de pantalla completa':'Pantalla completa'" :icon="completa?'pi pi-window-minimize':'pi pi-window-maximize'" size="small" text @click="cambiarPantalla"/>
-        <Button v-if="editable" :icon="herramientasVisibles?'pi pi-angle-up':'pi pi-angle-down'" size="small" text :title="herramientasVisibles?'Plegar herramientas':'Mostrar herramientas'" :aria-label="herramientasVisibles?'Plegar herramientas':'Mostrar herramientas'" :aria-expanded="herramientasVisibles" @click="herramientasVisibles=!herramientasVisibles"/>
-        <Button v-if="editable||elegido" icon="pi pi-table" size="small" text :title="panelVisible?'Ocultar propiedades':'Mostrar propiedades'" :aria-label="panelVisible?'Ocultar propiedades':'Mostrar propiedades'" :aria-expanded="panelVisible" @click="panelVisible=!panelVisible"/>
+        <template v-if="modo==='normal'">
+          <Button :aria-label="completa?'Salir de pantalla completa':'Pantalla completa'" :icon="completa?'pi pi-window-minimize':'pi pi-window-maximize'" size="small" text @click="cambiarPantalla"/>
+          <Button v-if="editable" :icon="herramientasVisibles?'pi pi-angle-up':'pi pi-angle-down'" size="small" text :title="herramientasVisibles?'Plegar herramientas':'Mostrar herramientas'" :aria-label="herramientasVisibles?'Plegar herramientas':'Mostrar herramientas'" :aria-expanded="herramientasVisibles" @click="herramientasVisibles=!herramientasVisibles"/>
+          <Button v-if="editable||elegido" icon="pi pi-table" size="small" text :title="panelVisible?'Ocultar propiedades':'Mostrar propiedades'" :aria-label="panelVisible?'Ocultar propiedades':'Mostrar propiedades'" :aria-expanded="panelVisible" @click="panelVisible=!panelVisible"/>
+        </template>
+        <template v-if="editable">
+          <span v-if="sinGuardar" class="pendiente">{{guardando?'Guardando…':'Sin guardar'}}</span>
+          <small v-else-if="version>0">Guardado</small>
+          <Button label="Guardar" icon="pi pi-save" size="small" :loading="guardando" :disabled="tramosInvalidos || !!pendienteUtil || !sinGuardar || bloqueos.length > 0 || conflicto" @click="guardar()" />
+        </template>
+      </div>
+      <div v-if="editable" v-show="modo!=='normal' || (herramientasVisibles && opcionesPlano)"
+        id="opciones-plano" class="herramientas orden" role="group" aria-label="Opciones del plano"
+        @keydown.esc.stop="cerrarOpcionesPlano">
+        <strong>Agregar</strong>
+        <Button label="Fila" icon="pi pi-th-large" size="small" severity="secondary" title="Varios muebles iguales en fila, con números seguidos" @click="abrirFila" />
+        <Button label="Sector" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuSector?.toggle($event)" />
+        <Menu ref="menuSector" :model="opcionesSector" popup />
+        <Button label="Zona" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuZona?.toggle($event)" />
+        <Menu ref="menuZona" :model="opcionesZona" popup />
+        <span class="separador" />
+        <span class="alternar" role="group" aria-label="Girar plano completo" :title="croquis ? 'Quitá la imagen de fondo antes de girar el plano' : 'Gira el plano con todas sus piezas'">
+          <Button label="Plano 90°" icon="pi pi-replay" size="small" severity="secondary" aria-label="Girar plano a la izquierda" :disabled="!!croquis || subiendo || modo === 'escala'" @click="girarPlano(-90)" />
+          <Button icon="pi pi-refresh" size="small" severity="secondary" aria-label="Girar plano a la derecha" :disabled="!!croquis || subiendo || modo === 'escala'" @click="girarPlano(90)" />
+        </span>
+        <Button label="Exclusiones" size="small" severity="secondary" @click="abrirHuecos" />
       </div>
       <div v-if="editable && rackActual && acciones && modo==='normal'" class="herramientas orden">
         <label>Eje <select v-model="eje"><option value="x">Horizontal</option><option value="y">Vertical</option></select></label>
@@ -1397,49 +1458,7 @@ const rangoCodigos = (e: Estanteria) => {
         <label>Copias <input type="number" min="1" max="50" id="copias" v-model.number="repeticiones"></label>
         <Button icon="pi pi-copy" label="Crear copias" size="small" severity="secondary" @click="duplicarVarios"/>
       </div>
-      <div v-if="editable" class="herramientas" role="toolbar" aria-label="Herramientas del plano">
-        <template v-if="herramientasVisibles || modo!=='normal'">
-        <SelectorMueble :pieza="rackActual" :contenedores="doc.contenedores??[]" :insertar="insertarPlantilla" @crear="agregarEstanteria" />
-        <Button label="Fila" icon="pi pi-th-large" size="small" severity="secondary" title="Varios muebles iguales en fila, con números seguidos" @click="abrirFila" />
-        <Button label="Sector" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuSector?.toggle($event)" />
-        <Menu ref="menuSector" :model="opcionesSector" popup />
-        <Button label="Zona" icon="pi pi-plus" size="small" severity="secondary" aria-haspopup="true" @click="menuZona?.toggle($event)" />
-        <Menu ref="menuZona" :model="opcionesZona" popup />
-        <span class="separador" />
-        <span class="alternar" role="group" aria-label="Girar plano completo" :title="croquis ? 'Quitá la imagen de fondo antes de girar el plano' : 'Gira el plano con todas sus piezas'">
-          <Button label="Plano 90°" icon="pi pi-replay" size="small" severity="secondary" aria-label="Girar plano a la izquierda" :disabled="!!croquis || subiendo || modo === 'escala'" @click="girarPlano(-90)" />
-          <Button icon="pi pi-refresh" size="small" severity="secondary" aria-label="Girar plano a la derecha" :disabled="!!croquis || subiendo || modo === 'escala'" @click="girarPlano(90)" />
-        </span>
-        <span class="separador" />
-        <Button icon="pi pi-copy" size="small" severity="secondary" text :disabled="!elegido" title="Duplicar (Ctrl+D)" aria-label="Duplicar" @click="duplicar" />
-        <Button icon="pi pi-replay" size="small" severity="secondary" text :disabled="!elegido || fijo || multiple" title="Girar 90° a la izquierda (Mayús+R)" aria-label="Girar a la izquierda" @click="girar(-90)" />
-        <Button icon="pi pi-refresh" size="small" severity="secondary" text :disabled="!elegido || fijo || multiple" title="Girar 90° a la derecha (R)" aria-label="Girar a la derecha" @click="girar(90)" />
-        <Button icon="pi pi-trash" size="small" severity="danger" text :disabled="!elegido || fijo || multiple" title="Quitar (Supr)" aria-label="Quitar" @click="quitar" />
-        <span class="separador" />
-        <label title="Permite girar y pasar sobre otros muebles. Corregí la posición antes de guardar."><input v-model="libre" type="checkbox" /> Movimiento libre</label>
-        <label><input v-model="iman" type="checkbox" /> Ajustar a paredes</label>
-        <strong style="position:fixed;bottom:2rem;left:2rem;z-index:10;background:white;padding:.5rem;pointer-events:none" v-if="movimiento?.guias.length" role="status">{{ movimiento.guias.length }} guía(s) · ajuste activo</strong>
-        <Button label="Exclusiones" size="small" severity="secondary" @click="abrirHuecos" />
-        </template>
-        <Button icon="pi pi-undo" size="small" severity="secondary" text :disabled="!historial.puedeDeshacer" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" @click="deshacer" />
-        <Button icon="pi pi-undo espejo" size="small" severity="secondary" text :disabled="!historial.puedeRehacer" title="Rehacer (Ctrl+Y)" aria-label="Rehacer" @click="rehacer" />
-        <Button v-if="vista === '2d'" icon="pi pi-expand" size="small" severity="secondary" text title="Ver todo el plano" aria-label="Ver todo el plano" @click="plano?.encuadrar()" />
-        <span class="separador" />
-        <span class="alternar" role="group" aria-label="Vista">
-          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
-          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
-        </span>        <span class="empuje" />
-        <span v-if="sinGuardar" class="pendiente">{{guardando?'Guardando…':'Sin guardar'}}</span>
-        <small v-else-if="version>0">Guardado</small>
-        <small v-if="bloqueos.some(a => a.tipo === 'superpuestas' || a.tipo === 'fuera')" role="status">Para guardar, separá los muebles y ubicalos dentro del área permitida.</small>
-        <Button label="Guardar" icon="pi pi-save" size="small" :loading="guardando" :disabled="tramosInvalidos || !!pendienteUtil || !sinGuardar || bloqueos.length > 0 || conflicto" @click="guardar()" />
-      </div>
-      <div v-else-if="!esCelular" class="herramientas">
-        <span class="alternar" role="group" aria-label="Vista">
-          <Button label="2D" size="small" :severity="vista === '2d' ? undefined : 'secondary'" :aria-pressed="vista === '2d'" @click="verEn('2d')" />
-          <Button label="3D" size="small" :severity="vista === '3d' ? undefined : 'secondary'" :aria-pressed="vista === '3d'" @click="verEn('3d')" />
-        </span>        <Button v-if="vista === '2d'" icon="pi pi-expand" label="Ver todo" size="small" severity="secondary" text @click="plano?.encuadrar()" />
-      </div>
+      <small v-if="editable && bloqueos.some(a => a.tipo === 'superpuestas' || a.tipo === 'fuera')" role="status">Para guardar, separá los muebles y ubicalos dentro del área permitida.</small>
 
       <Message v-if="avisosRack.length" severity="warn" :closable="false">
         <strong>Distribución incompatible. El dibujo se ajusta al exterior sin cambiar las medidas guardadas.</strong>
@@ -1881,7 +1900,18 @@ const rangoCodigos = (e: Estanteria) => {
 .seccion>summary:hover,.lectura:hover{background:#ebe8df}
 .seleccion{font-size:.85rem;color:#8d4514}
 .barra-vista,.orden{font-size:.86rem}
-.barra-vista :deep(.p-button-icon-only){width:2rem;height:2rem}
+.herramientas.barra-vista { gap: .2rem; padding: .3rem; }
+.barra-vista :deep(.p-button-icon-only) { width: 2rem; height: 2rem; }
+.barra-vista .rapida input { width: clamp(7rem, 10vw, 10rem); }
+.barra-vista .ajuste { display: inline-flex; gap: .2rem; align-items: center; cursor: pointer; padding: .25rem; min-height: 2rem; }
+.barra-vista .ajuste input { margin: 0; }
+.barra-vista .alternar { gap: .1rem; }
+@media (pointer: coarse) {
+  .herramientas.barra-vista { gap: .12rem; }
+  .barra-vista :deep(.p-button-icon-only) { width: 2.2rem; height: 2.4rem; }
+  .barra-vista :deep(.p-button:not(.p-button-icon-only)) { padding-inline: .4rem; }
+  .barra-vista .ajuste { min-height: 2.4rem; }
+}
 .herramientas { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; padding: .4rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
 .separador { width: 1px; align-self: stretch; background: var(--linea); margin: 0 .25rem; }
 .empuje { flex: 1; }
@@ -1983,5 +2013,5 @@ const rangoCodigos = (e: Estanteria) => {
 .movil .panel.plegado{padding-bottom:0}
 .tirador{touch-action:manipulation;display:flex;justify-content:space-between;align-items:center;text-align:left;font:inherit;font-size:.9rem;font-weight:700;position:sticky;top:0;width:100%;min-height:42px;z-index:1}
 .movil :deep(.ocupacion){max-height:34%;overflow:auto;overscroll-behavior:contain}
-@media(pointer:coarse){.barra-vista small:not(.pendiente){display:none}}
+@media(pointer:coarse){.barra-vista .ayuda-seleccion{display:none}}
 </style>
