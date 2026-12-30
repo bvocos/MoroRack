@@ -1900,16 +1900,15 @@ const rangoCodigos = (e: Estanteria) => {
 .seccion>summary:hover,.lectura:hover{background:#ebe8df}
 .seleccion{font-size:.85rem;color:#8d4514}
 .barra-vista,.orden{font-size:.86rem}
-.herramientas.barra-vista { gap: .2rem; padding: .3rem; }
+.herramientas.barra-vista { gap: .12rem; padding: .3rem; }
+.barra-vista :deep(.p-button:not(.p-button-icon-only)) { padding-inline: .4rem; }
 .barra-vista :deep(.p-button-icon-only) { width: 2rem; height: 2rem; }
-.barra-vista .rapida input { width: clamp(7rem, 10vw, 10rem); }
+.barra-vista .rapida input { width: clamp(7rem, 9vw, 9rem); }
 .barra-vista .ajuste { display: inline-flex; gap: .2rem; align-items: center; cursor: pointer; padding: .25rem; min-height: 2rem; }
 .barra-vista .ajuste input { margin: 0; }
 .barra-vista .alternar { gap: .1rem; }
 @media (pointer: coarse) {
-  .herramientas.barra-vista { gap: .12rem; }
   .barra-vista :deep(.p-button-icon-only) { width: 2.2rem; height: 2.4rem; }
-  .barra-vista :deep(.p-button:not(.p-button-icon-only)) { padding-inline: .4rem; }
   .barra-vista .ajuste { min-height: 2.4rem; }
 }
 .herramientas { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; padding: .4rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
