@@ -4,7 +4,7 @@
 
 El visor ya usaba Three.js, OrbitControls, selección por rayos, instancias compartidas, movimiento libre, resaltados y visibilidad de paredes. Cambiar la opacidad del material compartido hubiera atenuado muebles ajenos al obstáculo.
 
-Se incorporó una envolvente orientada por mueble, una prueba de distancia y nueve muestras de visión. La transición dura unos 210 ms y la salida espera 120 ms para evitar alternancias al rozar un borde. Dos pasadas instanciadas comparten transformaciones y colores. La opaca conserva la profundidad. La transparente tiene opacidad mínima de 0,13 y no escribe profundidad. Los lotes se liberan con la escena. Los clics y arrastres priorizan el primer objeto visible. Las preferencias se descartan al cerrar el visor. Sin migraciones ni llamadas de navegación al servidor.
+Se incorporó una envolvente orientada por mueble, una prueba de distancia y nueve muestras de visión. La transición dura unos 210 ms y la salida espera 120 ms para evitar alternancias al rozar un borde. La pasada opaca conserva los índices originales para la selección. La transparente copia únicamente las instancias atenuadas en el orden original y reutiliza sus buffers. Sincroniza matrices y colores cuando cambia el conjunto o su versión. La opaca conserva la profundidad. La transparente tiene opacidad mínima de 0,13 y no escribe profundidad. Los lotes se liberan con la escena. Los clics y arrastres priorizan el primer objeto visible. Las preferencias se descartan al cerrar el visor. Sin migraciones ni llamadas de navegación al servidor.
 
 Archivos en web/src/deposito: Vista3D.vue, oclusion.ts y oclusion.test.ts. También web/e2e/nichos.spec.ts y docs/mobiliario.md.
 
@@ -13,6 +13,21 @@ La suite aislada pasó 152 pruebas web y la compilación. La verificación final
 La detección aproxima el mueble por su volumen exterior, por lo que puede atenuarlo al ver por una abertura. El orden de las superficies translúcidas dentro de un lote es aproximado. No se midieron FPS en distintas GPU ni se hizo una evaluación visual prolongada de parpadeos.
 
 Para verificar manualmente, buscá un código en 3D, orbitá hasta interponer un rack y acercate hasta entrar en él. Seleccioná un objeto visible detrás. Alejate y comprobá la recuperación. Apagá la transparencia y probá Ocultar paredes, General, Desde arriba y Por pasillo.
+
+### Fases 26.1 y 26.2 · Costo de las transparencias
+
+Comparación contra `87e95ed` con Playwright, Chrome 159 sin interfaz, Intel i7-1255U e Iris Xe (ANGLE D3D11), visor de 1200 × 650 px y escala 1. Cámara a 3 m de altura, radio de 39 m, giro de 0,02 radianes por cuadro. Se descartaron 10 cuadros iniciales y se midieron 60 con transparencia automática. Cada rack tiene 4 niveles de 3 posiciones. La escena mixta alterna racks, modulares de 5 × 4 y mesas con estantes.
+
+| Muebles | Triángulos/cuadro en racks | Triángulos/cuadro en mezcla | P95 racks (ms) | CPU racks (ms/dibujo) | CPU mezcla (ms/dibujo) |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 4.538 → 2.875 | 6.435 → 3.991 | 17,2 → 17,0 | 0,49 → 0,43 | 0,79 → 0,95 |
+| 50 | 26.450 → 16.242 | 39.362 → 24.187 | 17,0 → 16,9 | 0,41 → 0,51 | 0,46 → 0,54 |
+| 100 | 52.850 → 33.569 | 77.402 → 48.716 | 17,1 → 17,5 | 0,44 → 0,63 | 0,40 → 0,58 |
+| 250 | 132.050 → 75.743 | 193.802 → 110.258 | 16,9 → 17,2 | 0,43 → 0,67 | 0,50 → 0,63 |
+
+Ambas versiones sostuvieron unos 60 FPS y entre 5 y 7 llamadas de dibujo. En reposo se registraron cero dibujos en 1,5 s. La compactación reduce los triángulos enviados a costa de CPU y buffers adicionales. Con el velo visible hay 7 geometrías y 7 materiales. Tras 60 cambios entre 10 y 250 racks, el heap JS después de GC fue de 5,31 MiB en la referencia con transparencia desactivada y 5,41 MiB con la optimización activa. Los 38 buffers WebGL del ensayo activo se liberaron al desmontar. El JS 3D comprimido pasó de 156,75 a 157,00 kB.
+
+Son escenas sintéticas en una GPU. La CPU mide el envío del dibujo. Quedan sin medir el tiempo de GPU y la VRAM. De cuatro vistas mixtas estáticas, dos coincidieron píxel a píxel y dos variaron hasta 5/255 por canal. Sigue pendiente Safari en iPhone físico. La regresión `web/e2e/transparencias.spec.ts` verifica restauración y selección detrás de un rack en un borrador sin guardar.
 
 ## B. Nichos irregulares
 

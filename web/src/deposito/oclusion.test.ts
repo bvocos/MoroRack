@@ -1,5 +1,5 @@
 ﻿import { expect, it } from 'vitest'
-import { PerspectiveCamera,Vector3,BoxGeometry,InstancedMesh,MeshLambertMaterial } from 'three'
+import { Color,Matrix4,PerspectiveCamera,Vector3,BoxGeometry,InstancedMesh,MeshLambertMaterial } from 'three'
 import { capas,oclusion,volumen,primerVisible } from './oclusion'
 import type { Estanteria } from './modelo'
 
@@ -48,5 +48,39 @@ it('separa la opacidad por mueble dentro del mismo lote',()=>{
   expect(Array.from(m.geometry.getAttribute('visibilidad').array)).toEqual([.25,1,.25])
   expect(l.velo.material.depthWrite).toBe(false)
   l.aplicar('a',1)
+  expect(l.velo.visible).toBe(false)
+})
+
+it('dibuja sólo instancias atenuadas en orden original sin alterar el picking',()=>{
+  const m=new InstancedMesh(new BoxGeometry(),new MeshLambertMaterial(),4)
+  for(let i=0;i<4;i++){
+    m.setMatrixAt(i,new Matrix4().makeTranslation(i,0,0))
+    m.setColorAt(i,new Color(i/4,0,0))
+  }
+  const l=capas(m,['a','b','a','c'])
+  const posiciones=()=>Array.from({length:l.velo.count},(_,i)=>l.velo.instanceMatrix.array[i*16+12])
+  expect(l.velo.count).toBe(0)
+  l.aplicar('b',.5)
+  l.aplicar('a',.25)
+  l.sincronizar()
+  expect(posiciones()).toEqual([0,1,2])
+  l.aplicar('b',1)
+  l.sincronizar()
+  expect(posiciones()).toEqual([0,2])
+  expect(l.velo.instanceColor!.getX(1)).toBe(.5)
+  m.setMatrixAt(2,new Matrix4().makeTranslation(9,0,0))
+  m.instanceMatrix.needsUpdate=true
+  m.setColorAt(2,new Color(1,0,0))
+  m.instanceColor!.needsUpdate=true
+  l.aplicar('a',.75)
+  l.sincronizar()
+  expect(posiciones()).toEqual([0,9])
+  expect(l.velo.instanceColor!.getX(1)).toBe(1)
+  expect(l.velo.geometry.getAttribute('visibilidad').getX(1)).toBe(.75)
+  expect(m.count).toBe(4)
+  expect(m.instanceMatrix.array[28]).toBe(1)
+  l.aplicar('a',1)
+  l.sincronizar()
+  expect(l.velo.count).toBe(0)
   expect(l.velo.visible).toBe(false)
 })
