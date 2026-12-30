@@ -92,22 +92,62 @@ export function capas(m:InstancedMesh, ids:string[]) {
   configurar(m.material as MeshLambertMaterial,false)
   const material=new MeshLambertMaterial({transparent:true,depthWrite:false})
   configurar(material,true)
-  const velo=new InstancedMesh(m.geometry,material,0)
-  velo.instanceMatrix=m.instanceMatrix
-  velo.instanceColor=m.instanceColor
-  velo.count=m.count
+  // Conservamos los índices originales para el raycaster. El velo usa sólo
+  // el prefijo activo de sus buffers y mantiene el orden de mezcla original.
+  const velo=new InstancedMesh(m.geometry.clone(),material,ids.length)
+  const opacidad=velo.geometry.getAttribute('visibilidad') as InstancedBufferAttribute
+  if (m.instanceColor) velo.instanceColor=new InstancedBufferAttribute(new Float32Array(ids.length*3),3)
+  velo.count=0
   velo.frustumCulled=false
   velo.renderOrder=2
   velo.visible=false
   const activos=new Set<string>()
+  const orden:number[]=[]
+  let reordenar=false, cambiaAlpha=false
+  let versionMatriz=-1, versionColor=-1
+
   function aplicar(id:string,a:number) {
     const grupo=indices.get(id)
     if (!grupo) return
     for(const i of grupo) alpha.setX(i,a)
-    alpha.needsUpdate=true
-    if(a<1) activos.add(id)
+    cambiaAlpha=true
+    const atenuado=alpha.getX(grupo[0]!)<.9999
+    if (atenuado===activos.has(id)) return
+    if (atenuado) activos.add(id)
     else activos.delete(id)
+    reordenar=true
     velo.visible=activos.size>0
   }
-  return {velo,aplicar}
+
+  function actualizar(destino:InstancedBufferAttribute, origen:InstancedBufferAttribute) {
+    for(let i=0;i<orden.length;i++) destino.copyAt(i,origen,orden[i]!)
+    destino.clearUpdateRanges()
+    destino.addUpdateRange(0,orden.length*destino.itemSize)
+    destino.needsUpdate=true
+  }
+
+  // Una sincronización por cuadro, aunque cambien varios muebles a la vez.
+  function sincronizar() {
+    if (cambiaAlpha) alpha.needsUpdate=true
+    if (reordenar) {
+      orden.length=0
+      for(const id of activos) for(const i of indices.get(id)!) orden.push(i)
+      orden.sort((a,b)=>a-b)
+      velo.count=orden.length
+    }
+    if (velo.count) {
+      if (cambiaAlpha) actualizar(opacidad,alpha)
+      if (reordenar || versionMatriz!==m.instanceMatrix.version) {
+        actualizar(velo.instanceMatrix,m.instanceMatrix)
+        versionMatriz=m.instanceMatrix.version
+      }
+      if (m.instanceColor && velo.instanceColor && (reordenar || versionColor!==m.instanceColor.version)) {
+        actualizar(velo.instanceColor,m.instanceColor)
+        versionColor=m.instanceColor.version
+      }
+    }
+    reordenar=false
+    cambiaAlpha=false
+  }
+  return {velo,aplicar,sincronizar}
 }
