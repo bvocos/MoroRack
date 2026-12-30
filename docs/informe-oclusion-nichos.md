@@ -46,6 +46,23 @@ Por tamaño, las 30 ediciones pasaron de 30 armados completos a cero. Los seis c
 
 `web/e2e/incremental3d.spec.ts` comprueba el desplazamiento, giro, deshacer y la matriz del vecino. Antes de integrar se contrastaron en memoria 12 operaciones desde dos ángulos con un armado completo, incluidas altas, bajas, reordenamiento y restauración de transparencia.
 
+### Fase 26.4 · Apertura del visor
+
+El visor reutiliza los colores asignados al construir la escena y conserva el foco inicial. El primer aviso de ResizeObserver ya no borra el canvas al repetir las medidas de montaje. Las dimensiones nuevas sí actualizan el visor. El módulo sigue cargándose al entrar a 3D.
+
+Playwright alternó la referencia 5b3f126 y el cambio en el equipo de la fase 26.2, con 250 muebles por escena. Se midieron 160 aperturas, 20 por combinación de versión, escena y estado. En frío se inició un Chrome nuevo por muestra. En caliente se desmontó el visor y se volvió a abrir en la misma página con el módulo en caché y un contexto WebGL nuevo. Los módulos compilados se sirvieron en memoria, sin API ni tráfico externo.
+
+| Escena | Mediana antes → después (ms) | P95 antes → después (ms) | Módulo (ms) | WebGL (ms) | Escena (ms) | Primer render (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Racks, frío | 473 → 459 | 657 → 606 | 68,3 | 75,0 | 26,9 | 154,1 |
+| Racks, caliente | 134 → 105 | 179 → 163 | 0,5 | 6,2 | 12,2 | 45,2 |
+| Mixta, frío | 496 → 459 | 675 → 557 | 64,7 | 76,7 | 32,2 | 149,7 |
+| Mixta, caliente | 135 → 116 | 168 → 140 | 0,6 | 6,8 | 16,3 | 50,9 |
+
+Los totales estiman el primer cuadro visible desde la solicitud hasta el siguiente requestAnimationFrame sin reinicio del canvas. Las últimas cuatro columnas son medianas de etapas de la versión optimizada. No incluyen todo el montaje ni las esperas del navegador. El primer render incluye trabajo de shaders. En un ensayo separado, compileAsync tardó 91 ms en frío y 23 ms en caliente en la escena mixta. Se descartó la precompilación porque no mejoró de forma consistente la apertura. No se midieron tiempos internos de GPU ni presentación física en pantalla. El P95 corresponde al dato 19 de 20 ordenados por grupo.
+
+La prueba web/e2e/dispositivos-inicio3d.spec.ts verifica carga diferida, reapertura sin reinicio redundante y redimensionamiento real. En una comparación adicional con selección inicial, los primeros cuadros de ambas versiones coincidieron en los cuatro escenarios.
+
 ## B. Nichos irregulares
 
 Ya existían medidas individuales, tramos de racks, editor frontal, anclas, colisiones, movimiento libre, códigos y conciliación de ubicaciones. Los tramos permiten alturas independientes entre columnas, pero un nicho también puede cruzar el límite de una columna. Para el modular se agregaron rectángulos locales opcionales al JSON de distribución. Se parte de las medidas útiles resueltas del modo uniforme. El mismo mueble conserva su huella y dimensiones exteriores. Los bordes coincidentes se consolidan al dibujar las divisiones. El espesor visual usa la referencia existente del modular.

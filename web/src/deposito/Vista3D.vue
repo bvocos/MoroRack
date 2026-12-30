@@ -364,6 +364,10 @@ function aplicarResaltados(ir: boolean) {
     material.opacity = marcado ? 0.55 : 0.16
   }
   pedirCuadro()
+  actualizarFoco(ir)
+}
+
+function actualizarFoco(ir: boolean) {
   pintadas.value = [
     ...escena.value.ubicaciones.filter(u => marcados.value.has(u.codigo)).map(u => u.codigo),
     ...props.documento.zonas.filter(z => marcados.value.has(z.codigo)).map(z => z.codigo),
@@ -716,8 +720,10 @@ onMounted(() => {
     sinWebGL.value = true
     return
   }
+  let ancho = div.clientWidth
+  let alto = div.clientHeight
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-  renderer.setSize(div.clientWidth, div.clientHeight)
+  renderer.setSize(ancho, alto)
   renderer.setClearColor('#e9e6dc')
   div.appendChild(renderer.domElement)
   renderer.domElement.addEventListener('pointerdown', alApoyar)
@@ -732,7 +738,7 @@ onMounted(() => {
   sol.position.set(-0.5, 1, 0.35)
   mundo.add(sol)
 
-  camara = new PerspectiveCamera(50, div.clientWidth / Math.max(div.clientHeight, 1), 0.05, 2000)
+  camara = new PerspectiveCamera(50, ancho / Math.max(alto, 1), 0.05, 2000)
   controles = new OrbitControls(camara, renderer.domElement)
   controles.touches.ONE=TOUCH.ROTATE
   controles.touches.TWO=TOUCH.DOLLY_PAN
@@ -764,14 +770,19 @@ onMounted(() => {
   }
   controles.update()
   armar()
-  marcarEstanteria(props.seleccion)
-  aplicarResaltados(true)
+  // armar ya asignó los colores de selección, ocupación y resaltados.
+  if (marcados.value.size) actualizarFoco(true)
 
   observador = new ResizeObserver(() => {
-    if (!renderer || !camara || !div.clientWidth || !div.clientHeight) return
+    if (!renderer || !camara) return
+    const { clientWidth, clientHeight } = div
+    // setSize borra el canvas incluso al repetir las medidas del montaje.
+    if (!clientWidth || !clientHeight || (clientWidth === ancho && clientHeight === alto)) return
+    ancho = clientWidth
+    alto = clientHeight
     const aspectoAnterior=camara.aspect
-    renderer.setSize(div.clientWidth, div.clientHeight)
-    camara.aspect = div.clientWidth / div.clientHeight
+    renderer.setSize(ancho, alto)
+    camara.aspect = ancho / alto
     camara.updateProjectionMatrix()
     const ajustar = props.compacta ? !encuadreManual : !elegida.value && !pasillo.value
     if (controles && ajustar && Math.abs(aspectoAnterior - camara.aspect) > .04) {
