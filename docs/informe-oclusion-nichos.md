@@ -63,6 +63,24 @@ Los totales estiman el primer cuadro visible desde la solicitud hasta el siguien
 
 La prueba web/e2e/dispositivos-inicio3d.spec.ts verifica carga diferida, reapertura sin reinicio redundante y redimensionamiento real. En una comparación adicional con selección inicial, los primeros cuadros de ambas versiones coincidieron en los cuatro escenarios.
 
+### Fase 26.5 · Caché del motor 3D
+
+Vite separa Three.js y OrbitControls en `motor3d`. El análisis de Rollup encontró una sola copia de Three.js y ningún ciclo estático en los 47 archivos JS. Sólo Vista3D importa el motor. Sus cinco puntos de entrada siguen siendo dinámicos. El límite de advertencia de Vite se mantiene y el motor supera 500 kB.
+
+| Medición local del JS y CSS | 326eee0 | Motor separado |
+|---|---:|---:|
+| 2D, transferencia / solicitudes | 236.550 B / 16 | 236.581 B / 16 |
+| Primera apertura 3D, gzip | 158.868 B | 159.319 B |
+| Primera apertura 3D, transferencia / solicitudes | 159.468 B / 2 | 160.219 B / 3 |
+| Reapertura 3D, transferencia / solicitudes | 0 B / 0 | 0 B / 0 |
+| Apertura en frío, mediana / P95 | 269,9 / 334,1 ms | 236,7 / 312,4 ms |
+| Reapertura, mediana / P95 | 134,4 / 162,4 ms | 132,8 / 161,8 ms |
+| Ejecución JS, mediana en frío / caliente | 112,2 / 76,9 ms | 109,0 / 77,8 ms |
+
+Playwright alternó compilaciones de producción en Chrome local con el plano de prueba, gzip y caché inmutable para recursos con hash. Dos tandas en orden inverso sumaron 50 contextos por versión, con una apertura y una reapertura por contexto. Frío significa primera carga del visor en ese contexto. Se midió desde el clic hasta el cuadro de animación posterior al primer dibujo instanciado. Resource Timing estima la transferencia con cabeceras y CDP ScriptDuration incluye la ejecución de la página. La red local y la GPU condicionan los tiempos.
+
+La primera descarga suma 451 B gzip y una solicitud. El ahorro se da al cambiar el visor con el motor ya en caché. Con la separación aplicada a Vista3D de 5b3f126 y de 326eee0, ambos generaron `motor3d-fp6KjYx1.js` con idéntico SHA-256. En la segunda versión Chrome transfirió 0 B del motor (145.845 B gzip). El resultado depende de la caché HTTP, la versión de Three.js y los símbolos utilizados. La primera actualización desde el archivo monolítico requiere descargar el motor. Se mantuvieron las pruebas de recuperación ante cambios de versión del PR #37.
+
 ## B. Nichos irregulares
 
 Ya existían medidas individuales, tramos de racks, editor frontal, anclas, colisiones, movimiento libre, códigos y conciliación de ubicaciones. Los tramos permiten alturas independientes entre columnas, pero un nicho también puede cruzar el límite de una columna. Para el modular se agregaron rectángulos locales opcionales al JSON de distribución. Se parte de las medidas útiles resueltas del modo uniforme. El mismo mueble conserva su huella y dimensiones exteriores. Los bordes coincidentes se consolidan al dibujar las divisiones. El espesor visual usa la referencia existente del modular.
