@@ -81,6 +81,74 @@ Playwright alternó compilaciones de producción en Chrome local con el plano de
 
 La primera descarga suma 451 B gzip y una solicitud. El ahorro se da al cambiar el visor con el motor ya en caché. Con la separación aplicada a Vista3D de 5b3f126 y de 326eee0, ambos generaron `motor3d-fp6KjYx1.js` con idéntico SHA-256. En la segunda versión Chrome transfirió 0 B del motor (145.845 B gzip). El resultado depende de la caché HTTP, la versión de Three.js y los símbolos utilizados. La primera actualización desde el archivo monolítico requiere descargar el motor. Se mantuvieron las pruebas de recuperación ante cambios de versión del PR #37.
 
+### Validación integral de escalabilidad · 2a9eab7
+
+Se ejecutó el componente real con Playwright, Chrome 159 sin interfaz, Intel Core i7-1255U, Iris Xe y ANGLE D3D11. Se usó el visor de 1200 × 650 px a escala 1 de la fase 26.2, una compilación Vite instrumentada en memoria con el motor separado, documentos Vue reactivos y recursos locales. Las mediciones no incluyen API, validaciones del formulario, red externa ni presentación física. No se modificó el visor.
+
+**Escenas y comparabilidad**
+
+- Grilla de paso 3 m, con tantas columnas como la raíz cuadrada del número de muebles redondeada hacia arriba. Controles de racks uniformes y de la mezcla de la fase 26.2 (rack, modular, mesa en secuencia).
+- En la escena ampliada, cada diez muebles incluyen cuatro racks de 4 × 3, cuatro modulares de 5 × 4 con nichos explícitos y dos mesas agrupadas en una estación con monitores y estantes. Cada modular lleva dos cajones laterales de 25 × 30 × 40 cm en su primer nicho, uno marcado con mercadería y otro vacío. Se validaron nichos, apoyos y contenedores con los validadores existentes. Los recuentos incluyen la geometría del nicho padre y los cajones, sin sumar capacidad ni existencias.
+- El recorrido mantiene radio de 39 m, altura de 3 m y giro de 0,02 radianes por cuadro. Se descartaron 10 cuadros y se midieron los 60 siguientes. El radio fijo modifica la fracción del plano en pantalla al crecer la escena. Los resultados sirven para comparar esa interacción. No son una prueba de carga sostenida ni de todas las cámaras posibles.
+
+**Navegación de la escena ampliada**
+
+| Muebles | Estaciones | Cajones | Instancias de ubicación | FPS auto / sin auto | P95 de cuadro auto / sin auto (ms) | Triángulos auto / sin auto | CPU auto / sin auto (ms) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 1 | 8 | 136 | 59,98 / 59,99 | 17,3 / 17,3 | 3.384 / 3.098 | 0,52 / 0,35 |
+| 50 | 5 | 40 | 680 | 59,98 / 60,02 | 17,4 / 17,2 | 16.742 / 15.290 | 0,63 / 0,40 |
+| 100 | 10 | 80 | 1.360 | 60,02 / 59,96 | 17,2 / 17,2 | 33.901 / 30.530 | 0,69 / 0,42 |
+| 250 | 25 | 200 | 3.400 | 60,01 / 59,99 | 17,3 / 17,0 | 82.791 / 76.250 | 0,61 / 0,41 |
+| 500 | 50 | 400 | 6.800 | 59,95 / 59,97 | 17,6 / 17,8 | 163.175 / 152.450 | 1,14 / 0,78 |
+| 1.000 | 100 | 800 | 13.600 | 60,02 / 60,04 | 17,4 / 17,1 | 314.916 / 304.850 | 0,93 / 0,49 |
+
+Sin transparencia automática hubo 5 llamadas por cuadro. Con ella hubo 6,4 de media con 10 muebles y 7 en los demás tamaños. El máximo simultáneo de muebles ocultos fue 1, 5, 9, 19, 25 y 24 respectivamente. No se registraron dibujos en 1,5 s de reposo después de estabilizar cada recorrido.
+
+| Muebles | Racks · FPS / P95 ms / triángulos | Mezcla 26.2 · FPS / P95 ms / triángulos |
+|---:|---:|---:|
+| 10 | 60,07 / 17,6 / 2.875 | 60,02 / 17,3 / 3.991 |
+| 50 | 59,99 / 17,7 / 14.407 | 60,01 / 17,1 / 21.464 |
+| 100 | 59,95 / 17,2 / 29.411 | 60,00 / 17,4 / 43.025 |
+| 250 | 60,08 / 18,0 / 72.118 | 59,99 / 17,6 / 105.640 |
+| 500 | 59,93 / 18,9 / 141.756 | 60,04 / 17,2 / 207.829 |
+| 1.000 | 60,04 / 17,7 / 273.748 | 59,94 / 17,6 / 401.121 |
+
+Los controles siguen cerca de 60 FPS en los tamaños de la fase 26.2. Los triángulos dependen de las oclusiones durante la trayectoria. No se atribuyen diferencias entre tandas a una mejora del código.
+
+**Apertura, edición y cambio de documento**
+
+Tiempos en ms, mediana / P95. Para la apertura se alternaron tamaños durante 120 procesos nuevos de Chrome, cada uno con una primera carga y una reapertura del mismo documento tras desmontar. Se midió hasta el ciclo de animación posterior al primer dibujo. Es un arranque más frío que el contexto dentro de un navegador abierto de la fase 26.5. Cada columna de tiempos incluye 20 observaciones por tamaño. El P95 es el dato 19 ordenado. Para apertura se promediaron los dos valores centrales y para edición se tomó el central superior.
+
+| Muebles | Frío | Caliente | Armado frío | Movimiento individual | Movimiento de 10 | Cambio de niveles | Cambio de planta |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 862 / 1.322 | 71 / 97 | 9,9 / 15,4 | 1,9 / 2,8 | 6,1 / 8,3 | 10,4 / 13,4 | 35 / 45 |
+| 50 | 860 / 1.085 | 77 / 90 | 16,9 / 18,4 | 2,3 / 3,6 | 6,5 / 8,6 | 13,6 / 16,7 | 51 / 57 |
+| 100 | 898 / 1.212 | 107 / 133 | 21,8 / 28,0 | 2,5 / 5,0 | 6,2 / 9,2 | 17,2 / 22,5 | 69 / 79 |
+| 250 | 942 / 1.288 | 167 / 207 | 32,2 / 48,6 | 3,0 / 4,4 | 4,5 / 5,7 | 12,2 / 14,7 | 71 / 162 |
+| 500 | 928 / 1.239 | 265 / 310 | 49,1 / 61,7 | 4,3 / 7,9 | 7,2 / 9,7 | 30,9 / 42,1 | 171 / 215 |
+| 1.000 | 956 / 1.363 | 440 / 610 | 71,3 / 88,6 | 6,4 / 10,5 | 8,5 / 12,0 | 34,2 / 44,2 | 253 / 337 |
+
+Se midió desde la mutación reactiva hasta el envío del dibujo, con transparencia desactivada. Se alternaron desplazamientos de 25 cm, giros de 90°, ancho de 2,1 y 2,4 m, selección, desplazamiento conjunto y 3 o 4 niveles. No hubo armados completos en las 120 operaciones por tamaño. Cambiar niveles renueva los lotes de muebles. Cada uno de los 20 cambios entre documentos con identificadores distintos reconstruyó el plano.
+
+| Muebles | Giro ms | Ancho ms | Selección ms | Heap JS tras GC en MiB, inicial / editado / 20 cambios |
+|---:|---:|---:|---:|---:|
+| 10 | 2,1 / 3,0 | 1,6 / 3,2 | 1,2 / 2,6 | 4,07 / 4,60 / 4,85 |
+| 50 | 1,9 / 3,0 | 1,5 / 2,6 | 1,4 / 3,1 | 4,98 / 5,48 / 5,84 |
+| 100 | 2,1 / 3,1 | 1,6 / 2,0 | 1,4 / 2,1 | 5,91 / 6,47 / 6,86 |
+| 250 | 2,4 / 18,1 | 2,1 / 3,6 | 1,4 / 2,3 | 8,87 / 9,43 / 9,85 |
+| 500 | 4,4 / 5,8 | 4,4 / 6,2 | 1,6 / 2,5 | 13,78 / 14,32 / 14,84 |
+| 1.000 | 6,5 / 7,5 | 5,3 / 8,8 | 2,0 / 2,7 | 23,51 / 24,06 / 24,83 |
+
+**Integridad y recursos**
+
+- Se verificaron índices, códigos y pertenencia de las instancias a la planta activa. El error de traslación máximo fue de 0,0037 mm respecto del modelo. En los seis tamaños coincidieron matrices, colores, visibilidad, orden e identificadores con un armado completo al mover y girar un modular, cambiar el indicador de un cajón y mover una estación. Restaurar el documento recuperó el estado inicial.
+- Con transparencia activa se midieron 7 geometrías, 7 materiales, 38 buffers, 5 programas y 7 VAO. En 60 cambios adicionales con 1.000 muebles y oclusión activa, los recuentos WebGL se mantuvieron y el heap tras GC pasó de 25,57 MiB en el cambio 10 a 25,94 en el 60. No se detectaron referencias de otra planta en ubicaciones ni en la lista de ocultos.
+- En cinco desmontajes se liberaron buffers, programas y VAO. Se observaron cuatro creaciones de texturas por contexto sin borrado explícito. Los cinco contextos notificaron pérdida y ninguna referencia débil al contexto sobrevivió al GC. El heap tras cerrar fue de 6,01 a 6,14 MiB. Esto no mide la VRAM ni descarta pérdidas en sesiones más largas.
+
+**Límite práctico observado.** La navegación se sostuvo hasta 1.000 muebles. A partir de 500 en estas muestras, editar niveles y cambiar de planta superó claramente el presupuesto de 16,7 ms por cuadro. Son acciones discretas. Los cambios de planta tuvieron un P95 superior a 200 ms en esos dos tamaños. No se determinó un máximo de capacidad ni se midieron dispositivos móviles físicos, CPU de validaciones de negocio o carga simultánea de todas las plantas.
+
+**Regresión local en 2a9eab7.** Pasaron 262 pruebas de API, 238 de web y 163 de Playwright, sin fallos. La compilación terminó con la advertencia de Vite por el tamaño del módulo del motor (584,23 kB minificado, 145,85 kB gzip). La ausencia de cuadros en reposo no permite estimar el consumo energético. Las validaciones pendientes figuran en la [fase 26 del plan](plan.md).
+
 ## B. Nichos irregulares
 
 Ya existían medidas individuales, tramos de racks, editor frontal, anclas, colisiones, movimiento libre, códigos y conciliación de ubicaciones. Los tramos permiten alturas independientes entre columnas, pero un nicho también puede cruzar el límite de una columna. Para el modular se agregaron rectángulos locales opcionales al JSON de distribución. Se parte de las medidas útiles resueltas del modo uniforme. El mismo mueble conserva su huella y dimensiones exteriores. Los bordes coincidentes se consolidan al dibujar las divisiones. El espesor visual usa la referencia existente del modular.
