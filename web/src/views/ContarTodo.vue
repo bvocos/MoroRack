@@ -4,6 +4,7 @@
 // se avisa y hay que revisar lo contado. Sólo se registra completo. Los estantes que no coinciden se corrigen con un movimiento «Ajuste»; la
 // diferencia con Dux queda como ajuste pendiente para que la apruebe un Administrador.
 import { computed, ref, watch } from 'vue'
+import { usarTrabajoPendiente } from '@/version'
 import { AxiosError } from 'axios'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
@@ -50,6 +51,9 @@ const error = ref('')
 const enviando = ref(false)
 const resultado = ref<Resultado | null>(null)
 let idLectura = crypto.randomUUID()
+/** Un conteo a medio cargar no se pierde por recargar sola ante una versión nueva. */
+usarTrabajoPendiente(() => vista.value && !resultado.value && (enviando.value || local.value.trim() !== '' || filas.value.some(f => f.texto.trim() !== ''))
+  ? 'el conteo a medio cargar' : null)
 
 watch(() => props.articuloId, async id => {
   vista.value = null

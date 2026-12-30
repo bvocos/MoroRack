@@ -34,7 +34,7 @@ app.UseForwardedHeaders();
 app.UseExceptionHandler();
 if (!app.Environment.IsDevelopment()) app.UseHsts();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(ArchivosWeb.Opciones);
 app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -44,7 +44,9 @@ if (app.Environment.IsDevelopment()) app.MapOpenApi().AllowAnonymous();
 foreach (var modulo in CatalogoModulos.Instalados) modulo.Mapear(app);
 // Una ruta de API inexistente es un 404, no la página del panel.
 app.Map("/api/{**resto}", () => Results.NotFound());
-app.MapFallbackToFile("index.html").AllowAnonymous();
+// Un archivo de una versión anterior que ya no existe es un 404, no la página del panel: así el navegador sabe que falló.
+app.Map("/assets/{**resto}", () => Results.NotFound()).AllowAnonymous();
+app.MapFallbackToFile("index.html", ArchivosWeb.Opciones).AllowAnonymous();
 await Arranque.PrepararBase(app);
 app.Run();
 

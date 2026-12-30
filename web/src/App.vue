@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Button from 'primevue/button'
 import Toast from 'primevue/toast'
 import { sesion } from './sesion'
+import { avisoVersion, recargarAhora } from './version'
 
 const router = useRouter()
 const ruta = useRoute()
@@ -46,5 +47,14 @@ async function salir() {
     </div>
   </header>
   <button v-if="navegando" class="cerrar-nav" aria-label="Cerrar navegación" @click="navegando=false"/>
+  <div v-if="avisoVersion.visible" class="version-nueva" role="alert" data-prueba="version-nueva">
+    <div>
+      <strong>Hay una versión nueva o se cortó la conexión</strong>
+      <p v-if="avisoVersion.pendiente.length" data-prueba="version-pendiente">No se recargó para no perder {{ avisoVersion.pendiente.join(', ') }}. Terminalo o guardalo y después recargá.</p>
+      <p v-else>No se pudo abrir la pantalla. Recargá para seguir.</p>
+    </div>
+    <Button label="Recargar" icon="pi pi-refresh" size="small" :severity="avisoVersion.pendiente.length ? 'secondary' : undefined" data-prueba="version-recargar" @click="recargarAhora()" />
+    <Button v-if="avisoVersion.pendiente.length" label="Seguir acá" size="small" text @click="avisoVersion.visible = false" />
+  </div>
   <main :class="{ ancho: ruta.meta.ancho, mapa:ruta.path==='/deposito' }"><RouterView /></main>
 </template>

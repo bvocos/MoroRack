@@ -2,6 +2,7 @@
 import SelectorPlanta from '@/deposito/SelectorPlanta.vue'
 const pisoPicking=ref('')
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { usarTrabajoPendiente } from '@/version'
 import { recorrido } from '@/pedidos'
 import DespachoPedidos from './DespachoPedidos.vue'
 import ControlEmbalaje from './ControlEmbalaje.vue'
@@ -124,6 +125,8 @@ const ubicacion = ref<FichaUbicacion | null>(null)
 const cantidad = ref(1)
 /** Una lectura que no llegó por un corte: se reintenta con el mismo identificador, que nunca la registra dos veces. */
 const sinRespuesta = ref<{ texto: string; cuerpo: Record<string, unknown>; ruta: string } | null>(null)
+/** Recargar por una versión nueva perdería las lecturas sin enviar o sin confirmar. */
+usarTrabajoPendiente(() => cola.ocupada || sinRespuesta.value || procesandoManual.value ? 'lecturas de la pistola sin enviar o sin confirmar' : null)
 /** Un código de varias variantes del pedido: elige quien embala (no es una incidencia). */
 interface OpcionVariante { lineaId: string; sku: string | null; nombre: string; variante: string | null; talle: string | null; color: string | null; falta: number }
 const variantes = ref<{ codigo: string; opciones: OpcionVariante[] } | null>(null)

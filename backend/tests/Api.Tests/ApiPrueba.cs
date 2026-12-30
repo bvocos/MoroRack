@@ -11,7 +11,7 @@ namespace Api.Tests;
 
 /// <summary>La API completa contra la base indicada.</summary>
 internal sealed class ApiPrueba(string conexion, bool migrar = true, string? passwordInicial = ApiPrueba.PasswordInicial,
-    Action<IServiceCollection>? servicios = null, bool conCertificado = true, string? certificado = null) : WebApplicationFactory<Program>
+    Action<IServiceCollection>? servicios = null, bool conCertificado = true, string? certificado = null, string? raizWeb = null) : WebApplicationFactory<Program>
 {
     public const string PasswordInicial = "Inicial-de-prueba-1";
     public const string PasswordPropia = "Propia-de-prueba-2";
@@ -39,6 +39,8 @@ internal sealed class ApiPrueba(string conexion, bool migrar = true, string? pas
         builder.UseSetting("Dux:RevisarCadaSegundos", "0");
         builder.UseSetting("TiendaNube:RevisarCadaSegundos", "0");
         if (servicios is not null) builder.ConfigureTestServices(servicios);
+        // La web compilada (wwwroot) no está en las pruebas: la que se pida, armada a mano.
+        if (raizWeb is not null) builder.UseWebRoot(raizWeb);
         builder.UseSetting("Admin:PasswordInicial", passwordInicial ?? "");
     }
 
