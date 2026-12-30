@@ -65,7 +65,13 @@ export function oclusion(volumenes:Volumen[]) {
     }
     return animar
   }
-  return { actualizar, ocultos }
+  function mover(indice:number, nuevo:Volumen) {
+    const anterior=volumenes[indice]!
+    nuevo.alpha=anterior.alpha
+    nuevo.ultimo=anterior.ultimo
+    volumenes[indice]=nuevo
+  }
+  return { actualizar, ocultos, mover }
 }
 
 // Dos pasadas instanciadas comparten matrices y colores. Solo la opaca escribe profundidad.

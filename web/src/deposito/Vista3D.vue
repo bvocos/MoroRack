@@ -9,7 +9,7 @@ import { alturaVisual } from './estaciones'
 import { capas, oclusion, volumen, primerVisible } from './oclusion'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import {
-  ALTO_PARED, armarEscena, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
+  ALTO_PARED, armarEscena, contenedoresPorMueble, indexarEscena, ubicacionesDeMueble, buscar, DESDE_ARRIBA, direccionGeneral, encuadre, giroTres, grillaDentro, paredesDe, puntosDelDeposito,
   vistaDePasillo, type Caja, type Punto3, type Ubicacion3D,
 } from './escena'
 import { accesoDe, type Cara } from './acceso'
@@ -64,7 +64,19 @@ const codigoDetalle = ref<string | null>(null)
 const verParedes = ref(true)
 const forma = computed(() => formaDelPlano(props.documento.plano))
 
-const escena = computed(() => armarEscena(props.documento))
+// Vue invalida sólo los muebles cuyas medidas o configuración cambiaron.
+const moviles = computed(()=>contenedoresPorMueble(props.documento))
+const grupos = computed(() => {
+  const d=props.documento
+  return d.estanterias.map(e=>computed(()=>{
+    const contenedores=moviles.value.get(e.id)
+    const ubicaciones=ubicacionesDeMueble(e,contenedores)
+    const frentes=ubicaciones.flatMap(u=>u.ocupado || u.contenedor ? [] : frenteCajon(e,u))
+    return {id:e.id, firma:JSON.stringify([e,contenedores]), ubicaciones, estructura:partesDe(e), frentes}
+  }))
+})
+const muebles = computed(()=>grupos.value.map(g=>g.value))
+const escena = computed(() => indexarEscena(props.documento,muebles.value.flatMap(g=>g.ubicaciones)))
 const compartida = computed(() => {
   const u = escena.value.porCodigo.get(elegida.value?.titulo ?? '')
   return u?.cara === 'AB' ? u : null
@@ -112,7 +124,11 @@ const tablaElegida = new Color('#d16f21')
 // Medición (sólo en desarrollo): cuánto tarda en armarse y cuántas veces dibuja.
 // `pantalla`: dónde cae en la pantalla un punto del plano (metros; z, la altura), para que las pruebas toquen el 3D de verdad.
 const medicion = {
-  armado: 0, dibujos: 0, ultimoDibujo: 0,
+  armados: 0, armado: 0, dibujos: 0, ultimoDibujo: 0,
+  matrizUbicacion(codigo:string) {
+    const i=escena.value.ubicaciones.findIndex(u=>u.codigo===codigo)
+    return i<0 ? null : cajas?.instanceMatrix.array.slice(i*16,i*16+16)
+  },
   instanciasTransparentes: () => lotes.map(l => l.velo.count),
   pantalla(x: number, y: number, z = 0): { x: number; y: number } | null {
     if (!renderer || !camara) return null
@@ -269,9 +285,17 @@ function armar() {
     return malla
   })
 
+  armarMuebles()
+  medicion.armados++
+  medicion.armado = performance.now() - inicio
+}
+
+// Las cuatro mallas dinámicas se agregan al final, separadas del piso y las paredes.
+function armarMuebles() {
+  const d=props.documento
+  const agregar = (o:Object3D) => { mundo!.add(o); piezas.push(o) }
   const lista = escena.value.ubicaciones
-  partes = d.estanterias.flatMap(partesDe)
-  for (const u of lista) if (!u.ocupado && !u.contenedor) partes.push(...frenteCajon(estanterias.value.get(u.estanteriaId)!, u))
+  partes = muebles.value.flatMap(g=>g.estructura).concat(muebles.value.flatMap(g=>g.frentes))
   tablas = instancias(partes, new MeshLambertMaterial({ color: '#ffffff' }), partes.map(p => colorParte(p, props.seleccion)))
   agregar(tablas)
   cajas = instancias(lista, new MeshLambertMaterial({ color: '#ffffff' }), lista.map((u) => colorDe(u)))
@@ -279,8 +303,9 @@ function armar() {
   filtro = oclusion(d.estanterias.map(e=>volumen({...e,alto:alturaVisual(e)})))
   lotes = [capas(tablas,partes.map(p=>p.id)),capas(cajas,lista.map(u=>u.estanteriaId))]
   for (const lote of lotes) agregar(lote.velo)
-  resaltada = -1
-  medicion.armado = performance.now() - inicio
+  resaltada = codigoDetalle.value ? lista.findIndex(u=>u.codigo===codigoDetalle.value) : -1
+  if(resaltada>=0) resaltar(resaltada)
+  seleccionAnterior = seleccionActual(props.seleccion)
   pedirCuadro()
 }
 
@@ -305,7 +330,10 @@ function resaltar(indice: number) {
   if (resaltada >= 0 && lista[resaltada]) cajas.setColorAt(resaltada, colorDe(lista[resaltada]!))
   resaltada = indice
   if (indice >= 0) cajas.setColorAt(indice, naranja)
-  if (cajas.instanceColor) cajas.instanceColor.needsUpdate = true
+  if (cajas.instanceColor) {
+    cajas.instanceColor.clearUpdateRanges()
+    cajas.instanceColor.needsUpdate = true
+  }
   pedirCuadro()
 }
 
@@ -313,7 +341,10 @@ function resaltar(indice: number) {
 function aplicarResaltados(ir: boolean) {
   if (cajas) {
     escena.value.ubicaciones.forEach((u, i) => cajas!.setColorAt(i, colorDe(u)))
-    if (cajas.instanceColor) cajas.instanceColor.needsUpdate = true
+    if (cajas.instanceColor) {
+      cajas.instanceColor.clearUpdateRanges()
+      cajas.instanceColor.needsUpdate = true
+    }
   }
   resaltada = -1
   for (const malla of zonasMallas) {
@@ -346,10 +377,23 @@ function aplicarResaltados(ir: boolean) {
   else if (z) { mostrarZona(z); irA({ x: z.x, y: z.y, z: 0, rotacion: z.rotacion }, Math.max(z.ancho, z.largo) + 2) }
 }
 
-function marcarEstanteria(id: string | null | undefined) {
-  if (!tablas) return
-  partes.forEach((parte, i) => tablas!.setColorAt(i, colorParte(parte, id)))
-  if (tablas.instanceColor) tablas.instanceColor.needsUpdate = true
+const seleccionActual = (id?:string|null) => new Set([...(props.conjunto??[]), ...(id?[id]:[])])
+let seleccionAnterior = new Set<string>()
+function marcarEstanteria(id: string | null | undefined, todos=false) {
+  if (!tablas?.instanceColor) return
+  const seleccion=seleccionActual(id)
+  const colores=tablas.instanceColor
+  let cambio=false
+  for (let i=0;i<partes.length;i++) {
+    const parte=partes[i]!
+    if(!todos && seleccion.has(parte.id)===seleccionAnterior.has(parte.id)) continue
+    tablas.setColorAt(i,colorParte(parte,id))
+    if(!todos) colores.addUpdateRange(i*3,3)
+    cambio=true
+  }
+  seleccionAnterior=seleccion
+  if(todos) colores.clearUpdateRanges()
+  if(cambio) colores.needsUpdate=true
   pedirCuadro()
 }
 
@@ -581,6 +625,7 @@ watch(() => props.movimiento, (p, previo) => {
   if (p || (previo && (e.x !== previo.x || e.y !== previo.y))) {
     for (const { malla,i,caja } of instanciasMoviles) {
       malla.setMatrixAt(i, matriz({ ...caja, x: caja.x + (p ? p.x - e.x : 0), y: caja.y + (p ? p.y - e.y : 0) }))
+      malla.instanceMatrix.addUpdateRange(i*16,16)
       malla.instanceMatrix.needsUpdate = true
       malla.boundingSphere = null
     }
@@ -741,15 +786,58 @@ onMounted(() => {
   observador.observe(div)
 })
 
-// Si se edita con el panel abierto, se vuelve a armar (de a una vez aunque cambien varias cosas juntas).
-let espera = 0
-watch(() => props.documento, () => {
-  window.clearTimeout(espera)
-  espera = window.setTimeout(() => {
-    armar()
-    marcarEstanteria(props.seleccion)
-  }, 60)
-}, { deep: true })
+// Mantener los índices de picking y sincronizar sólo el rango editado.
+function actualizarInstancias<T extends Caja>(malla:InstancedMesh, inicio:number, lista:T[], color:(c:T)=>Color) {
+  if(!lista.length) return
+  lista.forEach((c,i)=>{
+    malla.setMatrixAt(inicio+i,matriz(c))
+    malla.setColorAt(inicio+i,color(c))
+  })
+  for(const atributo of [malla.instanceMatrix,malla.instanceColor!]) {
+    atributo.addUpdateRange(inicio*atributo.itemSize,lista.length*atributo.itemSize)
+    atributo.needsUpdate=true
+  }
+  malla.boundingSphere=null
+}
+
+const entorno=computed(()=>{
+  const {plano,sectores,zonas}=props.documento
+  return JSON.stringify([plano,sectores,zonas])
+})
+watch([entorno,muebles], ([base,actual],[previa,antes])=>{
+  if(!mundo || !tablas || !cajas) return
+  if(base!==previa || props.niveles?.length) return armar()
+  const cambiaLote=actual.length!==antes.length || actual.some((g,i)=>{
+    const a=antes[i]!
+    return g.id!==a.id || g.estructura.length!==a.estructura.length ||
+      g.frentes.length!==a.frentes.length || g.ubicaciones.length!==a.ubicaciones.length
+  })
+  if(cambiaLote) {
+    for(const objeto of [tablas,cajas,...lotes.map(l=>l.velo)]) {
+      mundo.remove(objeto)
+      liberar(objeto)
+      piezas.splice(piezas.indexOf(objeto),1)
+    }
+    armarMuebles()
+    return
+  }
+  let estructura=0, ubicacion=0, frente=actual.reduce((n,g)=>n+g.estructura.length,0)
+  for(const [i,g] of actual.entries()) {
+    if(g.firma!==antes[i]!.firma) {
+      const e=props.documento.estanterias[i]!
+      filtro.mover(i,volumen({...e,alto:alturaVisual(e)}))
+      for(const [inicio,lista] of [[estructura,g.estructura],[frente,g.frentes]] as const) {
+        lista.forEach((p,j)=>{ partes[inicio+j]=p })
+        actualizarInstancias(tablas,inicio,lista,p=>colorParte(p,props.seleccion))
+      }
+      actualizarInstancias(cajas,ubicacion,g.ubicaciones,u=>u.codigo===codigoDetalle.value?naranja:colorDe(u))
+    }
+    estructura+=g.estructura.length
+    frente+=g.frentes.length
+    ubicacion+=g.ubicaciones.length
+  }
+  pedirCuadro()
+})
 watch(()=>props.conjunto,()=>marcarEstanteria(props.seleccion))
 watch(codigoDetalle, codigo => { if (props.compacta && codigo) fichaAbierta.value = true })
 watch(() => [props.seleccion, codigoDetalle.value] as const, ([id, codigo]) => {
@@ -759,7 +847,7 @@ watch(() => [props.seleccion, codigoDetalle.value] as const, ([id, codigo]) => {
     resaltar(-1)
   }
 })
-watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion); aplicarResaltados(false); pedirCuadro() })
+watch(()=>props.ocupacion,()=>{ marcarEstanteria(props.seleccion,true); aplicarResaltados(false); pedirCuadro() })
 // Eligiendo, la cámara se queda donde la dejó la persona: marcar lo elegido no la mueve.
 watch(() => props.resaltados, () => aplicarResaltados(!props.elegir), { deep: true })
 
@@ -770,7 +858,6 @@ onBeforeUnmount(() => {
       ? { ojo: camara.position.toArray(), mira: controles.target.toArray(), pasillo: pasillo.value }
       : undefined
   }
-  window.clearTimeout(espera)
   cancelAnimationFrame(cuadroPedido)
   cancelAnimationFrame(animacion)
   observador?.disconnect()

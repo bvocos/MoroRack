@@ -129,7 +129,7 @@ export interface Escena {
   estanteriasPorPasillo: Map<number, Estanteria[]>
 }
 
-export function armarEscena(d: Documento): Escena {
+export function contenedoresPorMueble(d: Documento) {
   const porMueble = new Map<string,Contenedor[]>()
   for(const c of d.contenedores ?? []) {
     if(!c.destino) continue
@@ -137,33 +137,42 @@ export function armarEscena(d: Documento): Escena {
     if(!porMueble.has(id)) porMueble.set(id,[])
     porMueble.get(id)!.push(c)
   }
-  const ubicaciones = d.estanterias.flatMap(e=>{
-    const lista=ubicaciones3D(e)
-    const moviles=porMueble.get(e.id)
-    if(!moviles?.length) return lista
-    const espacios=new Map(huecos(e).map(h=>[claveDestino(h.destino),h]))
-    const porCodigo=new Map(lista.map(u=>[u.codigo,u]))
-    for(const c of moviles) {
-      const h=espacios.get(claveDestino(c.destino))
-      if(!h) continue
-      const padre=porCodigo.get(h.codigo)
-      if(!padre) continue
-      const sentido=padre.cara==='B'?-1:1
-      // Conservar el código del nicho en una superficie delgada detrás de las piezas.
-      if(!padre.ocupado) {
-        padre.ocupado=true
-        padre.profundidad=Math.min(.002,h.fondo/1000)
-        Object.assign(padre,aPlano(e,(h.x+h.ancho/2)/100-e.ancho/2,
-          h.centroY/100-sentido*(h.fondo/200-padre.profundidad/2)))
-      }
-      const centro=aPlano(e,(h.x+c.x+c.ancho/2)/100-e.ancho/2,
-        (h.centroY+sentido*(h.fondo-c.fondo)/2)/100)
-      lista.push({...centro,z:(h.z+c.z+c.alto/2)/100,ancho:c.ancho/100,alto:c.alto/100,
-        profundidad:c.fondo/100,rotacion:e.rotacion,codigo:c.codigo,contenedor:c,padre:h.codigo,
-        nivel:padre.nivel,posicion:padre.posicion,estanteriaId:e.id,cara:padre.cara})
+  return porMueble
+}
+
+export function ubicacionesDeMueble(e: Estanteria, moviles?: Contenedor[]) {
+  const lista=ubicaciones3D(e)
+  if(!moviles?.length) return lista
+  const espacios=new Map(huecos(e).map(h=>[claveDestino(h.destino),h]))
+  const porCodigo=new Map(lista.map(u=>[u.codigo,u]))
+  for(const c of moviles) {
+    const h=espacios.get(claveDestino(c.destino))
+    if(!h) continue
+    const padre=porCodigo.get(h.codigo)
+    if(!padre) continue
+    const sentido=padre.cara==='B'?-1:1
+    // Conservar el código del nicho en una superficie delgada detrás de las piezas.
+    if(!padre.ocupado) {
+      padre.ocupado=true
+      padre.profundidad=Math.min(.002,h.fondo/1000)
+      Object.assign(padre,aPlano(e,(h.x+h.ancho/2)/100-e.ancho/2,
+        h.centroY/100-sentido*(h.fondo/200-padre.profundidad/2)))
     }
-    return lista
-  })
+    const centro=aPlano(e,(h.x+c.x+c.ancho/2)/100-e.ancho/2,
+      (h.centroY+sentido*(h.fondo-c.fondo)/2)/100)
+    lista.push({...centro,z:(h.z+c.z+c.alto/2)/100,ancho:c.ancho/100,alto:c.alto/100,
+      profundidad:c.fondo/100,rotacion:e.rotacion,codigo:c.codigo,contenedor:c,padre:h.codigo,
+      nivel:padre.nivel,posicion:padre.posicion,estanteriaId:e.id,cara:padre.cara})
+  }
+  return lista
+}
+
+export function armarEscena(d: Documento): Escena {
+  const porMueble=contenedoresPorMueble(d)
+  return indexarEscena(d,d.estanterias.flatMap(e=>ubicacionesDeMueble(e,porMueble.get(e.id))))
+}
+
+export function indexarEscena(d: Documento, ubicaciones: Ubicacion3D[]): Escena {
   const porPasillo = new Map<number, Estanteria[]>()
   for (const e of d.estanterias) {
     porPasillo.set(e.pasillo, [...(porPasillo.get(e.pasillo) ?? []), e])
