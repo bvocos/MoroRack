@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { desvio, type Requisito } from './acceso'
 import { sesion } from './sesion'
+import { vigilarVersiones } from './version'
 
 declare module 'vue-router' {
   interface RouteMeta extends Requisito { titulo?: string; /** Usa todo el ancho de la pantalla (plano, 3D). */ ancho?: boolean }
@@ -33,6 +34,7 @@ router.beforeEach(async (to) => {
   if (!sesion.estado.revisada) await sesion.revisar()
   return desvio(to.path, to.meta, sesion.estado.persona) ?? true
 })
+vigilarVersiones(router)
 router.afterEach((to) => { document.title = to.meta.titulo ? `${to.meta.titulo} · MoroRack` : 'MoroRack' })
 
 export default router

@@ -3,6 +3,7 @@ import {computed,nextTick,onMounted,ref,watch} from 'vue'
 import Button from 'primevue/button'
 import {http,mensajeError} from '@/shared/api/httpClient'
 import {leerCantidad,verCantidad} from '@/stock'
+import {usarTrabajoPendiente} from '@/version'
 
 interface Jornada {
   id:string; nombre:string; fecha:string; dias:number; operario:string; estado:string
@@ -35,6 +36,8 @@ const contar=computed(()=>j.value?.mia && j.value.estado==='En curso')
 const n=computed(()=>/^0+([.,]0{1,3})?$/.test(cantidad.value.trim())?0:leerCantidad(cantidad.value))
 const diferencias=computed(()=>j.value?.lineas.filter(x=>x.saldo!==null && x.saldo!==x.cantidad)??[])
 watch(criterio,()=>valor.value='')
+// Un conteo a medio cargar no se pierde por recargar sola ante una versión nueva.
+usarTrabajoPendiente(()=>ocupado.value || contar.value && linea.value && cantidad.value.trim()!==(linea.value.cantidad==null?'':String(linea.value.cantidad))?'el conteo cíclico a medio cargar':null)
 function seleccionar(l?:Linea){
   elegida.value=l?.id??''
   cantidad.value=l?.cantidad==null?'':String(l.cantidad)

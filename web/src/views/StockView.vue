@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { usarTrabajoPendiente } from '@/version'
 import { useRoute, useRouter } from 'vue-router'
 import { AxiosError } from 'axios'
 import Button from 'primevue/button'
@@ -497,6 +498,8 @@ async function quitarMarcaLocal(a: ArticuloStock) {
 /** «Pasar al local» desde una ubicación: retira esa cantidad y marca Local, en una sola operación. */
 interface Pase { articulo: ArticuloStock; ubicacion: { id: string; codigo: string }; hay: number; texto: string; idLectura: string; sinConfirmar: boolean; enviando: boolean; error: string | null }
 const pase = ref<Pase | null>(null)
+/** Recargar por una versión nueva perdería las lecturas sin enviar o sin confirmar. */
+usarTrabajoPendiente(() => cola.ocupada || sinConfirmar.value || pase.value?.enviando || pase.value?.sinConfirmar ? 'lecturas de la pistola sin enviar o sin confirmar' : null)
 function pasarAlLocal(articulo: ArticuloStock, ubicacion: { id: string; codigo: string }, hay: number) {
   pase.value = { articulo, ubicacion, hay, texto: verCantidad(hay), idLectura: nuevoIdLectura(), sinConfirmar: false, enviando: false, error: null }
 }

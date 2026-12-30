@@ -313,6 +313,16 @@ La primera escritura en Dux, autorizada por Bruno el 28/12/2026 sólo para ajust
   - xUnit, una prueba por punto de la revisión del 29/12: vendidas sin salir, último conteo, movimientos y ajustes del mismo día, lectura fallida, ajuste trabado, cierre del navegador, 429, toma ajena, Tienda Nube sin revisar, Dux en vivo y sin Excel.
   - Playwright: `ajustes-dux.spec.ts`.
 
+### Versión nueva con MoroRack abierto (rama `version-nueva`)
+
+El 29/12 a las 14:51, al publicarse una versión, alguien con MoroRack abierto fue a Tienda Nube y la pantalla no abrió: el navegador pidió un archivo de la versión anterior que ya no existía.
+
+- **Al navegar:** si falla la carga de una pantalla, se recarga una vez en la dirección a la que iba la persona. Si vuelve a fallar en los 2 minutos siguientes, aparece «Hay una versión nueva o se cortó la conexión» con «Recargar». Nunca hay un bucle: la marca de «ya se recargó» queda en `sessionStorage` y se borra cuando una pantalla abre bien.
+- **Sin conexión:** antes de recargar se pregunta al servidor (`HEAD /`). Si no contesta, sólo se avisa.
+- **Sin perder trabajo:** si hay cambios sin guardar en el plano, lecturas de la pistola sin enviar o sin confirmar (Stock y armado de pedidos) o un conteo a medio cargar («Contar todo» o cíclico), no se recarga solo: el aviso dice qué se perdería. Los dos conteos van en un diálogo que tapa el menú, así que hoy no se puede cambiar de pantalla con uno abierto; la protección queda por si eso cambia.
+- **Servidor:** `index.html` y los demás archivos sin código en el nombre van con `Cache-Control: no-cache`. Los de `/assets` van con `public, max-age=31536000, immutable`. Un archivo de `/assets` que no existe da 404; antes daba 401, o la página entera si no tenía extensión.
+- **Pruebas:** xUnit `ArchivosWebTests`, vitest `src/version.test.ts` y Playwright `dispositivos-version.spec.ts` (computadora, tablet y celular, también sin conexión) y `version-nueva.spec.ts` (plano y pistola).
+
 ### Fase 6. Recepción y cuarentena
 
 Ingreso de mercadería, etiqueta para lo que no tiene código, sugerencia de ubicación y estante de cuarentena para devoluciones, fallados o sin identificar.
