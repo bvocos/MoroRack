@@ -29,6 +29,23 @@ Ambas versiones sostuvieron unos 60 FPS y entre 5 y 7 llamadas de dibujo. En rep
 
 Son escenas sintéticas en una GPU. La CPU mide el envío del dibujo. Quedan sin medir el tiempo de GPU y la VRAM. De cuatro vistas mixtas estáticas, dos coincidieron píxel a píxel y dos variaron hasta 5/255 por canal. Sigue pendiente Safari en iPhone físico. La regresión `web/e2e/transparencias.spec.ts` verifica restauración y selección detrás de un rack en un borrador sin guardar.
 
+### Fase 26.3 · Actualizaciones del visor
+
+El visor conserva por mueble las ubicaciones, piezas y frentes. Si cambian sus medidas o su posición, actualiza los rangos de matrices y colores y la envolvente de oclusión, conservando la transición de opacidad. Si cambian los identificadores, el orden o el número de instancias, vuelve a crear los lotes de muebles. Los cambios de perímetro, sectores y zonas y la vista conjunta de plantas conservan el armado completo.
+
+Comparación local con `c4707b6`, en las escenas mixtas y el equipo de la fase 26.2. Promedios de seis operaciones por columna, en ms desde el cambio reactivo hasta el envío del primer dibujo actualizado. La referencia incluye la espera programada de 60 ms. No se midieron latencia de red, presentación en pantalla ni tiempo de GPU.
+
+| Muebles | Mover | Girar | Ancho | Alto | Seleccionar | Cambiar niveles | Heap JS tras GC (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 105,8 → 2,3 | 91,8 → 1,8 | 91,6 → 2,0 | 93,9 → 1,4 | 1,5 → 4,1 | 102,7 → 8,6 | 4,29 → 3,98 |
+| 50 | 118,8 → 1,8 | 118,7 → 1,5 | 117,9 → 4,2 | 114,4 → 2,3 | 4,1 → 1,4 | 118,2 → 14,9 | 5,12 → 4,64 |
+| 100 | 119,2 → 2,1 | 114,1 → 1,7 | 115,6 → 1,7 | 116,1 → 2,3 | 2,3 → 1,3 | 117,8 → 16,6 | 5,89 → 5,21 |
+| 250 | 159,7 → 2,7 | 152,2 → 2,5 | 163,1 → 2,7 | 152,9 → 5,3 | 6,2 → 1,2 | 144,2 → 24,9 | 7,36 → 6,74 |
+
+Por tamaño, las 30 ediciones pasaron de 30 armados completos a cero. Los seis cambios de niveles renovaron los lotes de muebles. Seleccionar ya evitaba reconstrucciones y su tiempo varió en la escena chica. La navegación se mantuvo cerca de 60 FPS y se observaron cero dibujos durante 1,2 s en reposo. Son muestras locales breves.
+
+`web/e2e/incremental3d.spec.ts` comprueba el desplazamiento, giro, deshacer y la matriz del vecino. Antes de integrar se contrastaron en memoria 12 operaciones desde dos ángulos con un armado completo, incluidas altas, bajas, reordenamiento y restauración de transparencia.
+
 ## B. Nichos irregulares
 
 Ya existían medidas individuales, tramos de racks, editor frontal, anclas, colisiones, movimiento libre, códigos y conciliación de ubicaciones. Los tramos permiten alturas independientes entre columnas, pero un nicho también puede cruzar el límite de una columna. Para el modular se agregaron rectángulos locales opcionales al JSON de distribución. Se parte de las medidas útiles resueltas del modo uniforme. El mismo mueble conserva su huella y dimensiones exteriores. Los bordes coincidentes se consolidan al dibujar las divisiones. El espesor visual usa la referencia existente del modular.
