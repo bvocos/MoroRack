@@ -2,6 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import Message from 'primevue/message'
 import Tag from 'primevue/tag'
+import EncabezadoPantalla from '@/shared/ui/EncabezadoPantalla.vue'
+import EstadoVacio from '@/shared/ui/EstadoVacio.vue'
+import Tarjeta from '@/shared/ui/Tarjeta.vue'
 import { http } from '@/shared/api/httpClient'
 import { sesion } from '@/sesion'
 import { proximoModulo, type Modulo } from '@/modulos'
@@ -29,11 +32,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <h1>Hola, {{ sesion.estado.persona?.nombre }}</h1>
-  <p v-if="cargando" class="nota">Cargando…</p>
-  <Message v-else-if="error" severity="error">No se pudo conectar con la API. Probá de nuevo en unos segundos.</Message>
-  <template v-else>
-    <p v-if="proximo" class="nota">Estos son los módulos de MoroRack. El próximo es {{ proximo.nombre }}.</p>
+  <EncabezadoPantalla :titulo="'Hola, ' + (sesion.estado.persona?.nombre ?? '')"
+    :nota="cargando ? 'Cargando…' : !error && proximo ? 'Estos son los módulos de MoroRack. El próximo es ' + proximo.nombre + '.' : undefined" />
+  <EstadoVacio v-if="!cargando && error" tono="error" titulo="No se pudo conectar con la API." texto="Probá de nuevo en unos segundos." />
+  <Tarjeta v-else-if="!cargando">
     <Message v-if="!baseConectada" severity="warn">La API no llega a la base de datos. En tu máquina: docker compose up -d postgres</Message>
     <ol>
       <li v-for="m in modulos" :key="m.clave">
@@ -42,11 +44,12 @@ onMounted(async () => {
         <Tag :severity="m.estado === 'Disponible' ? 'success' : 'secondary'" :value="m.estado" />
       </li>
     </ol>
-  </template>
+  </Tarjeta>
 </template>
 
 <style scoped>
-ol { list-style: none; margin: 1.25rem 0 0; padding: 0; border-top: 1px solid var(--linea); }
+ol { list-style: none; margin: 0; padding: 0; }
+li:last-child { border-bottom: 0; }
 li { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: 1rem; align-items: center; padding: .9rem 0; border-bottom: 1px solid var(--linea); }
 li p { margin: 0; color: var(--suave); font-size: .93rem; }
 .fase { color: var(--acento); font-weight: 600; font-size: .9rem; }

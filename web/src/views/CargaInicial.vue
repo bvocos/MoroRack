@@ -340,7 +340,7 @@ header { display: grid; gap: .4rem; }
 h2 { font-size: 1.2rem; margin: 0; }
 .avance { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; margin: 0; }
 .avance div { display: grid; }
-.avance dt { font-size: .78rem; color: var(--suave); }
+.avance dt { font-size: var(--letra-min); color: var(--suave); }
 .avance dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .controles { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .filtro { flex: 1 1 14rem; }

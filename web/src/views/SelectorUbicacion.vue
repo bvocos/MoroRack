@@ -266,7 +266,7 @@ h4 { font-size: .92rem; margin: .5rem 0 .2rem; color: var(--suave); }
 .lugar, .celda { display: grid; align-content: center; gap: .1rem; text-align: left; font: inherit; color: inherit; cursor: pointer;
   background: #faf9f5; border: 1px solid #cbd5e1; border-radius: 8px; padding: .55rem .7rem; min-height: 3.6rem; }
 .lugar { min-width: 9rem; }
-.lugar small, .celda small { color: var(--suave); font-size: .78rem; }
+.lugar small, .celda small { color: var(--suave); font-size: var(--letra-min); }
 .lugar:hover:not(:disabled), .celda:hover:not(:disabled) { background: #fdf4ec; border-color: #e8873a; }
 .lugar.activo { border-color: #e8873a; box-shadow: inset 0 0 0 1px #e8873a; }
 .lugar:disabled, .celda:disabled { cursor: not-allowed; opacity: .6; }

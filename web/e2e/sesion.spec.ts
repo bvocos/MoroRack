@@ -13,7 +13,7 @@ test('entra con su contraseña, no con otra, y sale', async ({ page }) => {
 
   await page.fill('#password', passwordDe('armador'))
   await page.getByRole('button', { name: 'Ingresar' }).click()
-  await expect(menu(page)).toHaveText(['Inicio', 'Productos', 'Pedidos', 'Stock', 'Local', 'Depósito'])
+  await expect(menu(page)).toHaveText(['Inicio', 'Pedidos', 'Stock', 'Local', 'Productos', 'Plano'])
   await page.getByRole('button', { name: 'Salir' }).click()
   await expect(page).toHaveURL(/\/ingresar/)
   await page.goto('/stock')
@@ -22,12 +22,12 @@ test('entra con su contraseña, no con otra, y sale', async ({ page }) => {
 
 /** Qué ve cada perfil en el menú y en Stock. */
 const casos: { perfil: Perfil; ve: string[]; noVe: string[]; modos: string[] }[] = [
-  { perfil: 'admin', ve: ['Inicio', 'Productos', 'Stock', 'Depósito', 'Dux', 'Usuarios', 'Auditoría'], noVe: [], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
-  { perfil: 'encargado', ve: ['Inicio', 'Productos', 'Stock', 'Depósito'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
-  { perfil: 'recepcion', ve: ['Inicio', 'Productos', 'Stock', 'Depósito'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
-  { perfil: 'armador', ve: ['Inicio', 'Productos', 'Stock', 'Depósito'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
-  { perfil: 'embalador', ve: ['Inicio', 'Productos', 'Stock', 'Depósito'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Consultar'] },
-  { perfil: 'consulta', ve: ['Inicio', 'Productos', 'Stock', 'Depósito'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Consultar'] },
+  { perfil: 'admin', ve: ['Inicio', 'Productos', 'Stock', 'Plano', 'Dux', 'Usuarios', 'Auditoría'], noVe: [], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
+  { perfil: 'encargado', ve: ['Inicio', 'Productos', 'Stock', 'Plano'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
+  { perfil: 'recepcion', ve: ['Inicio', 'Productos', 'Stock', 'Plano'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
+  { perfil: 'armador', ve: ['Inicio', 'Productos', 'Stock', 'Plano'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Guardar', 'Mover', 'Retirar', 'Consultar'] },
+  { perfil: 'embalador', ve: ['Inicio', 'Productos', 'Stock', 'Plano'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Consultar'] },
+  { perfil: 'consulta', ve: ['Inicio', 'Productos', 'Stock', 'Plano'], noVe: ['Dux', 'Usuarios', 'Auditoría'], modos: ['Consultar'] },
 ]
 
 for (const c of casos) {

@@ -3,6 +3,7 @@ import SelectorPlanta from '@/deposito/SelectorPlanta.vue'
 const pisoPicking=ref('')
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usarTrabajoPendiente } from '@/version'
+import { usarSinBarraInferior } from '@/interfaz'
 import { recorrido } from '@/pedidos'
 import DespachoPedidos from './DespachoPedidos.vue'
 import ControlEmbalaje from './ControlEmbalaje.vue'
@@ -143,6 +144,8 @@ function noEsNinguna() {
 }
 const escaneando = computed(() => queHacer.value === 'armar' || queHacer.value === 'registrarSalida' || queHacer.value === 'controlar')
 const controlando = computed(() => queHacer.value === 'controlar')
+/** En el celular, armar ocupa toda la pantalla: la barra de abajo no aparece. */
+usarSinBarraInferior(() => queHacer.value === 'armar')
 function datosControl(accion:string,datos:Record<string,unknown>={}) {
   return {accion,...datos,version:pedido.value?.embalaje?.version??0,bulto:bulto.value||null,idLectura:nuevoIdLectura()}
 }
@@ -683,7 +686,7 @@ const estadoLinea = (l: LineaDetalle) =>
 .indicacion { font-weight: 600; }
 .lugares { display: flex; flex-wrap: wrap; gap: .5rem; }
 .lugar { display: grid; padding: .35rem .7rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; line-height: 1.2; }
-.lugar small { color: var(--suave); font-size: .78rem; }
+.lugar small { color: var(--suave); font-size: var(--letra-min); }
 .lugar b { font-size: 1.15rem; }
 .lugar.vacio { background: #f1efe8; border-left-color: var(--linea); }
 .ayuda { color: var(--suave); margin: 0; }
@@ -702,7 +705,7 @@ const estadoLinea = (l: LineaDetalle) =>
 .estado { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .cantidades { display: flex; gap: 1rem; }
 .cantidades span { display: grid; text-align: right; line-height: 1.2; }
-.cantidades small { color: var(--suave); font-size: .75rem; }
+.cantidades small { color: var(--suave); font-size: var(--letra-min); }
 .cantidades b { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .donde { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; justify-content: end; }
 .ubicacion { padding: .2rem .55rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; white-space: nowrap; }

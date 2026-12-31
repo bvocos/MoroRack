@@ -332,6 +332,18 @@ El 29/12 a las 14:51, al publicarse una versión, alguien con MoroRack abierto f
 - **Servidor:** `index.html` y los demás archivos sin código en el nombre van con `Cache-Control: no-cache`. Los de `/assets` van con `public, max-age=31536000, immutable`. Un archivo de `/assets` que no existe da 404; antes daba 401, o la página entera si no tenía extensión.
 - **Pruebas:** xUnit `ArchivosWebTests`, vitest `src/version.test.ts` y Playwright `dispositivos-version.spec.ts` (computadora, tablet y celular, también sin conexión) y `version-nueva.spec.ts` (plano y pistola).
 
+### Base visual y menú lateral (rama `menu-lateral`)
+
+Primer paso del rediseño: cada pantalla tiene que decir en 3 segundos qué hay para hacer. Este paso cambia la base y el menú; el interior de las pantallas sigue igual. El que sigue es el Inicio nuevo (rama `inicio-tablero`).
+
+- **Variables:** en `web/src/style.css` están los colores (verde oscuro, naranja y crema), los espacios, los tamaños de letra (16 px de base, nunca menos de 13 px), los bordes y los estados bien, atención, error y neutro, con contraste AA. `moro-preset.ts` usa los mismos tonos para PrimeVue, con un foco de 2 px. Los nombres de antes (`--tinta`, `--suave`, `--acento`…) siguen andando. `--acento` pasó al naranja oscuro, porque el claro no llegaba a AA como texto sobre crema.
+- **Componentes compartidos** (`web/src/shared/ui`): `EncabezadoPantalla`, `Tarjeta` y `EstadoVacio`. Por ahora los usa Inicio.
+- **Computadora (más de 64rem):** el menú va al costado, con ícono y texto, en tres grupos. Trabajo diario: Inicio, Pedidos, Stock, Local y Productos. Depósito: Plano y Etiquetas. Administración: Dux, Tienda Nube, Usuarios y Auditoría. Cada persona ve sólo lo que sus permisos dejan, y un grupo vacío no aparece (`web/src/menu.ts`). Se pliega a íconos y muestra el nombre al pasar el mouse o al enfocar. La elección se guarda en ese navegador (`mororack.menu.plegado`). En el plano arranca plegado sin cambiar esa elección. El botón de plegar no se lleva el foco, así que la pistola sigue escribiendo en su campo.
+- **Tablet y celular:** sigue la barra de arriba de 52 px, porque el plano calcula su alto con ese número, con «Menú principal», que abre el mismo menú. En el celular hay además una barra abajo con Inicio, Pedidos, Stock y Más (abre el menú completo). Se oculta en el plano, con el teclado abierto (el alto visible baja más de 120 px con un campo enfocado) y mientras se arma un pedido. Las pantallas dejan lugar debajo, los avisos flotantes suben y se respetan los bordes seguros del iPhone.
+- **Sección activa:** se marca también en las pantallas internas: un pedido abierto marca Pedidos y las etiquetas marcan Etiquetas. La marca es fondo, letra más fuerte y una raya naranja, con `aria-current`.
+- **Letra mínima:** se subieron a 13 px los textos chicos de Stock, Pedidos, Carga, Selector de ubicación y Ajustes de Dux. Quedan 6 por debajo de 13 px en el plano y el 3D (`DepositoView` y `web/src/deposito`), que son de José.
+- **Pruebas:** vitest `src/menu.test.ts` y Playwright `dispositivos-menu.spec.ts` (computadora, tablet y celular). `sesion.spec.ts` y `tiendanube.spec.ts` ahora buscan «Plano» en lugar de «Depósito» y el menú por su nombre, no por `.barra nav`.
+
 ### Fase 6. Recepción y cuarentena
 
 Ingreso de mercadería, etiqueta para lo que no tiene código, sugerencia de ubicación y estante de cuarentena para devoluciones, fallados o sin identificar.
