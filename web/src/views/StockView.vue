@@ -887,7 +887,7 @@ onMounted(() => { void cargarRecientes(); enfocar() })
 .lector { display: grid; gap: .6rem; padding: 1rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
 .lugares { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .lugar { display: grid; padding: .35rem .7rem; border-radius: 6px; background: #fdf4ec; border-left: 4px solid #e8873a; line-height: 1.2; }
-.lugar small { color: var(--suave); font-size: .78rem; }
+.lugar small { color: var(--suave); font-size: var(--letra-min); }
 .lugar b { font-size: 1.15rem; letter-spacing: .02em; }
 .lugar.vacio { background: #f1efe8; border-left-color: var(--linea); }
 .lugar.local { background: #e9f3ec; border-left-color: #2f7d4a; }
@@ -921,7 +921,7 @@ header small { color: var(--suave); }
 .enlace:hover strong { text-decoration: underline; }
 .numero { font-size: 1.25rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .numero.cero { color: var(--suave); font-weight: 500; }
-.etiqueta { font-size: .72rem; font-weight: 600; text-transform: uppercase; background: #e8873a; color: #fff; padding: .05rem .35rem; border-radius: 4px; vertical-align: middle; }
+.etiqueta { font-size: var(--letra-min); font-weight: 600; text-transform: uppercase; background: #e8873a; color: #fff; padding: .05rem .35rem; border-radius: 4px; vertical-align: middle; }
 .configuracion { display: grid; gap: .75rem; margin-top: 1rem; padding: .9rem 1rem; background: #fff; border: 1px solid var(--linea); border-radius: 8px; }
 .fija { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .fija label { font-weight: 600; }

@@ -256,7 +256,7 @@ const elegirRegistrar = () => router.replace({ query: { registrar: '1' } })
 .dato { display: grid; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .ant { grid-area: ant; } .prod { grid-area: prod; } .ent { grid-area: ent; } .tn { grid-area: tn; }
 .estados button.registrar:not(.elegido) { border-color: #c62828; color: #b71c1c; }
-.dato small { color: var(--suave); font-size: .75rem; }
+.dato small { color: var(--suave); font-size: var(--letra-min); }
 .comprador { grid-area: comprador; color: var(--suave); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .marcas { grid-area: marcas; display: flex; flex-wrap: wrap; gap: .35rem; }
 .marcas:empty { display: none; }

@@ -203,7 +203,7 @@ const fecha = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 
 
 <style scoped>
 .aviso-fila { display: block; color: var(--p-orange-700, #b45309); }
-.cuenta { display: block; color: var(--p-text-muted-color); font-size: .8em; }
+.cuenta { display: block; color: var(--p-text-muted-color); font-size: var(--letra-min); }
 .ajustes { padding: 1.25rem 0 1.5rem; border-top: 1px solid var(--linea); }
 h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
 .nota { color: var(--suave); }

@@ -15,6 +15,8 @@ La misma que el sistema de césped y TiendaEmpire:
 
 Cada funcionalidad es un módulo que implementa `IModulo` (ficha, servicios y endpoints) y se agrega en `Shared/Modulos/CatalogoModulos.cs`. Sumar una nueva no obliga a tocar las demás.
 
+**Menú:** en la computadora va al costado y se pliega a íconos; en tablet y celular se abre desde la barra de arriba, y en el celular hay además accesos abajo (Inicio, Pedidos, Stock y Más). Los colores, espacios y tamaños de letra están como variables en `web/src/style.css` (ver [plan](docs/plan.md#base-visual-y-menú-lateral-rama-menu-lateral)).
+
 ## Ejecutar
 
 Requisitos: .NET SDK 9, Node 22 y Docker (o un PostgreSQL propio).
