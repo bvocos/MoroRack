@@ -80,7 +80,7 @@ test('computadora: se pliega a íconos, muestra el nombre al pasar o enfocar y r
   const lateral = page.locator('.lateral')
   const ancho = () => lateral.evaluate((e) => e.getBoundingClientRect().width)
   const pedidos = principal(page).getByRole('link', { name: 'Pedidos', exact: true })
-  await expect(pedidos.locator('.texto')).toBeVisible()
+  await expect(pedidos).toContainText('Pedidos')
   const desplegado = await ancho()
 
   await plegar(page).click()
@@ -88,16 +88,18 @@ test('computadora: se pliega a íconos, muestra el nombre al pasar o enfocar y r
   await expect.poll(ancho).toBeLessThan(desplegado / 2)
   // El nombre sigue siendo el del enlace (lectores de pantalla) y se ve al pasar el mouse o con el teclado.
   await expect(pedidos).toHaveAccessibleName('Pedidos')
+  const nombre = page.locator('[data-prueba="nombre-menu"]')
   await page.mouse.move(1000, 600)
-  await expect(pedidos.locator('.texto')).toHaveCSS('opacity', '0')
+  await expect(nombre).toBeHidden()
   await pedidos.hover()
-  await expect(pedidos.locator('.texto')).toHaveCSS('opacity', '1')
+  await expect(nombre).toHaveText('Pedidos')
   await page.mouse.move(1000, 600)
+  await expect(nombre).toBeHidden()
   await pedidos.focus()
   await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Tab')
   await expect(pedidos).toBeFocused()
-  await expect(pedidos.locator('.texto')).toHaveCSS('opacity', '1')
+  await expect(nombre).toHaveText('Pedidos')
 
   await page.reload()
   await expect(plegar(page)).toHaveAttribute('aria-expanded', 'false')
@@ -105,27 +107,6 @@ test('computadora: se pliega a íconos, muestra el nombre al pasar o enfocar y r
   await page.reload()
   await expect(plegar(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('.barra-inferior')).toHaveCount(0)
-})
-
-test('computadora: en el plano arranca plegado sin cambiar la elección', async ({ page }, info) => {
-  test.skip(info.project.name !== 'computadora', 'El menú al costado es de la computadora.')
-  await page.goto('/')
-  await page.evaluate(() => localStorage.setItem('mororack.menu.plegado', 'no'))
-  await page.reload()
-  await expect(plegar(page)).toHaveAttribute('aria-expanded', 'true')
-  await principal(page).getByRole('link', { name: 'Plano', exact: true }).click()
-  await expect(page).toHaveURL(/\/deposito$/)
-  await expect(plegar(page)).toHaveAttribute('aria-expanded', 'false')
-  // Desplegarlo en el plano vale para el plano: lo elegido sigue igual.
-  await plegar(page).click()
-  await expect(plegar(page)).toHaveAttribute('aria-expanded', 'true')
-  await principal(page).getByRole('link', { name: 'Stock', exact: true }).click()
-  await expect(page).toHaveURL(/\/stock$/)
-  await expect(plegar(page)).toHaveAttribute('aria-expanded', 'true')
-  expect(await page.evaluate(() => localStorage.getItem('mororack.menu.plegado'))).toBe('no')
-  await principal(page).getByRole('link', { name: 'Plano', exact: true }).click()
-  await expect(page).toHaveURL(/\/deposito$/)
-  await expect(plegar(page)).toHaveAttribute('aria-expanded', 'false')
 })
 
 test('el menú no le saca el foco al campo de la pistola', async ({ page }, info) => {

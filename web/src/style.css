@@ -54,26 +54,23 @@ h1 { font-size: var(--letra-titulo); margin: 0 0 .25rem; }
   .persona { order: 2; }
   main { padding-top: 1.25rem; }
 }
-.abrir-nav,.cerrar-nav{display:none}
 .barra{padding-top:calc(.6rem + env(safe-area-inset-top,0px));padding-inline:max(1.25rem,env(safe-area-inset-left,0px)) max(1.25rem,env(safe-area-inset-right,0px))}
 main{padding-inline:max(1.25rem,env(safe-area-inset-left,0px)) max(1.25rem,env(safe-area-inset-right,0px));padding-bottom:max(3rem,env(safe-area-inset-bottom,0px))}
 @media (max-width:64rem) {
-  .barra{position:relative;z-index:12;gap:.5rem;flex-wrap:nowrap;height:calc(var(--alto-barra) + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(.5rem,env(safe-area-inset-right,0px)) 0 max(.5rem,env(safe-area-inset-left,0px))}
-  .abrir-nav{display:grid;place-items:center;border:0;background:var(--color-tinta-clara);color:white;border-radius:7px;width:var(--toque);height:var(--toque);flex:none;font-size:1.1rem}
-  .cerrar-nav{display:block;position:fixed;inset:0;background:#101f1b55;border:0;z-index:11}
-  .persona{min-width:0;gap:.4rem}
-  .persona a{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--letra-chica);min-height:var(--toque);display:flex;align-items:center}
-  .marca{font-size:1rem;gap:.3rem}
-  .marca img{width:26px;height:26px}
   main.ancho{padding-bottom:max(1.25rem,env(safe-area-inset-bottom,0px))}
 }
 main.mapa:has(.deposito.movil){padding:0}
 body:has(.deposito.completa){overflow:hidden}
 
-/* ——— Menú principal: al costado en la computadora, desplegable desde la barra de arriba en tablet y celular. ——— */
+/*
+ * ——— Menú principal. Dos formas, según la clase del marco (App.vue):
+ *  .con-barra: la barra de arriba de 52 px con «Menú principal», que abre el menú por encima. En tablet y celular, y en el plano
+ *    también en la computadora, para no quitarle ancho. El plano calcula su alto en tablet y celular con esos 52 px.
+ *  .con-lateral: el menú al costado de la computadora, que se pliega a íconos. ———
+ */
 .columna { min-width: 0; }
 .lateral { display: flex; flex-direction: column; background: var(--tinta); color: var(--color-en-tinta); }
-.lateral nav { display: grid; gap: 2px; padding: var(--esp-2); }
+.lateral nav { display: grid; align-content: start; gap: 2px; padding: var(--esp-2); }
 .lateral ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .grupo { margin: var(--esp-3) var(--esp-3) var(--esp-1); font-size: var(--letra-min); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--color-en-tinta-titulo); }
 .lateral nav > .grupo:first-child { margin-top: var(--esp-1); }
@@ -85,31 +82,42 @@ body:has(.deposito.completa){overflow:hidden}
 /* La sección activa: fondo, letra más fuerte y una marca naranja (no sólo color). */
 .item.activa { background: var(--color-tinta-clara); color: var(--color-en-tinta); font-weight: 600; }
 .item.activa::before { content: ''; position: absolute; left: 0; top: 22%; bottom: 22%; width: 4px; border-radius: 2px; background: var(--color-foco-en-tinta); }
-.lateral-cabeza { padding: var(--esp-3) var(--esp-3) var(--esp-1); }
+
+.con-barra .barra { position:relative;z-index:12;gap:.5rem;flex-wrap:nowrap;height:calc(var(--alto-barra) + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(.5rem,env(safe-area-inset-right,0px)) 0 max(.5rem,env(safe-area-inset-left,0px)) }
+.abrir-nav { display: grid; place-items: center; flex: none; width: var(--toque); height: var(--toque); border: 0; border-radius: 7px; background: var(--color-tinta-clara); color: white; font-size: 1.1rem; cursor: pointer; }
+.cerrar-nav { position: fixed; inset: 0; z-index: 11; border: 0; background: #101f1b55; }
+.con-barra .persona { min-width: 0; gap: .4rem; }
+.con-barra .persona a { display: flex; align-items: center; min-height: var(--toque); overflow: hidden; font-size: var(--letra-chica); white-space: nowrap; text-overflow: ellipsis; }
+.con-barra .marca { font-size: 1rem; gap: .3rem; }
+.con-barra .marca img { width: 26px; height: 26px; }
+.con-barra .lateral { display: none; position: fixed; z-index: 13; left: 0; top: calc(var(--alto-barra) + env(safe-area-inset-top, 0px)); width: min(22rem, 100%);
+  max-height: calc(100dvh - var(--alto-barra) - env(safe-area-inset-top, 0px)); overflow: auto; border-radius: 0 0 var(--radio-grande) 0;
+  padding: 0 0 max(var(--esp-2), env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px); }
+.con-barra .lateral.abierta { display: flex; }
+
+/* Al costado: arriba la marca y abajo el pie (usuario, Salir, Plegar) se ven siempre; si falta alto, se desplaza sólo la lista. */
+.marco.con-lateral { display: grid; grid-template-columns: var(--ancho-lateral) minmax(0, 1fr); min-height: 100vh; }
+.marco.con-lateral.plegado { grid-template-columns: var(--ancho-lateral-plegado) minmax(0, 1fr); }
+.con-lateral .lateral { position: sticky; top: 0; z-index: 5; height: 100vh; height: 100dvh; overflow: hidden; }
+.con-lateral .lateral nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #ffffff40 transparent; }
+.lateral-cabeza { flex: none; padding: var(--esp-3) var(--esp-3) var(--esp-1); }
 .lateral-cabeza .marca { color: inherit; text-decoration: none; border-radius: var(--radio); padding-inline: var(--esp-1); }
-.lateral-pie { margin-top: auto; display: grid; gap: 2px; padding: var(--esp-2); border-top: 1px solid #ffffff1f; }
+.lateral-pie { flex: none; display: grid; gap: 2px; padding: var(--esp-2); border-top: 1px solid #ffffff1f; }
 .lateral-pie .texto { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 64.0625rem) {
-  .marco.con-lateral { display: grid; grid-template-columns: var(--ancho-lateral) minmax(0, 1fr); min-height: 100vh; }
-  .marco.con-lateral.plegado { grid-template-columns: var(--ancho-lateral-plegado) minmax(0, 1fr); }
-  .lateral { position: sticky; top: 0; z-index: 5; height: 100vh; height: 100dvh; overflow-y: auto; }
-  /* Plegado: sólo íconos; el nombre aparece al pasar el mouse o al enfocar, y lo siguen leyendo los lectores de pantalla. */
-  .plegado .lateral { overflow: visible; }
-  .plegado .item { justify-content: center; padding-inline: 0; }
-  .plegado .item .texto { position: absolute; left: calc(100% + var(--esp-2)); top: 50%; transform: translateY(-50%); z-index: 6; padding: .3rem .6rem;
-    border-radius: var(--radio-chico); background: var(--tinta); color: #fff; box-shadow: var(--sombra); font-size: var(--letra-chica); font-weight: 600;
-    white-space: nowrap; pointer-events: none; opacity: 0; clip-path: inset(50%); }
-  .plegado .item:hover .texto, .plegado .item:focus-visible .texto { opacity: 1; clip-path: none; }
-  .plegado .grupo { height: 1px; margin: var(--esp-2) var(--esp-3); overflow: hidden; color: transparent; background: #ffffff26; }
-  .plegado .lateral-cabeza { padding-inline: var(--esp-2); }
-  .plegado .lateral-cabeza .marca { justify-content: center; }
-  .plegado .marca strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-}
-@media (max-width: 64rem) {
-  .lateral { display: none; position: fixed; z-index: 13; left: 0; top: calc(var(--alto-barra) + env(safe-area-inset-top, 0px)); width: min(22rem, 100%);
-    max-height: calc(100dvh - var(--alto-barra) - env(safe-area-inset-top, 0px)); overflow: auto; border-radius: 0 0 var(--radio-grande) 0;
-    padding: 0 0 max(var(--esp-2), env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px); }
-  .lateral.abierta { display: flex; }
+/* Plegado: sólo íconos. El nombre lo leen los lectores de pantalla y, al pasar el mouse o enfocar, aparece al lado (.nombre-menu). */
+.plegado .item { justify-content: center; padding-inline: 0; }
+.plegado .item .texto, .plegado .marca strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.plegado .grupo { height: 1px; margin: var(--esp-2) var(--esp-3); overflow: hidden; color: transparent; background: #ffffff26; }
+.plegado .lateral-cabeza { padding-inline: var(--esp-2); }
+.plegado .lateral-cabeza .marca { justify-content: center; }
+.nombre-menu { position: fixed; z-index: 2900; transform: translateY(-50%); padding: .3rem .6rem; border-radius: var(--radio-chico); background: var(--tinta); color: #fff;
+  box-shadow: var(--sombra); font-size: var(--letra-chica); font-weight: 600; white-space: nowrap; pointer-events: none; }
+/* Pantallas bajas: menos aire entre grupos; cada opción sigue midiendo 44 px. */
+@media (max-height: 45rem) {
+  .con-lateral .lateral-cabeza { padding-block: var(--esp-1) 0; }
+  .con-lateral .lateral nav { padding-block: var(--esp-1); }
+  .con-lateral .grupo { margin-block: var(--esp-2) 2px; }
+  .con-lateral .lateral-pie { padding-block: var(--esp-1); }
 }
 
 /* ——— Celular: accesos abajo, a mano del pulgar. Nunca tapa: la pantalla deja lugar debajo y los avisos suben. ——— */
