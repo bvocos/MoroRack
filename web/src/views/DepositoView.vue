@@ -93,9 +93,66 @@ function verEn(v: '2d' | '3d') {
 // En el celular sólo se mira: editar con el dedo en una pantalla chica lleva a errores.
 const anchoPantalla = ref(window.innerWidth)
 const altoPantalla=ref(window.innerHeight)
+const ventana = window.visualViewport
+const ajusteBusqueda = shallowRef<{ top: string; height: string }>()
+let campoActivo: HTMLElement | null = null
+let alturaInicial = 0
+let desplazamiento: { antes: number; despues: number } | undefined
+let cuadro = 0
+
+function enfocarCampo(evento: FocusEvent) {
+  const campo = evento.target
+  if (!(campo instanceof HTMLElement) || !campo.matches('input:not([type=checkbox],[type=radio],[type=range]),textarea')) return
+  if (!campoActivo) alturaInicial = ventana?.height ?? window.innerHeight
+  campoActivo = campo
+  programarAjuste()
+}
+
+function programarAjuste() {
+  if (campoActivo && !cuadro) cuadro = requestAnimationFrame(ajustarCampo)
+}
+
+function ajustarCampo() {
+  cuadro = 0
+  const alto = ventana?.height ?? window.innerHeight
+  const borde = ventana?.offsetTop ?? 0
+  const campo = campoActivo === document.activeElement ? campoActivo : null
+  if (!campo || alto >= alturaInicial || (ventana && ventana.scale !== 1)) {
+    ajusteBusqueda.value = undefined
+    if (desplazamiento && window.scrollY === desplazamiento.despues)
+      window.scrollTo({ top: desplazamiento.antes, behavior: 'instant' })
+    desplazamiento = undefined
+    if (!campo) campoActivo = null
+    return
+  }
+  if (campo.closest('.barra-movil')) {
+    ajusteBusqueda.value = { top: borde + 'px', height: alto + 'px' }
+    return
+  }
+  ajusteBusqueda.value = undefined
+  const panel = campo.closest('.panel')
+  if (panel) {
+    const limites = panel.getBoundingClientRect()
+    const r = campo.getBoundingClientRect()
+    if (r.top < limites.top || r.bottom > limites.bottom)
+      panel.scrollTop += Math.floor(r.top - limites.top)
+  }
+  const rect = campo.getBoundingClientRect()
+  const delta = rect.top < borde ? Math.floor(rect.top - borde) : Math.max(0, Math.ceil(rect.bottom - borde - alto))
+  if (delta) {
+    const antes = desplazamiento?.antes ?? window.scrollY
+    window.scrollBy({ top: delta, behavior: 'instant' })
+    desplazamiento = { antes, despues: window.scrollY }
+  }
+}
+
 const alCambiarTamano = () => {
-  anchoPantalla.value=window.innerWidth
-  altoPantalla.value=window.innerHeight
+  const gira = anchoPantalla.value !== window.innerWidth
+  if (gira) alturaInicial = window.innerHeight
+  anchoPantalla.value = window.innerWidth
+  // El teclado puede reducir el alto sin que la tablet haya cambiado de orientación.
+  if (gira || !campoActivo || window.innerHeight >= alturaInicial) altoPantalla.value = window.innerHeight
+  programarAjuste()
 }
 const esCelular = computed(() => anchoPantalla.value < 768 ||
   (anchoPantalla.value<=1024 && altoPantalla.value<=520 && window.matchMedia('(pointer: coarse)').matches))
@@ -1256,12 +1313,17 @@ onMounted(() => {
   window.addEventListener('keydown', teclado)
   window.addEventListener('beforeunload', avisarAlCerrar)
   window.addEventListener('resize', alCambiarTamano)
+  ventana?.addEventListener('resize', programarAjuste)
+  ventana?.addEventListener('scroll', programarAjuste)
   window.addEventListener('pagehide', alOcultarPagina)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', teclado)
   window.removeEventListener('beforeunload', avisarAlCerrar)
   window.removeEventListener('resize', alCambiarTamano)
+  ventana?.removeEventListener('resize', programarAjuste)
+  ventana?.removeEventListener('scroll', programarAjuste)
+  cancelAnimationFrame(cuadro)
   window.removeEventListener('pagehide', alOcultarPagina)
   marcarSinGuardar(false)
 })
@@ -1289,7 +1351,8 @@ const rangoCodigos = (e: Estanteria) => {
     <textarea v-model="textoHuecos" rows="10" style="width:100%" aria-label="Puntos excluidos" placeholder="2;2&#10;4;2&#10;4;4&#10;2;4" />
     <Button label="Aplicar exclusiones" @click="aplicarHuecos" />
   </Dialog>
-  <div class="deposito" :class="{movil:esCelular && doc,completa}" @keydown.esc="opcionesMoviles=false">
+  <div class="deposito" :class="{movil:esCelular && doc,completa, escribiendo: ajusteBusqueda}"
+       :style="ajusteBusqueda" @focusin="enfocarCampo" @focusout="programarAjuste" @keydown.esc="opcionesMoviles=false">
     <div v-if="esCelular && doc" class="barra-movil">
       <div class="alternar" role="group" aria-label="Vista">
         <Button label="2D" size="small" :severity="vista==='2d'?undefined:'secondary'" :aria-pressed="vista==='2d'" @click="verEn('2d')"/>
@@ -1988,6 +2051,8 @@ const rangoCodigos = (e: Estanteria) => {
 }
 .deposito.movil.completa{position:fixed;height:100vh;height:100dvh;padding-top:max(.35rem,env(safe-area-inset-top,0px))}
 .movil .area,.movil .area.conPanel{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;gap:0}
+.deposito.movil.escribiendo{position:fixed;left:0;right:0;bottom:auto;z-index:20;background:var(--papel);padding-top:max(.35rem,env(safe-area-inset-top,0px))}
+.movil.escribiendo .panel,.movil.escribiendo .estado-movil,.movil.escribiendo :deep(.ficha.inferior){display:none}
 .movil .lienzo{height:auto;flex:1;min-height:0}
 .barra-movil{display:flex;align-items:center;gap:.25rem;min-width:0}
 .barra-movil .alternar{display:flex;flex:none;gap:.12rem}
