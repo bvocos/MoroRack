@@ -1956,8 +1956,9 @@ const rangoCodigos = (e: Estanteria) => {
     display: flex; flex-direction: column;
     height: calc(100dvh - var(--alto-barra) - env(safe-area-inset-top,0px));
   }
-  :global(main.mapa:has(> .deposito:not(.movil,.completa) > .area)) {
+  :global(main.ancho.mapa:has(> .deposito:not(.movil,.completa) > .area)) {
     display: flex; flex: 1; min-height: 0; width: 100%;
+    padding-top: .5rem;
   }
   .deposito:not(.movil,.completa):has(> .area) {
     display: flex; flex-direction: column; width: 100%;
