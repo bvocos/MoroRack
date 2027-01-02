@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { plantaActual } from '@/deposito/plantas'
-import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { encerrados } from './edicion'
 import ControlesTamano from './ControlesTamano.vue'
 import { anclas, centro as anclaCentral, opuesta, type Ancla, type PreviaTamano } from './redimension'
 import MuebleSvg from './MuebleSvg.vue'
 import { adentro, formaDelPlano, largosDeParedes } from './contorno'
-import { ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from './modelo'
+import { ZONAS, codigoEstanteria, type Croquis, type Documento, type Estanteria, type Punto } from './modelo'
+import { ficha } from './mobiliario'
 
 /**
  * El plano dibujado en SVG, en metros. Sirve para ver y para editar: arrastra piezas, desplaza y acerca (rueda, mouse o
@@ -14,6 +15,7 @@ import { ZONAS, type Croquis, type Documento, type Estanteria, type Punto } from
  */
 import type { PreviaMovimiento } from './movimiento'
 const props = withDefaults(defineProps<{
+  navegable?: boolean
   tamano?: PreviaTamano | null
   ancla?: Ancla
   ocupacion?:Map<string,string>
@@ -58,6 +60,90 @@ const emit = defineEmits<{
 }>()
 
 const svg = ref<SVGSVGElement | null>(null)
+const interactivo = computed(() => props.navegable && props.modo === 'normal' && !props.herramienta && !props.tamano)
+// El orden de dibujo cambia con la selección. El recorrido conserva el orden del documento.
+const piezas = computed(() => [...props.documento.estanterias, ...props.documento.sectores, ...props.documento.zonas])
+const foco = ref<string | null>(null)
+watch(piezas, async (actuales, anteriores) => {
+  const id = foco.value
+  if (!id || actuales.some(p => p.id === id) || !svg.value?.contains(document.activeElement)) return
+  const indice = anteriores.findIndex(p => p.id === id)
+  const vecina = actuales[indice] ?? actuales.at(-1)
+  await nextTick()
+  if (!svg.value || document.activeElement !== document.body) return
+  const destino = (vecina && nodoPieza(vecina.id)) || svg.value
+  destino.focus({ preventScroll: true })
+})
+
+function nodoPieza(id: string) {
+  return svg.value?.querySelector<SVGGElement>(`[data-id="${CSS.escape(id)}"]`)
+}
+const enfocada = computed(() => foco.value ? piezas.value.find(p => p.id === foco.value) : undefined)
+const altoFoco = computed(() => {
+  const p = enfocada.value
+  return p ? ('profundidad' in p ? p.profundidad : p.largo) : 0
+})
+const parada = computed(() => {
+  const id = enfocada.value?.id ?? props.seleccion
+  return piezas.value.find(p => p.id === id)?.id ?? piezas.value[0]?.id
+})
+const elegidas = computed(() => new Set([props.seleccion, ...(props.conjunto ?? [])]))
+function accesibilidad(id: string, nombre: string) {
+  if (!interactivo.value) return {}
+  return { role: 'button', tabindex: parada.value === id ? 0 : -1, 'aria-label': nombre, 'aria-pressed': elegidas.value.has(id) }
+}
+
+function activar(pieza: SVGGElement, sumar: boolean) {
+  const id = pieza.dataset.id
+  if (!id) return
+  const teniaFoco = document.activeElement === pieza
+  emit('seleccionar', id, sumar)
+  // Vue puede mover el nodo activo al frente durante la edición.
+  void nextTick(() => {
+    if (teniaFoco && pieza.isConnected && document.activeElement === document.body) pieza.focus({ preventScroll: true })
+  })
+}
+
+// Los lectores de pantalla pueden activar sin generar eventos de puntero.
+function clicAccesible(evento: MouseEvent) {
+  if (!interactivo.value || evento.detail !== 0) return
+  const pieza = (evento.target as Element).closest<SVGGElement>('.pieza[data-id]')
+  if (pieza) activar(pieza, evento.ctrlKey || evento.metaKey)
+}
+
+function navegar(evento: KeyboardEvent) {
+  const pieza = evento.target
+  if (!interactivo.value || !(pieza instanceof SVGGElement) || !pieza.dataset.id || evento.altKey) return
+  const lista = piezas.value
+  const actual = lista.findIndex(p => p.id === pieza.dataset.id)
+  const pasos: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1, Home: -actual, End: lista.length - actual - 1 }
+  const paso = pasos[evento.key]
+  // Al explorar, un atajo de edición no debe alterar otra pieza que quedó seleccionada.
+  if (pieza.dataset.id !== props.seleccion && !evento.ctrlKey && !evento.metaKey &&
+      ['Delete', 'Backspace', 'r', 'R', 'b', 'B'].includes(evento.key)) {
+    evento.preventDefault()
+    evento.stopPropagation()
+    return
+  }
+  if (paso === undefined && evento.key !== 'Enter' && evento.key !== ' ') return
+  if (paso !== undefined && (evento.shiftKey || evento.ctrlKey || evento.metaKey)) return
+  evento.preventDefault()
+  evento.stopPropagation()
+  if (paso === undefined) {
+    if (!evento.repeat) activar(pieza, evento.ctrlKey || evento.metaKey)
+    return
+  }
+  const destino = lista[actual + paso]
+  if (!destino) return
+  const nodo = nodoPieza(destino.id)
+  if (nodo && svg.value) {
+    const caja = nodo.getBoundingClientRect()
+    const marco = svg.value.getBoundingClientRect()
+    if (caja.left < marco.left || caja.right > marco.right || caja.top < marco.top || caja.bottom > marco.bottom)
+      mostrar(destino)
+    nodo.focus({ preventScroll: true })
+  }
+}
 const vista = reactive({ x: -1, y: -1, w: 12, h: 8 })
 // Mantener accesible la pieza activa aunque cubra otra en el borrador.
 const ordenVisual = computed(() => {
@@ -192,6 +278,7 @@ function contexto(e:MouseEvent) {
   if(id && props.modo==='normal') {e.preventDefault();emit('contexto',id,e)}
 }
 function apoyar(e: PointerEvent) {
+  foco.value = null
   if (e.button !== 0 && e.pointerType === 'mouse') return
   svg.value?.setPointerCapture(e.pointerId)
   punteros.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -282,6 +369,9 @@ function mover(e: PointerEvent) {
 }
 
 function soltar(e: PointerEvent) {
+  // Tras un toque o arrastre, las flechas vuelven a mover la selección en el editor.
+  const activa = document.activeElement
+  if (interactivo.value && activa instanceof SVGGElement && svg.value?.contains(activa)) activa.blur()
   if (gesto?.tipo === 'tamano' && e.type === 'pointerup') mover(e)
   if (!punteros.delete(e.pointerId)) return
   const t=dibujo.value
@@ -313,7 +403,11 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
 <template>
   <svg
     ref="svg" class="plano" :class="{ escala: modo === 'escala', contorno: modo === 'contorno', editable }" :viewBox="`${vista.x} ${vista.y} ${vista.w} ${vista.h}`"
-    role="img" :aria-label="`Plano de ${plano.nombre}`"
+    :role="interactivo ? 'group' : 'img'" :aria-label="`Plano de ${plano.nombre}`"
+    :tabindex="interactivo && !piezas.length ? -1 : undefined"
+    :aria-description="interactivo ? 'Flechas para recorrer, Inicio y Fin para ir a los extremos. Enter o espacio para seleccionar.' : undefined"
+    @keydown="navegar" @click="clicAccesible"
+    @focusin="foco = ($event.target as SVGGElement).dataset.id ?? null" @focusout="foco = null"
     @contextmenu="contexto" :style="{cursor:herramienta?'crosshair':undefined}" @wheel="rueda" @pointerdown="apoyar" @pointermove="mover" @pointerup="soltar" @pointercancel="soltar" @lostpointercapture="soltar"
   >
     <defs>
@@ -332,19 +426,19 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
     <!-- Lo de afuera del depósito (el patio, la escalera) queda atenuado, también el croquis. -->
     <path v-if="conContorno" :d="caminoAfuera" fill="#ebe8df" fill-opacity="0.75" fill-rule="evenodd" style="pointer-events: none" />
 
-    <g v-for="s in documento.sectores" :key="s.id" :data-id="s.id" :transform="transformar(s)" class="pieza sector" :class="{ elegida: s.id === seleccion, marcada: marcados.has(s.id) }">
+    <g v-for="s in documento.sectores" :key="s.id" :data-id="s.id" v-bind="accesibilidad(s.id, 'Sector ' + s.nombre)" :transform="transformar(s)" class="pieza sector" :class="{ elegida: s.id === seleccion, marcada: marcados.has(s.id) }">
       <rect :x="-s.ancho / 2" :y="-s.largo / 2" :width="s.ancho" :height="s.largo" :fill="s.color" fill-opacity="0.12" :stroke="s.color" :stroke-width="trazo * 2" />
       <text :x="-s.ancho / 2 + 0.15" :y="-s.largo / 2 + 0.45" :fill="s.color" font-size="0.4" font-weight="700">{{ s.nombre }}</text>
     </g>
 
-    <g v-for="z in documento.zonas" :key="z.id" :data-id="z.id" :transform="transformar(z)" class="pieza zona" :class="{ elegida: z.id === seleccion, marcada: marcados.has(z.id) }">
+    <g v-for="z in documento.zonas" :key="z.id" :data-id="z.id" v-bind="accesibilidad(z.id, 'Zona ' + z.nombre + ' · ' + z.codigo)" :transform="transformar(z)" class="pieza zona" :class="{ elegida: z.id === seleccion, marcada: marcados.has(z.id) }">
       <rect :x="-z.ancho / 2" :y="-z.largo / 2" :width="z.ancho" :height="z.largo" :fill="ZONAS[z.tipo].color" fill-opacity="0.22"
         :stroke="ZONAS[z.tipo].color" :stroke-width="trazo * 2" :stroke-dasharray="`${trazo * 8} ${trazo * 5}`" />
       <text y="-0.05" text-anchor="middle" font-size="0.32" font-weight="700" :fill="ZONAS[z.tipo].color" :transform="`rotate(${-z.rotacion})`">{{ z.nombre }}</text>
       <text y="0.35" text-anchor="middle" font-size="0.24" fill="#33443e" :transform="`rotate(${-z.rotacion})`">{{ z.codigo }}</text>
     </g>
 
-    <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : {...e,...movimiento?.grupo?.get(e.id)})" class="pieza estanteria" :class="{ elegida: e.id === seleccion || conjunto?.includes(e.id), marcada: marcados.has(e.id) }">
+    <g v-for="e in ordenVisual" :key="e.id" :data-id="e.id" v-bind="accesibilidad(e.id, ficha(e).nombre + ' · ' + codigoEstanteria(e))" :transform="transformar(tamano?.pieza.id === e.id ? tamano.pieza : movimiento?.id === e.id ? { ...e, ...movimiento } : {...e,...movimiento?.grupo?.get(e.id)})" class="pieza estanteria" :class="{ elegida: e.id === seleccion || conjunto?.includes(e.id), marcada: marcados.has(e.id) }">
       <MuebleSvg :pixel-etiqueta="pixelEtiqueta" :ocupacion="ocupacion?.get(e.id)" :pieza="tamano?.pieza.id === e.id ? tamano.pieza : e" :color="colorEstanteria(e)" :trazo="trazo" :nivel="e.id === seleccion ? nivelVisible ?? 1 : 1" />
       <g v-if="fijos?.has(e.id)" pointer-events="none" :transform="'translate('+(-e.ancho*.38)+' 0) scale('+trazo*1.25+')'">
         <title>Bloqueado</title>
@@ -393,6 +487,11 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
     </g>
     <ControlesTamano v-if="seleccionada && editable && !fijos?.has(seleccionada.id) && !herramienta && modo === 'normal' && !movimiento"
       :pieza="seleccionada" :pixel="trazo" :fija="tamano?.fija ?? ancla ?? anclaCentral" :previa="tamano" />
+    <rect v-if="enfocada && interactivo" class="foco-pieza" :transform="transformar(enfocada)"
+      :x="-enfocada.ancho / 2 - 4 * trazo" :y="-altoFoco / 2 - 4 * trazo"
+      :width="enfocada.ancho + 8 * trazo" :height="altoFoco + 8 * trazo"
+      pointer-events="none" aria-hidden="true" fill="none" stroke="#0059a5"
+      stroke-width="3" vector-effect="non-scaling-stroke" />
   </svg>
 </template>
 
@@ -400,6 +499,8 @@ const transformar = (p: { x: number; y: number; rotacion: number }) => `translat
 .plano { display: block; width: 100%; height: 100%; background: #ebe8df; touch-action: none; user-select: none; cursor: grab; }
 .plano.escala { cursor: crosshair; }
 .pieza { cursor: pointer; }
+.pieza:focus-visible { outline: none; }
+@media (forced-colors: active) { .foco-pieza { stroke: Highlight; } }
 .editable .pieza { cursor: move; }
 .escala .pieza { cursor: crosshair; }
 .pieza text { pointer-events: none; }
