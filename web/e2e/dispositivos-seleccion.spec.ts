@@ -46,6 +46,7 @@ test('al cambiar de planta no reaparece la selección anterior', async ({ page }
       if (!await planta.isVisible()) await page.getByRole('button', { name: 'Opciones del plano' }).click()
       await planta.selectOption(valor)
       await expect(planta).toHaveValue(valor)
+      await expect(planta.or(page.getByRole('button', { name: 'Opciones del plano' })).and(page.locator(':focus'))).toHaveCount(1)
     }
     await page.locator('[data-id="' + IDS.rack + '"]').click()
     const baja = await planta.inputValue()

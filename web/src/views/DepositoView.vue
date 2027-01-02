@@ -1365,13 +1365,13 @@ const rangoCodigos = (e: Estanteria) => {
         </form>
       </div>
       <Button :aria-label="completa?'Salir de pantalla completa':'Pantalla completa'" :icon="completa?'pi pi-window-minimize':'pi pi-window-maximize'" text @click="cambiarPantalla"/>
-      <Button aria-label="Opciones del plano" icon="pi pi-ellipsis-v" :aria-expanded="opcionesMoviles" text @click="opcionesMoviles=!opcionesMoviles"/>
+      <Button id="boton-opciones-movil" aria-label="Opciones del plano" icon="pi pi-ellipsis-v" :aria-expanded="opcionesMoviles" text @click="opcionesMoviles=!opcionesMoviles"/>
     </div>
     <button v-if="esCelular && opcionesMoviles" class="fondo-opciones" aria-label="Cerrar opciones" @click="opcionesMoviles=false"/>
     <div class="encabezado" v-show="!esCelular || !doc || opcionesMoviles">
       <div class="datos-plano">
         <h1>Plano del depósito</h1>
-        <Plantas @lista="listarPlanta" :editar="puedeEditar" :pendiente="sinGuardar"/>
+        <Plantas :cargando="cargando" @lista="listarPlanta" :editar="puedeEditar" :pendiente="sinGuardar"/>
         <p class="nota">
           <template v-if="doc">{{ doc.plano.nombre }} · <span v-if="mostrarMedidas">{{ fmt(doc.plano.ancho) }} × {{ fmt(doc.plano.largo) }} m · </span>{{ doc.estanterias.length }} muebles y {{ totalUbicaciones }} ubicaciones.</template>
           <template v-else-if="!cargando">Todavía no se dibujó el plano.</template>
@@ -1543,7 +1543,7 @@ const rangoCodigos = (e: Estanteria) => {
 
       <div class="area" :class="{ conPanel: modo!=='normal' || (panelVisible && (editable || elegido)) }">
         <div class="lienzo">
-          <PlanoSvg :compacta="esCelular"
+          <PlanoSvg navegable :compacta="esCelular"
             :tamano="tamano" :ancla="ancla" @iniciar-tamano="iniciarTamano" @cambiar-tamano="cambiarTamano" @terminar-tamano="terminarTamano"
             :ocupacion="coloresOcupacion" :conjunto="conjunto" :movimiento="movimiento" :nivel-visible="nivelActivo" :mostrar-medidas="mostrarMedidas"
             v-show="vista === '2d'" ref="plano" :documento="doc" :croquis="croquis" :seleccion="seleccion" :editable="editable && modo === 'normal'" :marcados="marcados"
@@ -1555,7 +1555,7 @@ const rangoCodigos = (e: Estanteria) => {
             <template #sin-webgl>
               <div class="sin-webgl">
                 <Message severity="warn" :closable="false">Este equipo no puede mostrar la vista 3D (no tiene WebGL). Te muestro el plano en 2D.</Message>
-                <PlanoSvg :compacta="esCelular" :ocupacion="coloresOcupacion" :documento="doc" :mostrar-medidas="mostrarMedidas" :croquis="croquis" :seleccion="seleccion" @seleccionar="elegirPieza" />
+                <PlanoSvg navegable :compacta="esCelular" :ocupacion="coloresOcupacion" :documento="doc" :mostrar-medidas="mostrarMedidas" :croquis="croquis" :seleccion="seleccion" @seleccionar="elegirPieza" />
               </div>
             </template>
           </Vista3D>

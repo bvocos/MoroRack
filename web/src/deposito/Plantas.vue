@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import { http, mensajeError } from '@/shared/api/httpClient'
 import { baja, niveles, plantaActual, type Planta, type NivelPlano } from './plantas'
 const Vista3D=defineAsyncComponent(()=>import('./Vista3D.vue'))
-const props=defineProps<{editar:boolean; pendiente:boolean}>()
+const props=defineProps<{editar:boolean; pendiente:boolean; cargando:boolean}>()
+const selector = ref<HTMLSelectElement>()
+const claveFoco = 'mororack.deposito.focoPlanta'
 const emit=defineEmits<{lista:[boolean,string]}>()
 const administrar=ref(false)
 const lista=ref<Planta[]>([])
@@ -39,7 +41,22 @@ function nueva(){
     elevacion:base.elevacion+3,conexionX:null,conexionY:null}
 }
 onMounted(()=>ejecutar(cargar))
+// Cambiar de planta recarga la página. Recuperar el foco una sola vez, sin
+// interrumpir a quien ya empezó a usar otro control durante la carga.
+watch([ocupado, () => props.cargando], async ([esperando, cargando]) => {
+  if (esperando || cargando) return
+  // Esperar el v-show del encabezado y el montaje del botón móvil.
+  await nextTick()
+  try {
+    const destino = sessionStorage.getItem(claveFoco)
+    sessionStorage.removeItem(claveFoco)
+    if (destino !== plantaActual() || document.activeElement !== document.body) return
+    const control = selector.value?.getClientRects().length ? selector.value : document.getElementById('boton-opciones-movil')
+    control?.focus({ preventScroll: true })
+  } catch { /* Puede estar deshabilitado el almacenamiento de sesión. */ }
+}, { flush: 'post' })
 function cambiar(id:string){
+  try { sessionStorage.setItem(claveFoco, id) } catch { /* La navegación sigue disponible. */ }
   const ruta=new URL(location.href)
   ruta.searchParams.set('plantaId',id)
   location.assign(ruta)
@@ -68,7 +85,7 @@ function conjunta(){
 </script>
 <template>
   <div class="plantas">
-    <select aria-label="Planta del plano" :value="actual?.id" :disabled="pendiente||ocupado" @change="cambiar(($event.target as HTMLSelectElement).value)">
+    <select ref="selector" aria-label="Planta del plano" :value="actual?.id" :disabled="pendiente||ocupado" @change="cambiar(($event.target as HTMLSelectElement).value)">
       <option v-if="!actual" disabled value="">{{ocupado?'Cargando plantas…':'Seleccioná una planta'}}</option>
       <option v-for="p in lista" :key="p.id" :value="p.id">{{p.establecimiento}} · {{p.nombre}} · Nivel {{p.nivelFisico}} ({{p.elevacion}} m) {{p.funcionOperativa}}</option>
     </select>
