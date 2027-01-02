@@ -1369,7 +1369,7 @@ const rangoCodigos = (e: Estanteria) => {
     </div>
     <button v-if="esCelular && opcionesMoviles" class="fondo-opciones" aria-label="Cerrar opciones" @click="opcionesMoviles=false"/>
     <div class="encabezado" v-show="!esCelular || !doc || opcionesMoviles">
-      <div>
+      <div class="datos-plano">
         <h1>Plano del depósito</h1>
         <Plantas @lista="listarPlanta" :editar="puedeEditar" :pendiente="sinGuardar"/>
         <p class="nota">
@@ -1950,6 +1950,36 @@ const rangoCodigos = (e: Estanteria) => {
 .deposito { display: grid; gap: .75rem; }
 .encabezado { margin-bottom: 0; }
 .acciones-encabezado { display: flex; gap: .5rem; align-items: center; }
+@media (pointer: coarse) {
+  /* El selector comparte fila con el título y el resumen mientras haya lugar. */
+  :global(.columna:has(> main.mapa > .deposito:not(.movil,.completa) > .area)) {
+    display: flex; flex-direction: column;
+    height: calc(100dvh - var(--alto-barra) - env(safe-area-inset-top,0px));
+  }
+  :global(main.mapa:has(> .deposito:not(.movil,.completa) > .area)) {
+    display: flex; flex: 1; min-height: 0; width: 100%;
+  }
+  .deposito:not(.movil,.completa):has(> .area) {
+    display: flex; flex-direction: column; width: 100%;
+    gap: .5rem;
+    & > :not(.area) { flex-shrink: 0; }
+    .area { flex: 1; min-height: 22rem; grid-template-rows: 100%; }
+    @media (max-width: 64rem) {
+      /* La ficha sigue debajo del lienzo y conserva el alto de sus campos. */
+      .area.conPanel { grid-template-rows: 100% max-content; }
+    }
+    .lienzo { height: 100%; }
+    @media (width > 64rem) { .panel { max-height: 100%; } }
+    .datos-plano { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; width: 100%; gap: 0 .5rem; }
+    .datos-plano h1 { font-size: 1.25rem; margin: 0; }
+    .datos-plano .nota { grid-column: 1; margin: 0; font-size: .875rem; }
+    .datos-plano .plantas { grid-column: 2; grid-row: 1 / 3; max-width: 60vw; }
+    .datos-plano :deep(select) { min-width: 0; max-width: 100%; }
+    .encabezado { gap: .5rem; }
+    .acciones-encabezado { flex-wrap: wrap; gap: .25rem; }
+    .acciones-encabezado :deep(.p-button) { padding-inline: .45rem; }
+  }
+}
 .enlace-boton { display: inline-flex; gap: .45rem; align-items: center; text-decoration: none; }
 .nuevo { max-width: 30rem; }
 .tres { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; }

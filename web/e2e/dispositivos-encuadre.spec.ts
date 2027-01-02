@@ -20,6 +20,19 @@ test('encuadre móvil en horizontal y vertical con ficha plegable en 2D y 3D', a
   const panel = page.getByLabel('Datos de lo elegido', { exact: true })
   let verificarAlVolver: (() => Promise<void>) | undefined
   const movil = info.project.name === 'celular'
+  const tablet = info.project.name === 'tablet'
+  async function comprobarTablet(lienzo: Locator) {
+    for (const [width, height] of [[820, 1180], [1180, 820]]) {
+      await page.setViewportSize({ width, height })
+      await expect(boton('Administrar plantas')).toBeInViewport({ ratio: 1 })
+      await expect(page.locator('.acciones-encabezado')).toBeInViewport({ ratio: 1 })
+      await expect.poll(async () => {
+        const caja = (await lienzo.boundingBox())!
+        return caja.y < 320 && caja.height > height * 0.6 && caja.y + caja.height <= height
+      }).toBe(true)
+      expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(width)
+    }
+  }
   await page.goto('/deposito')
   if (movil) {
     await rack.tap()
@@ -80,11 +93,16 @@ test('encuadre móvil en horizontal y vertical con ficha plegable en 2D y 3D', a
     await rack.click()
     await expect(panel.locator('.tirador')).toHaveCount(0)
     await expect(page.locator('#e-ancho')).toBeVisible()
+    if (tablet) await comprobarTablet(svg)
   }
   await expect(rack).toHaveClass(/elegida/)
   await boton('3D').click()
   const ficha = page.locator('.vista3d .ficha')
   await expect(ficha).toContainText('P07-E01')
+  if (tablet) {
+    await comprobarTablet(page.locator('.vista3d canvas').first())
+    await expect(ficha).toContainText('P07-E01')
+  }
   if (movil) {
     const canvas = page.locator('.vista3d canvas').first()
     await sinObstruccion(canvas, ficha)
